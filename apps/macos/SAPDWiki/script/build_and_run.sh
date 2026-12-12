@@ -5,7 +5,7 @@ MODE="${1:-run}"
 APP_NAME="SAPD Wiki"
 EXECUTABLE_NAME="SAPDWiki"
 BUNDLE_ID="com.sapd.wiki.macos"
-DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.4.2}}"
+DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.4.3}}"
 BUNDLE_VERSION="${SAPD_WIKI_BUNDLE_VERSION:-$DISPLAY_VERSION}"
 LICENSE_MODE="${SAPD_WIKI_LICENSE_MODE:-license}"
 MIN_SYSTEM_VERSION="13.0"
@@ -423,13 +423,8 @@ stage_app_bundle() {
   local build_bin_dir
   build_bin_dir="$(swift build --package-path "$APP_ROOT" --show-bin-path)"
   local build_binary="$build_bin_dir/$EXECUTABLE_NAME"
-  local keychain_repair_binary="$build_bin_dir/SAPDWikiKeychainRepair"
   if [[ ! -x "$build_binary" ]]; then
     echo "SwiftPM did not produce executable: $build_binary" >&2
-    exit 1
-  fi
-  if [[ ! -x "$keychain_repair_binary" ]]; then
-    echo "SwiftPM did not produce Keychain repair helper: $keychain_repair_binary" >&2
     exit 1
   fi
 
@@ -444,19 +439,14 @@ stage_app_bundle() {
   rm -rf "$APP_BUNDLE"
   mkdir -p "$APP_MACOS" "$APP_HELPERS" "$APP_RESOURCES"
   cp "$build_binary" "$APP_BINARY"
-  cp "$keychain_repair_binary" "$APP_HELPERS/SAPDWikiKeychainRepair"
   cp "$APP_ICON_SOURCE" "$APP_RESOURCES/AppIcon.icns"
   chmod +x "$APP_BINARY"
-  chmod +x "$APP_HELPERS/SAPDWikiKeychainRepair"
   write_info_plist
   cp -R "$runtime_bundle" "$APP_RESOURCES/Runtime"
   if command -v xattr >/dev/null 2>&1; then
     xattr -cr "$APP_BUNDLE" >/dev/null 2>&1 || true
   fi
   if command -v codesign >/dev/null 2>&1; then
-    sign_path "$APP_HELPERS/SAPDWikiKeychainRepair" >/dev/null 2>&1 || {
-      echo "warning: Keychain repair helper codesign failed; continuing with unsigned local helper" >&2
-    }
     sign_macho_tree "$APP_RESOURCES/Runtime" || {
       echo "warning: nested runtime codesign failed; continuing with existing signatures" >&2
     }

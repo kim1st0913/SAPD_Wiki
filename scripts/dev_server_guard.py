@@ -10,9 +10,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
+import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -30,6 +35,24 @@ DEFAULT_RUNTIME_PATHS = {
     "data_root": (ROOT / "frontend" / "capability-browser" / "public" / "data").resolve(),
     "export_dir": (ROOT / "data" / "exports").resolve(),
 }
+STABLE_MCP_RUNTIME_ROOT = (ROOT / "data" / "mcp" / "web-stable").resolve()
+MCP_RECOVERY_ROOT = (ROOT / "data" / "mcp" / "recovery").resolve()
+MCP_IDENTITY_FILES = (
+    "runtime-id.txt",
+    "instance-id.txt",
+    "verifier-key.bin",
+    "audit-period-key.bin",
+    "cursor-key.bin",
+)
+MCP_CONTROL_TABLES = (
+    "control_meta",
+    "oauth_clients",
+    "authorization_requests",
+    "authorization_codes",
+    "token_families",
+    "token_verifiers",
+    "audit_events",
+)
 BATCH1_PROJECTION_ROUTES = {
     "capability_catalog": "/api/v1/projections/capability-catalog",
     "maintenance": "/api/v1/projections/maintenance",
@@ -37,7 +60,7 @@ BATCH1_PROJECTION_ROUTES = {
 }
 
 def default_persistent_mcp_runtime_root() -> Path | None:
-    """Return the CurrentUser MCP Runtime root without creating it."""
+    """Return the app-owned MCP runtime root without creating it."""
 
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
@@ -55,17 +78,23 @@ def default_persistent_mcp_runtime_root() -> Path | None:
     )
 
 
+def default_stable_mcp_runtime_root() -> Path:
+    """Return the project-owned persistent root for stable Web."""
+
+    return STABLE_MCP_RUNTIME_ROOT
+
+
 def persistent_mcp_runtime_is_configured() -> bool:
-    """Reuse platform integration only after the user has established it."""
+    """Reuse the app-owned runtime only after its identity/state exists."""
 
     runtime_root = default_persistent_mcp_runtime_root()
     if runtime_root is None:
         return False
     return (
         runtime_root.is_dir()
-        and (runtime_root / "control" / "control.sqlite3").is_file()
         and (runtime_root / "instance-id.txt").is_file()
         and (runtime_root / "runtime-id.txt").is_file()
+        and (runtime_root / "mcp-runtime-state.json").is_file()
     )
 
 
@@ -87,8 +116,8 @@ def server_python_executable(root: Path = ROOT) -> Path:
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             # Keep the virtual-environment launcher path intact. Resolving its
-            # symlink would execute the base interpreter without the venv site
-            # packages that provide the MCP certificate dependencies.
+            # symlink would execute the base interpreter without the MCP SDK
+            # dependencies.
             return candidate.absolute()
     raise RuntimeError(
         "no usable SAPD Wiki server Python was found; "
@@ -149,6 +178,251 @@ def command_line(pid: str) -> str:
         return subprocess.check_output(["ps", "-p", pid, "-o", "command="], text=True, stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.CalledProcessError):
         return ""
+
+
+class GuardSafetyError(RuntimeError):
+    """Raised when a project server cannot be stopped safely."""
+
+
+def _secure_directory(path: Path, *, create: bool = False) -> Path:
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute() or candidate.is_symlink():
+        raise GuardSafetyError(f"unsafe MCP runtime directory: {candidate}")
+    if not candidate.exists():
+        if not create:
+            raise GuardSafetyError(f"MCP runtime directory is missing: {candidate}")
+        try:
+            candidate.mkdir(mode=0o700, parents=True, exist_ok=False)
+        except OSError as exc:
+            raise GuardSafetyError(
+                f"MCP runtime directory cannot be created: {candidate}"
+            ) from exc
+    resolved = candidate.resolve(strict=True)
+    info = resolved.stat()
+    if (
+        resolved != candidate.resolve(strict=False)
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_mode & 0o077
+    ):
+        raise GuardSafetyError(f"MCP runtime directory permissions are unsafe: {candidate}")
+    os.chmod(resolved, 0o700)
+    return resolved
+
+
+def _secure_file(path: Path) -> Path:
+    candidate = Path(path)
+    try:
+        info = candidate.lstat()
+    except FileNotFoundError as exc:
+        raise GuardSafetyError(f"MCP runtime file is missing: {candidate}") from exc
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or info.st_mode & 0o077
+    ):
+        raise GuardSafetyError(f"MCP runtime file permissions are unsafe: {candidate}")
+    return candidate
+
+
+def _control_signature(connection: sqlite3.Connection) -> dict[str, object]:
+    tables = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    missing = [table for table in MCP_CONTROL_TABLES if table not in tables]
+    if missing:
+        raise GuardSafetyError(
+            "MCP control database is missing required tables: " + ",".join(missing)
+        )
+    counts = {
+        table: int(
+            connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+        )
+        for table in MCP_CONTROL_TABLES
+    }
+    event_bounds = connection.execute(
+        "SELECT MIN(event_id), MAX(event_id) FROM audit_events"
+    ).fetchone()
+    return {
+        "counts": counts,
+        "audit_first_event_id": event_bounds[0],
+        "audit_last_event_id": event_bounds[1],
+    }
+
+
+def _online_backup_control_database(source: Path, destination: Path) -> dict[str, object]:
+    source_connection: sqlite3.Connection | None = None
+    destination_connection: sqlite3.Connection | None = None
+    try:
+        source_connection = sqlite3.connect(
+            f"file:{source.resolve()}?mode=ro",
+            uri=True,
+            timeout=5.0,
+        )
+        source_connection.execute("PRAGMA query_only=ON")
+        source_signature = _control_signature(source_connection)
+        descriptor = os.open(
+            destination,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR,
+            0o600,
+        )
+        os.close(descriptor)
+        destination_connection = sqlite3.connect(destination, timeout=5.0)
+        source_connection.backup(destination_connection, pages=128, sleep=0.01)
+        destination_connection.commit()
+        integrity = str(
+            destination_connection.execute("PRAGMA integrity_check").fetchone()[0]
+        )
+        if integrity != "ok":
+            raise GuardSafetyError(
+                f"MCP control backup integrity check failed: {integrity}"
+            )
+        destination_signature = _control_signature(destination_connection)
+        if destination_signature != source_signature:
+            raise GuardSafetyError("MCP control backup signature does not match source")
+        os.chmod(destination, 0o600)
+        _secure_file(destination)
+        return {
+            "integrity": integrity,
+            "signature": destination_signature,
+        }
+    except GuardSafetyError:
+        raise
+    except (OSError, sqlite3.Error) as exc:
+        raise GuardSafetyError(f"MCP control backup failed: {exc}") from exc
+    finally:
+        if destination_connection is not None:
+            destination_connection.close()
+        if source_connection is not None:
+            source_connection.close()
+
+
+def _command_has_exact_runtime_root(command: str, runtime_root: Path) -> bool:
+    marker = "--mcp-runtime-root"
+    offset = 0
+    values: list[str] = []
+    while True:
+        marker_start = command.find(marker, offset)
+        if marker_start < 0:
+            break
+        marker_end = marker_start + len(marker)
+        marker_is_token = marker_start == 0 or command[marker_start - 1].isspace()
+        marker_has_value_boundary = (
+            marker_end < len(command) and command[marker_end].isspace()
+        )
+        if marker_is_token and marker_has_value_boundary:
+            value_start = marker_end
+            while value_start < len(command) and command[value_start].isspace():
+                value_start += 1
+            value_text = command[value_start:]
+            next_option = re.search(r"\s+--[^\s]+", value_text)
+            raw_value = (
+                value_text[: next_option.start()]
+                if next_option is not None
+                else value_text
+            ).strip()
+            values.append(raw_value)
+        offset = marker_end
+    if len(values) != 1 or not values[0]:
+        return False
+    try:
+        return Path(values[0]).expanduser().resolve() == runtime_root.resolve()
+    except OSError:
+        return False
+
+
+def backup_mcp_runtime(runtime_root: str | Path) -> Path:
+    """Create a verified recovery copy before stopping an owned project server."""
+
+    source_root = _secure_directory(Path(runtime_root))
+    recovery_root = _secure_directory(MCP_RECOVERY_ROOT, create=True)
+    try:
+        if (
+            recovery_root == source_root
+            or recovery_root.is_relative_to(source_root)
+            or source_root.is_relative_to(recovery_root)
+        ):
+            raise GuardSafetyError(
+                "MCP recovery directory must be outside the runtime root"
+            )
+    except ValueError:
+        pass
+
+    for name in MCP_IDENTITY_FILES:
+        _secure_file(source_root / name)
+    runtime_id = (source_root / "runtime-id.txt").read_text(encoding="ascii").strip()
+    instance_id = (source_root / "instance-id.txt").read_text(encoding="ascii").strip()
+    if not runtime_id.startswith("runtime-") or not instance_id.startswith("sapd-wiki-"):
+        raise GuardSafetyError("MCP runtime identity files are invalid")
+
+    try:
+        backup_dir = Path(
+            tempfile.mkdtemp(prefix="stable-stop-", dir=str(recovery_root))
+        )
+    except OSError as exc:
+        raise GuardSafetyError("MCP recovery directory cannot create a backup") from exc
+    try:
+        identity_dir = backup_dir / "identity"
+        identity_dir.mkdir(mode=0o700)
+        for name in MCP_IDENTITY_FILES:
+            target = identity_dir / name
+            shutil.copy2(source_root / name, target)
+            os.chmod(target, 0o600)
+            _secure_file(target)
+            if target.read_bytes() != (source_root / name).read_bytes():
+                raise GuardSafetyError(
+                    f"MCP identity backup differs from source: {name}"
+                )
+        control_dir = backup_dir / "control"
+        control_dir.mkdir(mode=0o700)
+        source_control_dir = _secure_directory(source_root / "control")
+        source_control_database = _secure_file(source_control_dir / "control.sqlite3")
+        _online_backup_control_database(
+            source_control_database,
+            control_dir / "control.sqlite3",
+        )
+        return backup_dir
+    except GuardSafetyError:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+    except (OSError, UnicodeError, sqlite3.Error) as exc:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise GuardSafetyError(f"MCP runtime backup failed: {exc}") from exc
+
+
+def _prepare_project_server_backups(
+    processes: list[dict[str, str]],
+    expected: dict[str, str],
+) -> list[str]:
+    project_processes = [
+        row for row in processes if row.get("is_project_server")
+    ]
+    if not project_processes:
+        return []
+    configured_root = str(expected.get("mcp_runtime_root") or "").strip()
+    if not configured_root:
+        raise GuardSafetyError(
+            "cannot stop an active project server without a configured MCP runtime root"
+        )
+    runtime_root = Path(configured_root).expanduser()
+    if not runtime_root.is_absolute():
+        runtime_root = (ROOT / runtime_root).resolve()
+    if (
+        expected.get("runtime_label", "stable") == "stable"
+        and runtime_root.resolve() != default_stable_mcp_runtime_root()
+    ):
+        raise GuardSafetyError("active stable Web runtime root is not the project root")
+    for row in project_processes:
+        command = row.get("command_line", "")
+        if not _command_has_exact_runtime_root(command, runtime_root):
+            raise GuardSafetyError(
+                "cannot verify the active project server MCP runtime root before stop"
+            )
+    unique_roots = {runtime_root.resolve()}
+    return [str(backup_mcp_runtime(root)) for root in sorted(unique_roots)]
 
 
 def http_status(url: str, timeout: float = 2.5) -> dict[str, object]:
@@ -248,10 +522,13 @@ def expected_runtime(args: argparse.Namespace) -> dict[str, str]:
     if args.mcp_port:
         values["mcp_port"] = str(args.mcp_port)
     if args.mcp_runtime_root:
-        values["mcp_runtime_root"] = args.mcp_runtime_root
-    if args.mcp_platform_integration or (
-        args.port == DEFAULT_PORT and persistent_mcp_runtime_is_configured()
-    ):
+        values["mcp_runtime_root"] = str(
+            Path(args.mcp_runtime_root).expanduser().resolve()
+        )
+    if args.port == DEFAULT_PORT:
+        values.setdefault("mcp_runtime_root", str(default_stable_mcp_runtime_root()))
+        values["mcp_platform_integration"] = "1"
+    elif args.mcp_platform_integration:
         values["mcp_platform_integration"] = "1"
     values["runtime_label"] = args.runtime_label or "stable"
     values["project_root"] = str(ROOT.resolve())
@@ -279,8 +556,20 @@ def reserved_preview_port_blockers(port: int, runtime: dict[str, str]) -> list[s
             resolved = candidate if candidate.is_absolute() else ROOT / candidate
             if resolved.resolve() != default_path:
                 blockers.append(f"{key} must use the stable default path")
-    if runtime.get("mcp_runtime_root"):
-        blockers.append("explicit MCP runtime roots are test-only")
+    mcp_runtime_root = runtime.get("mcp_runtime_root")
+    if not mcp_runtime_root:
+        blockers.append("stable Web requires the project persistent MCP runtime root")
+    else:
+        candidate = Path(mcp_runtime_root).expanduser()
+        resolved = candidate if candidate.is_absolute() else ROOT / candidate
+        if resolved.resolve() != default_stable_mcp_runtime_root():
+            blockers.append(
+                "mcp_runtime_root must use the project stable Web runtime root"
+            )
+    if runtime.get("mcp_platform_integration") != "1":
+        blockers.append("stable Web requires persistent MCP integration")
+    if runtime.get("mcp_port") and runtime.get("mcp_port") != "28775":
+        blockers.append("the stable Web preview uses MCP port 28775")
     return blockers
 
 
@@ -358,9 +647,17 @@ def existing_server_requires_restart(
     ):
         return True
     if expected.get("mcp_platform_integration") == "1":
+        expected_root = expected.get("mcp_runtime_root", "")
         return not any(
             row.get("is_project_server")
             and "--mcp-platform-integration" in row.get("command_line", "")
+            and (
+                not expected_root
+                or _command_has_exact_runtime_root(
+                    row.get("command_line", ""),
+                    Path(expected_root),
+                )
+            )
             for row in processes
         )
     return False
@@ -372,16 +669,32 @@ def mcp_integration_process_check(
 ) -> dict[str, object] | None:
     if expected.get("mcp_platform_integration") != "1":
         return None
+    expected_root = expected.get("mcp_runtime_root", "")
     enabled = any(
         row.get("is_project_server")
         and "--mcp-platform-integration" in row.get("command_line", "")
+        and (
+            not expected_root
+            or _command_has_exact_runtime_root(
+                row.get("command_line", ""),
+                Path(expected_root),
+            )
+        )
         for row in processes
     )
     return {
         "name": "mcp_platform_integration",
         "ok": enabled,
-        "expected": "persistent CurrentUser Runtime",
-        "actual": "persistent CurrentUser Runtime" if enabled else "temporary Web Runtime",
+        "expected": (
+            f"persistent project Runtime: {expected_root}"
+            if expected_root
+            else "persistent app-owned Runtime"
+        ),
+        "actual": (
+            "persistent project Runtime"
+            if enabled
+            else "temporary or mismatched Web Runtime"
+        ),
     }
 
 
@@ -450,7 +763,15 @@ def start_project_server(port: int, runtime: dict[str, str]) -> int | None:
     return 1
 
 
-def stop_project_servers(processes: list[dict[str, str]]) -> list[str]:
+def stop_project_servers(
+    processes: list[dict[str, str]],
+    *,
+    expected_runtime: dict[str, str],
+    backup_paths: list[str] | None = None,
+) -> list[str]:
+    verified_backups = _prepare_project_server_backups(processes, expected_runtime)
+    if backup_paths is not None:
+        backup_paths.extend(verified_backups)
     stopped: list[str] = []
     for row in processes:
         if not row["is_project_server"]:
@@ -478,12 +799,15 @@ def main() -> int:
     parser.add_argument("--data-root", default="", help="Runtime frontend data package root for this port.")
     parser.add_argument("--export-dir", default="", help="Runtime export directory for this port.")
     parser.add_argument("--runtime-label", default="", help="Expected runtime label for /api/v1/health.")
-    parser.add_argument("--mcp-port", type=int, default=0, help="Initial isolated Web-dev MCP port.")
+    parser.add_argument("--mcp-port", type=int, default=0, help="MCP port for isolated non-5173 runs; stable Web uses 28775.")
     parser.add_argument("--mcp-runtime-root", default="", help="Explicit isolated Web-dev MCP runtime root.")
     parser.add_argument(
         "--mcp-platform-integration",
         action="store_true",
-        help="Enable separately authorized persistent CurrentUser MCP integration.",
+        help=(
+            "Enable the persistent MCP runtime; stable 5173 enables the "
+            "project-owned runtime automatically."
+        ),
     )
     parser.add_argument("--status", action="store_true", help="Print current status.")
     parser.add_argument("--start", action="store_true", help="Start project server if it is not running.")
@@ -505,27 +829,52 @@ def main() -> int:
 
     stopped: list[str] = []
     killed: list[str] = []
-    if args.start and not args.restart:
-        existing_processes = run_lsof(args.port)
-        existing_health = http_json_status(f"http://127.0.0.1:{args.port}/api/v1/health")
-        existing_batch1_routes = (
-            batch1_projection_route_statuses(args.port)
-            if any(row.get("is_project_server") for row in existing_processes)
-            else None
-        )
-        if existing_server_requires_restart(
-            existing_processes,
-            existing_health,
-            runtime,
-            existing_batch1_routes,
-        ):
-            stopped = stop_project_servers(existing_processes)
+    backup_paths: list[str] = []
+    try:
+        if args.start and not args.restart:
+            existing_processes = run_lsof(args.port)
+            existing_health = http_json_status(f"http://127.0.0.1:{args.port}/api/v1/health")
+            existing_batch1_routes = (
+                batch1_projection_route_statuses(args.port)
+                if any(row.get("is_project_server") for row in existing_processes)
+                else None
+            )
+            if existing_server_requires_restart(
+                existing_processes,
+                existing_health,
+                runtime,
+                existing_batch1_routes,
+            ):
+                stopped = stop_project_servers(
+                    existing_processes,
+                    expected_runtime=runtime,
+                    backup_paths=backup_paths,
+                )
+                if stopped:
+                    time.sleep(0.3)
+        if args.stop or args.restart:
+            stopped = stop_project_servers(
+                run_lsof(args.port),
+                expected_runtime=runtime,
+                backup_paths=backup_paths,
+            )
             if stopped:
                 time.sleep(0.3)
-    if args.stop or args.restart:
-        stopped = stop_project_servers(run_lsof(args.port))
-        if stopped:
-            time.sleep(0.3)
+    except (GuardSafetyError, OSError, UnicodeError, sqlite3.Error, ValueError) as exc:
+        print(
+            json.dumps(
+                {
+                    "port": args.port,
+                    "result": "blocked",
+                    "error": str(exc),
+                    "stopped_project_pids": stopped,
+                    "recovery_backups": backup_paths,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 2
 
     if args.fix_duplicates:
         killed = kill_plain_http_servers(run_lsof(args.port))
@@ -573,6 +922,7 @@ def main() -> int:
             for row in processes
         ],
         "stopped_project_pids": stopped,
+        "recovery_backups": backup_paths,
         "killed_duplicate_pids": killed,
         "started_project_server": bool(started),
         "home": {"status": home.get("status"), "ok": home.get("ok"), "time_seconds": home.get("time_seconds")},

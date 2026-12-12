@@ -89,6 +89,7 @@ def api_snapshot() -> dict:
             "retention_days": 30,
             "max_events": 100,
             "retention_bytes": 20 * 1024 * 1024,
+            "auto_prune_audit": True,
             "display_limit": 30,
             "event_count": 0,
             "last_event_at": None,

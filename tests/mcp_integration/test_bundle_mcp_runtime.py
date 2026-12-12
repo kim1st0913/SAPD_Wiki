@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from unittest import mock
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -171,6 +172,58 @@ class BundleMcpRuntimeTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+    def test_bundle_mcp_supervisor_forwards_configured_lifecycle_paths(self) -> None:
+        runtime_root = Path("/private/tmp/sapd-bundle-runtime-projection-test")
+        runtime = SimpleNamespace(
+            root=runtime_root,
+            frontend_dir=runtime_root / "app" / "frontend-dist",
+            base_db=runtime_root / "data" / "base" / "sapd_wiki_base.sqlite3",
+        )
+        supervisor_factory = mock.Mock(return_value="supervisor")
+        fake_projection_api = SimpleNamespace(
+            DevSidecarSupervisor=supervisor_factory,
+        )
+        mcp_runtime_root = runtime_root / "data" / "mcp" / "runtime"
+        certificate_root = runtime_root / "data" / "mcp" / "certificates"
+
+        with mock.patch.object(
+            self.bundle_server,
+            "projection_api",
+            fake_projection_api,
+        ):
+            result = self.bundle_server.create_mcp_supervisor(
+                runtime,
+                mcp_runtime_root=mcp_runtime_root,
+                certificate_identity_root=certificate_root,
+                certificate_profile="dev",
+            )
+
+        self.assertEqual(result, "supervisor")
+        supervisor_factory.assert_called_once_with(
+            configured_port=28775,
+            runtime_root=mcp_runtime_root,
+            cleanup_on_close=False,
+            python_executable=Path(sys.executable),
+            base_database=runtime.base_db.resolve(),
+            lifecycle_projection_path=(
+                runtime.frontend_dir / "public" / "data" / "lifecycle-knowledge.json"
+            ).resolve(),
+            lifecycle_workbench_path=(
+                runtime.frontend_dir / "public" / "data" / "lifecycle-workbench.json"
+            ).resolve(),
+            content_supplemental_path=(
+                runtime.frontend_dir
+                / "public"
+                / "data"
+                / "content-supplemental-projection.v1.json"
+            ).resolve(),
+            content_supplemental_content_roots={},
+            certificate_identity_root=certificate_root,
+            platform_integration_enabled=True,
+            auto_restore_enabled=True,
+            certificate_profile="dev",
+        )
 
     def request_with_projection_api(
         self,

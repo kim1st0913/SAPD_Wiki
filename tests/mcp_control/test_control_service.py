@@ -95,6 +95,7 @@ def sample_snapshot() -> dict:
             "retention_days": 30,
             "max_events": 100,
             "retention_bytes": 20 * 1024 * 1024,
+            "auto_prune_audit": True,
             "display_limit": 30,
             "event_count": 14,
             "last_event_at": "2026-07-23T01:02:00Z",

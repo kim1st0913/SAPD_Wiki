@@ -166,6 +166,7 @@ const suites = {
     description: "GitHub / JSON / 受保护基线边界检查",
     commands: [
       command("boundary:github-data", "GitHub 不同步数据边界检查", "python3", ["scripts/check_github_data_boundary.py"]),
+      command("boundary:github-local", "用户报告、交接资料与本地产物排除规则", "python3", ["-m", "unittest", "tests.test_github_data_boundary"]),
       command("boundary:json-package", "正式 JSON 包边界检查", "python3", ["scripts/audit_json_package_boundary.py"]),
       command("boundary:dictionary-standard", "字典 / 标准保护基线完整性检查", "python3", ["scripts/audit_dictionary_standard_baseline_integrity.py"]),
       command("boundary:protected-no-regression", "受保护基线无回归检查", "python3", ["scripts/audit_protected_baseline_no_regression.py"]),
@@ -260,7 +261,7 @@ const suites = {
     ],
   },
   mcp: {
-    description: "本地 MCP 合同、控制面、Sidecar 与优雅退出验证",
+    description: "本地 MCP HTTP 合同、控制面与只读数据边界验证",
     commands: [
       command("mcp:core", "MCP Core 与只读数据边界", ".venv-local-mcp-web/bin/python", [
         "-m", "unittest", "discover", "-s", "tests/mcp", "-p", "test_*.py",
@@ -268,20 +269,21 @@ const suites = {
       command("mcp:policy", "MCP 策略签名", ".venv-local-mcp-web/bin/python", [
         "-m", "unittest", "discover", "-s", "tests/mcp_policy_signature", "-p", "test_*.py",
       ], { env: { PYTHONPATH: "src" } }),
-      command("mcp:certificate", "MCP 稳定证书与模拟 CurrentUser 信任", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "discover", "-s", "tests/mcp_certificate", "-p", "test_*.py",
+      command("mcp:control", "MCP Web 控制 API v2 与固定端口冲突", ".venv-local-mcp-web/bin/python", [
+        "-m", "unittest", "tests.mcp_control.test_loopback_http_v2",
       ], { env: { PYTHONPATH: "src" } }),
-      command("mcp:control", "MCP Web 控制 API", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "discover", "-s", "tests/mcp_control", "-p", "test_*.py",
+      command("mcp:integration", "MCP 查询、内容与用户数据边界（只读/临时库）", ".venv-local-mcp-web/bin/python", [
+        "-m", "unittest",
+        "tests.mcp_integration.test_core_adapter",
+        "tests.mcp_integration.test_content_api_t4",
+        "tests.mcp_integration.test_ephemeral_web_user_state",
+        "tests.mcp_integration.test_user_notes_export_security",
+        "tests.mcp_integration.test_reserved_preview_port",
       ], { env: { PYTHONPATH: "src" } }),
-      command("mcp:integration", "MCP Web 隔离与 5173 门禁", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "discover", "-s", "tests/mcp_integration", "-p", "test_*.py",
-      ], { env: { PYTHONPATH: "src" } }),
-      command("mcp:sidecar", "MCP HTTPS / OAuth / TLS Sidecar", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "discover", "-s", "tests/mcp_sidecar", "-p", "test_*.py",
-      ], { env: { PYTHONPATH: "src" } }),
-      command("mcp:e2e", "MCP 真实 loopback HTTPS/OAuth/五项 Tool 闭环", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "discover", "-s", "tests/mcp_e2e", "-p", "test_*.py",
+      command("mcp:sidecar", "MCP 固定 loopback HTTP 合同", ".venv-local-mcp-web/bin/python", [
+        "-m", "unittest",
+        "tests.mcp_sidecar.test_loopback_http_contract",
+        "tests.mcp_sidecar.test_loopback_http_live",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:frontend-system-settings", "系统设置与 AI 集成前端契约", "node", [
         "scripts/audit_frontend_system_settings_contract.mjs",
@@ -376,11 +378,18 @@ const suites = {
   "artifact-validation": {
     description: "真实 DMG 构建后的产物完整性与当前源码一致性验收",
     commands: [
-      command("artifact-validation:dmg", "双变体 DMG 文件、版本、Runtime 与镜像校验", "python3", ["scripts/verify_mac_dmg_artifacts.py"], {
+      command("artifact-validation:dmg", "指定变体的 DMG 文件、版本、Runtime 与镜像校验（默认双变体）", "python3", (ctx) => [
+        "scripts/verify_mac_dmg_artifacts.py",
+        ...(ctx.artifactVariant ? ["--variant", ctx.artifactVariant] : []),
+      ], {
         env: (ctx) => ({ SAPD_WIKI_BUILD_STAMP: ctx.releaseBuildStamp }),
         requires: "--include-dmg-build",
       }),
-      command("artifact-validation:current-source", "双变体 staging 必须存在且前端等于当前源码", "node", ["scripts/audit_mac_dmg_browser_parity_contract.mjs", "--strict-current-source"], {
+      command("artifact-validation:current-source", "指定变体的 staging 必须存在且前端等于当前源码（默认双变体）", "node", (ctx) => [
+        "scripts/audit_mac_dmg_browser_parity_contract.mjs",
+        "--strict-current-source",
+        ...(ctx.artifactVariant ? [`--variant=${ctx.artifactVariant}`] : []),
+      ], {
         requires: "--include-dmg-build",
       }),
     ],
@@ -410,7 +419,8 @@ Flags:
   --full                      Alias for --suite full.
   --url <url>                 Runtime smoke base URL. Default: ${DEFAULT_URL}
   --allow-system-chrome       Pass through to frontend_smoke_check. Default is disabled.
-  --include-dmg-build         Allow real DMG build commands.
+  --include-dmg-build         Allow selected real DMG build or artifact validation commands.
+  --variant <variant>        Select license or no-license when verifying without a DMG build suite.
   --build-stamp <stamp>       Reuse an existing YYYYMMDD-HHMMSSZ release build stamp.
   --dry-run                   Print commands without running.
   --list                      List suites and groups.
@@ -528,6 +538,25 @@ function releaseBuildStampFor(selectedSuites) {
   return new Date().toISOString().replaceAll("-", "").replaceAll(":", "").replace(/\.\d{3}Z$/, "Z").replace("T", "-");
 }
 
+function artifactVariantFor(selectedSuites) {
+  const argumentsList = process.argv.slice(2);
+  const indexes = argumentsList
+    .map((argument, index) => (argument === "--variant" || argument.startsWith("--variant=") ? index : -1))
+    .filter((index) => index >= 0);
+  if (!indexes.length) return "";
+
+  const [index] = indexes;
+  const argument = argumentsList[index];
+  const variant = argument === "--variant" ? argumentsList[index + 1] : argument.slice("--variant=".length);
+  if (indexes.length !== 1 || !["license", "no-license"].includes(variant)) {
+    throw new Error("--variant must select exactly one of: license, no-license");
+  }
+  if (!selectedSuites.includes("artifact-validation") || selectedSuites.includes("dmg-build")) {
+    throw new Error("--variant requires artifact-validation without dmg-build or release-full");
+  }
+  return variant;
+}
+
 async function main() {
   if (hasFlag("--help") || hasFlag("-h")) {
     usage();
@@ -544,6 +573,7 @@ async function main() {
     url: argValue("--url", DEFAULT_URL),
     allowSystemChrome: hasFlag("--allow-system-chrome"),
     includeDmgBuild: hasFlag("--include-dmg-build"),
+    artifactVariant: artifactVariantFor(selectedSuites),
     dryRun: hasFlag("--dry-run"),
     releaseBuildStamp: releaseBuildStampFor(selectedSuites),
   };

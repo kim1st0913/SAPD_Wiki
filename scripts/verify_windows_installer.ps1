@@ -179,7 +179,7 @@ try {
                 -Uri "$($RuntimeState.url.TrimEnd('/'))/api/v1/mcp/control-panel" `
                 -Headers @{ "X-SAPD-Session-Token" = $SessionToken } `
                 -TimeoutSec 2
-              if ($McpPanel.contract_version -eq "sapd-mcp-control-v1") {
+              if ($McpPanel.contract_version -eq "sapd-mcp-control-v2") {
                 break
               }
             }
@@ -195,11 +195,12 @@ try {
   Assert-Equal ([string]$Health.data.status) "ok" "Installed runtime health status mismatch."
   Assert-True ([string]$Health.data.runtime.runtime_id -match "^[A-Za-z0-9._:-]{8,128}$") "Installed MCP runtime identity is missing."
   Assert-True ($null -ne $McpPanel) "Installed MCP control plane is unreachable."
-  Assert-Equal ([string]$McpPanel.certificate.trust_backend) "windows_current_user_root" "Installed MCP trust backend mismatch."
-  Assert-Equal ([string]$McpPanel.certificate.secret_backend) "windows_dpapi_current_user" "Installed MCP secret backend mismatch."
-  Assert-True (
-    @("not_configured", "valid", "expiring", "renewal_required") -contains [string]$McpPanel.certificate.state
-  ) "Installed MCP certificate state is invalid."
+  Assert-Equal ([string]$McpPanel.settings.configured_port) "28775" "Installed MCP port mismatch."
+  Assert-Equal ([string]$McpPanel.settings.canonical_url) "http://127.0.0.1:28775/mcp" "Installed MCP URL mismatch."
+  Assert-Equal ([string]$McpPanel.settings.transport) "streamable_http" "Installed MCP transport mismatch."
+  Assert-Equal ([string]$McpPanel.settings.auth_mode) "none" "Installed MCP auth mode mismatch."
+  Assert-True ($null -eq $McpPanel.certificate) "Installed MCP control plane must not expose certificate state."
+  Assert-True ($null -eq $McpPanel.clients) "Installed MCP control plane must not expose client state."
 } finally {
   if ($null -ne $AppProcess -and -not $AppProcess.HasExited) {
     & taskkill.exe /pid $AppProcess.Id /t /f | Out-Null
@@ -252,8 +253,8 @@ $RunnerUat = [ordered]@{
     silentInstall = $true
     installedBackendHealth = $true
     mcpControlPlaneReachable = $true
-    mcpDpapiCurrentUser = $true
-    mcpCurrentUserRoot = $true
+    mcpAnonymousLoopbackHttp = $true
+    mcpFixedPort = $true
     silentUninstall = $true
     userDataPreserved = $true
   }

@@ -1,7 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
-const crypto = require("node:crypto");
 const { spawn, execFileSync } = require("node:child_process");
 const {
   app,
@@ -25,6 +24,15 @@ const {
 const APP_NAME = "SAPD Wiki";
 const RUNTIME_FINGERPRINT = ".sapd-runtime-fingerprint";
 const STARTUP_TIMEOUT_MS = 35_000;
+const NO_LICENSE_STATUS = Object.freeze({
+  state: "open",
+  display_text: "无限制版",
+  activated: false,
+  can_skip: false,
+  trial_days: 30,
+  license_mode: "no-license",
+  enabled: false,
+});
 const SETTINGS_IPC_CHANNELS = Object.freeze({
   get: "sapd:settings:get",
   chooseDataRoot: "sapd:settings:choose-data-root",
@@ -39,7 +47,6 @@ let currentSettings = null;
 let isQuitting = false;
 let backendUrl = "";
 let backendRuntimeStatus = sanitizeRuntimeStatus({ state: "idle" });
-let mcpNativeConfirmationCapability = "";
 
 function appDataRoot() {
   const localAppData = process.env.LOCALAPPDATA || app.getPath("appData");
@@ -63,30 +70,9 @@ function publishBackendRuntimeStatus(state, code = "") {
   return backendRuntimeStatus;
 }
 
-function confirmNativeCertificateAction(preview) {
-  const actionLabels = {
-    certificate_provision: "建立 Windows 本机安全连接？",
-    certificate_rotate: "更新 Windows 本机安全证书？",
-    certificate_repair_trust: "修复 Windows 本机安全连接？",
-  };
-  const response = dialog.showMessageBoxSync(mainWindow, {
-    type: "warning",
-    title: "SAPD Wiki 本机安全连接",
-    message: actionLabels[preview.action] || "确认 Windows 本机证书操作？",
-    detail: "此操作只会修改当前 Windows 用户的 SAPD Wiki 私有安全存储与当前用户证书信任，不会写入 LocalMachine，也不会影响其他用户。",
-    buttons: ["取消", "确认执行"],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-  });
-  return response === 1;
-}
-
 const mcpNativeController = createMcpNativeController({
   getBaseUrl: () => backendUrl,
   getRuntimeStatus: () => backendRuntimeStatus,
-  getNativeCapability: () => mcpNativeConfirmationCapability,
-  confirmNativeAction: confirmNativeCertificateAction,
 });
 
 function loadSettings() {
@@ -228,6 +214,7 @@ function writeRuntimeConfig(targetRoot, settings) {
   config.download_dir = settings.downloadDirectory;
   config.runtime_root = targetRoot;
   config.user_database_path = path.join(targetRoot, "data", "user", "sapd_wiki_user.sqlite3");
+  config.license = { ...NO_LICENSE_STATUS };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
   fs.mkdirSync(config.import_dir, { recursive: true });
   fs.mkdirSync(config.download_dir, { recursive: true });
@@ -348,25 +335,18 @@ function startBackend() {
   const output = fs.openSync(logPath, "a");
   fs.writeSync(output, `\n--- wrapper start ${new Date().toISOString()} ---\n`);
   publishBackendRuntimeStatus("starting");
-  mcpNativeConfirmationCapability = crypto.randomBytes(32).toString("base64url");
   backendProcess = spawn(executable, [
     "--bundle-root",
     runtimeRoot,
     "--no-browser",
-    "--electron-bootstrap-stdin",
   ], {
     cwd: runtimeRoot,
     windowsHide: true,
-    stdio: ["pipe", output, output],
+    stdio: ["ignore", output, output],
   });
-  backendProcess.stdin.end(`${JSON.stringify({
-    contract: "sapd-electron-bootstrap-v1",
-    native_confirmation_capability: mcpNativeConfirmationCapability,
-  })}\n`);
   backendProcess.on("exit", (code, signal) => {
     writeLog("backend-process exited", `code=${code} signal=${signal || "none"}`);
     backendUrl = "";
-    mcpNativeConfirmationCapability = "";
     publishBackendRuntimeStatus(
       isQuitting ? "stopped" : "error",
       isQuitting ? "" : "BACKEND_EXITED",
@@ -375,7 +355,6 @@ function startBackend() {
   backendProcess.on("error", (error) => {
     writeLog("backend-process error", `error=${error.message}`);
     backendUrl = "";
-    mcpNativeConfirmationCapability = "";
     publishBackendRuntimeStatus("error", "BACKEND_SPAWN_FAILED");
   });
   return backendProcess;
@@ -383,7 +362,6 @@ function startBackend() {
 
 function stopBackend() {
   backendUrl = "";
-  mcpNativeConfirmationCapability = "";
   if (!backendProcess || backendProcess.exitCode !== null) {
     publishBackendRuntimeStatus("stopped");
     return;
@@ -575,13 +553,6 @@ function registerDesktopIPC() {
       event.senderFrame === event.sender.mainFrame,
     );
     return mcpNativeController.getRuntimeStatus();
-  });
-  ipcMain.handle(MCP_NATIVE_IPC_CHANNELS.confirmCertificate, (event, payload) => {
-    mcpNativeController.assertTrustedRenderer(
-      event.senderFrame?.url,
-      event.senderFrame === event.sender.mainFrame,
-    );
-    return mcpNativeController.confirmCertificate(payload);
   });
 }
 

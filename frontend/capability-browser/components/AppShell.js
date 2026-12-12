@@ -241,8 +241,8 @@
     "/": "查看当前已导入安全能力、信息化环境、生命周期和知识维护数据的关系覆盖状态。",
     "/search": "跨安全能力、信息化环境、生命周期、知识库和标准 / 框架检索知识对象，并进入目标页面定位。",
     "/settings/system": "管理当前版本、App 保存位置、文件上传路径和文件下载路径。",
-    "/settings/ai-integration": "管理本地 MCP 服务、连接地址和客户端授权。",
-    "/settings/privacy-audit": "查看本机 AI 客户端的授权与知识访问记录，并管理审计保留边界。",
+    "/settings/ai-integration": "管理本地 MCP 服务、固定连接地址和只读工具状态。",
+    "/settings/privacy-audit": "查看客户端连接记录、工具调用元数据和本机隐私边界。",
     "/workbench": "集中进入 Issue 处理和成熟度评估工作流。",
     "/workbench/annotations": "以 Review Queue 方式查看、筛选、编辑、批量处理和导出所有 Issue。",
     "/workbench/maturity": "管理成熟度评估项目、模板、评分、结果和报告快照。",
@@ -297,7 +297,7 @@
   const GUIDE_DOWNLOADS = {
     "/guides/maturity-model-usage": {
       href: "./assets/guides/maturity-model-usage.html",
-      filename: "SAPD-成熟度模型使用指南-v1.3.html",
+      filename: "SAPD-成熟度模型使用指南-v1.6.html",
       label: "下载指南",
     },
   };
@@ -976,103 +976,22 @@
   }
 
   function mcpStatusPresentation(snapshot = null, { error = false } = {}) {
-    const statusSnapshot = snapshot?.status || {};
-    const serviceState = text(snapshot?.service_state || statusSnapshot.service_state).trim();
-    const reconnectState = text(snapshot?.reconnect_state || statusSnapshot.reconnect_state).trim();
-    const autoRestore = Boolean(snapshot?.settings?.auto_restore);
-    const authorizedCount = Number(
-      snapshot?.authorized_client_count
-      ?? snapshot?.status?.authorized_client_count
-      ?? (Array.isArray(snapshot?.clients) ? snapshot.clients.filter((client) => client?.status !== "revoked").length : 0),
-    );
-    const pendingCount = Number(
-      snapshot?.pending_authorization_count
-      ?? snapshot?.status?.pending_authorization_count
-      ?? (Array.isArray(snapshot?.authorization_requests) ? snapshot.authorization_requests.length : 0),
-    );
-    const licenseState = text(window.sapdLicenseStatus?.state).trim();
-    const productLicense = text(window.sapdLicenseStatus?.display_text).trim()
-      || (licenseState === "activated" ? "已授权" : licenseState === "expired" ? "已到期" : licenseState === "open" ? "无限制版" : "读取中");
-    const licenseDanger = ["expired", "invalid", "error", "blocked", "unlicensed"].includes(licenseState);
-    const certificate = snapshot?.certificate || {};
-    const certificateState = text(certificate.state).trim() || "not_configured";
-    const certificateReason = text(certificate.reason_code).trim();
-    const certificateStoreUnavailable = certificateState === "error"
-      && certificateReason === "CERTIFICATE_SECRET_STORE_UNAVAILABLE";
-    const certificateAccessDenied = certificateState === "error"
-      && certificateReason === "CERTIFICATE_SECRET_ACCESS_DENIED";
-    const remainingDays = certificate.remaining_days == null
-      ? Number.NaN
-      : Number(certificate.remaining_days);
-    const certificateLabels = {
-      not_configured: "尚未建立",
-      valid: certificate.valid_until ? `有效至 ${new Date(certificate.valid_until).toLocaleDateString("zh-CN")}` : "有效",
-      expiring: Number.isInteger(remainingDays) ? `剩余 ${remainingDays} 天` : "即将到期",
-      renewal_required: Number.isInteger(remainingDays) ? `剩余 ${remainingDays} 天，需更新` : "需要更新",
-      expired: "已到期",
-      trust_missing: "当前用户信任缺失",
-      trust_conflict: "信任冲突",
-      key_unavailable: "密钥不可用",
-      clock_invalid: "系统时间异常",
-      rotating: "更新中",
-      recovery_required: "需要恢复",
-      error: certificateStoreUnavailable
-        ? "安全存储暂不可用"
-        : certificateAccessDenied
-          ? "钥匙串访问被拒绝"
-          : "状态异常",
+    const status = snapshot?.status || {};
+    const state = text(snapshot?.service_state || status.service_state).trim();
+    const labels = {
+      ready: ["已启动", "ok"],
+      starting: ["启动中", "warning"],
+      stopping: ["停止中", "warning"],
+      stopped: ["已停止", "neutral"],
+      error: ["异常", "danger"],
     };
-    const certificateDanger = ["expired", "trust_missing", "trust_conflict", "key_unavailable", "clock_invalid", "recovery_required"].includes(certificateState)
-      || (certificateState === "error" && !certificateStoreUnavailable && !certificateAccessDenied);
-    const certificateWarning = ["expiring", "renewal_required", "rotating"].includes(certificateState)
-      || certificateStoreUnavailable
-      || certificateAccessDenied;
-    const serviceDanger = error || serviceState === "error";
-    const serviceTone = serviceState === "ready" ? "ok" : "neutral";
-    const lastSuccessAt = text(snapshot?.last_success_at || statusSnapshot.last_success_at).trim();
-    const activityState = text(snapshot?.activity_state || statusSnapshot.activity_state).trim();
-    const parsedLastSuccess = lastSuccessAt ? new Date(lastSuccessAt) : null;
-    const activityLabel = activityState === "recent" && parsedLastSuccess && !Number.isNaN(parsedLastSuccess.getTime())
-      ? parsedLastSuccess.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })
-      : activityState === "recent"
-        ? "近期已使用"
-        : activityState === "idle"
-          ? "等待使用"
-          : "尚未使用";
+    const [serviceLabel, tone] = error ? ["状态不可用", "danger"] : (labels[state] || ["未启动", "neutral"]);
+    const endpoint = text(snapshot?.settings?.canonical_url).trim() || "http://127.0.0.1:28775/mcp";
     return {
-      tone: certificateDanger
-        ? "danger"
-        : serviceDanger
-          ? "danger"
-          : licenseDanger
-            ? "danger"
-            : certificateWarning
-              ? "warning"
-              : pendingCount > 0
-                ? "warning"
-                : serviceTone,
-      serviceLabel: error ? "状态不可用" : reconnectState === "scheduled" || reconnectState === "recovering" ? "自动恢复中" : serviceState === "ready" ? "已启动" : serviceState === "starting" ? "启动中" : serviceState === "stopping" ? "停止中" : serviceState === "error" ? "异常" : "未启动",
-      serviceMeta: serviceState === "ready"
-        ? autoRestore
-          ? "随应用启动，异常中断自动恢复"
-          : "仅监听本机回环地址"
-        : "启动后才接受连接",
-      authorizationLabel: pendingCount > 0
-        ? `待确认 ${pendingCount} 个`
-        : authorizedCount > 0
-          ? `已授权 ${authorizedCount} 个客户端`
-          : "未授权客户端",
-      authorizationMeta: pendingCount > 0 ? "请在 AI 功能集成中确认" : authorizedCount > 0 ? "可查看与撤销授权" : "等待客户端发起连接",
-      certificateLabel: certificate.cleanup_pending
-        ? "已更新，旧证书待清理"
-        : certificateLabels[certificateState] || "状态不可用",
-      certificateMeta: certificate.cleanup_pending && certificate.old_generation_retained_until
-        ? `清理时间 ${new Date(certificate.old_generation_retained_until).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}`
-        : Number.isInteger(remainingDays)
-          ? `剩余 ${remainingDays} 天`
-          : "仅保护 127.0.0.1",
-      activityLabel,
-      productLicense,
+      tone,
+      serviceLabel,
+      serviceMeta: state === "ready" ? endpoint : "启动后提供本机只读工具",
+      endpoint,
     };
   }
 
@@ -1080,38 +999,11 @@
     const status = mcpStatusPresentation(snapshot, options);
     return `
       <div id="mcpStatusMonitor" class="mcp-status-monitor" data-status-tone="${escapeHtml(status.tone)}">
-        <button
-          class="mcp-status-monitor-button"
-          type="button"
-          data-app-route="/settings/ai-integration"
-          title="MCP 与授权状态"
-          aria-label="${escapeHtml(`MCP ${status.serviceLabel}，${status.authorizationLabel}，安全证书${status.certificateLabel}，打开 AI 功能集成`)}"
-        ><span aria-hidden="true">▤</span><i aria-hidden="true"></i></button>
+        <button class="mcp-status-monitor-button" type="button" data-app-route="/settings/ai-integration" title="MCP 服务状态" aria-label="${escapeHtml(`MCP ${status.serviceLabel}，打开 AI 功能集成`)}"><span aria-hidden="true">▤</span><i aria-hidden="true"></i></button>
         <div class="mcp-status-popover" role="group" aria-label="MCP 状态监测">
-          <header class="mcp-status-popover-title">
-            <strong>MCP 状态监测</strong>
-            <small>本机 AI 连接与授权</small>
-          </header>
-          <span class="mcp-status-popover-row">
-            <small class="mcp-status-popover-label">MCP 服务</small>
-            <span class="mcp-status-popover-value"><strong>${escapeHtml(status.serviceLabel)}</strong><small>${escapeHtml(status.serviceMeta)}</small></span>
-          </span>
-          <span class="mcp-status-popover-row">
-            <small class="mcp-status-popover-label">客户端授权</small>
-            <span class="mcp-status-popover-value"><strong>${escapeHtml(status.authorizationLabel)}</strong><small>${escapeHtml(status.authorizationMeta)}</small></span>
-          </span>
-          <button class="mcp-status-popover-row mcp-status-certificate-link" type="button" data-app-route="/settings/ai-integration" data-settings-anchor="aiCertificatePanel">
-            <small class="mcp-status-popover-label">安全连接证书</small>
-            <span class="mcp-status-popover-value"><strong>${escapeHtml(status.certificateLabel)}</strong><small>${escapeHtml(status.certificateMeta)}</small></span>
-          </button>
-          <span class="mcp-status-popover-row">
-            <small class="mcp-status-popover-label">最近使用</small>
-            <span class="mcp-status-popover-value"><strong>${escapeHtml(status.activityLabel)}</strong></span>
-          </span>
-          <span class="mcp-status-popover-row">
-            <small class="mcp-status-popover-label">License 授权</small>
-            <span class="mcp-status-popover-value"><strong>${escapeHtml(status.productLicense)}</strong></span>
-          </span>
+          <header class="mcp-status-popover-title"><strong>MCP 状态监测</strong><small>本机只读服务</small></header>
+          <span class="mcp-status-popover-row"><small class="mcp-status-popover-label">MCP 服务</small><span class="mcp-status-popover-value"><strong>${escapeHtml(status.serviceLabel)}</strong><small>${escapeHtml(status.serviceMeta)}</small></span></span>
+          <span class="mcp-status-popover-row"><small class="mcp-status-popover-label">连接地址</small><span class="mcp-status-popover-value"><strong class="system-settings-code">${escapeHtml(status.endpoint)}</strong><small>HTTP · 127.0.0.1</small></span></span>
           <button class="mcp-status-popover-footer" type="button" data-app-route="/settings/ai-integration">打开 AI 功能集成</button>
         </div>
       </div>

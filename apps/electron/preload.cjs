@@ -9,7 +9,6 @@ const SETTINGS_IPC_CHANNELS = Object.freeze({
 
 const MCP_NATIVE_IPC_CHANNELS = Object.freeze({
   getRuntimeStatus: "sapd:mcp-native:get-runtime-status",
-  confirmCertificate: "sapd:mcp-native:confirm-certificate",
   runtimeStatusChanged: "sapd:mcp-native:runtime-status-changed",
 });
 
@@ -20,8 +19,6 @@ contextBridge.exposeInMainWorld("sapdDesktop", {
   chooseDataRoot: () => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.chooseDataRoot),
   chooseImportDirectory: () => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.chooseImportDirectory),
   chooseDownloadDirectory: () => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.chooseDownloadDirectory),
-  confirmMcpCertificate: (payload) =>
-    ipcRenderer.invoke(MCP_NATIVE_IPC_CHANNELS.confirmCertificate, payload),
   mcp: Object.freeze({
     getRuntimeStatus: () => ipcRenderer.invoke(MCP_NATIVE_IPC_CHANNELS.getRuntimeStatus),
     onRuntimeStatus: (callback) => {

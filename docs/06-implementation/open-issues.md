@@ -25,7 +25,7 @@
 | 编号 | 状态 | 标题 |
 |---|---|---|
 | OI-201 | R2.1 已移入独立 Demo / open for future migration | 安全运行知识页面、来源保真、结构化调研题与 MCP 查询 |
-| OI-199 | 0.4.0 自动矩阵通过 / 人工安装态 UAT 非阻塞保留 | 本地 MCP 正式知识访问已接入，安装态与客户端矩阵仍待完成 |
+| OI-199 | Codex限定原生business路径及本机有界资源门已接收；LC-DT默认relations咨询仍仅获限定辅助使用接收。10/21仅完成一次授权的high复验：30秒范围事实目标通过，完整final 182.357秒超180秒2.357，方法部分接收、整体未完整通过；OI保持open | 本地MCP支持范围、其他客户端、M5性能/默认迁移及App/DMG、Windows安装态 |
 | OI-200 | 已规划 / 待用户明确启动，不进入当前开发 | MCP 2026-07-28 双时代协议与 Web/App 前端分流 |
 | OI-197 | V3 提案已就绪 / 分批业务复核中 | 成熟度评分依据与当前能力字典尚未全量映射 |
 | OI-138 | 暂不修复 / 已回退 | 关注点关系图谱标签与节点 / 连线碰撞 |
@@ -74,24 +74,43 @@
 - 修复说明：WP0—WP5 已完成来源治理、稳定对象和内容投影、候选构建 / 审计、八类 API、正式 MCP 隔离、六页 shared frontend 与 Web 集成验收。当前保持 `candidate-only`，正式 base / content、用户库和来源文件未写，正式 active 与正式 MCP 安全运行结果均为 0。
 - 验证结果：候选 27 / 27、API 22 / 22、前端 12 / 12、文档治理与独立 audit PASS。主控先在隔离 5189 预览以 1024 / 1280 / 1920 / 2560 / 3396 五档宽度实测 01-000 总览、五个核心节点定位和 V0.2 章节深链；console error=0，无整页横向溢出或正文尾部空白。随后关闭 5189，把候选 Runtime 固化到项目候选目录，并把安全运行接口及 digest 纳入 5173 guard；普通 stable 启动已恢复并通过浏览器验收。这是 shared Web runtime UI 证据，不代表正式 apply 或 App / DMG 验收。
 
-## OI-199：本地 MCP 正式知识访问已接入，安装态与客户端矩阵仍待完成
+## OI-199：本机Codex限定原生business路径已接收，跨端与安装态仍待完成
 
-- 状态：0.4.0 自动矩阵通过 / 人工安装态 UAT 非阻塞保留
+- 2026-10-21当前摘要：在此前LC-DT默认relations案例之后，用户授权仅将同一`gpt-6-luna`本题配置从max改为high并复验一次。首个范围事实25.976秒，30秒目标通过；具体策略事实随final交付，完整final在182.357秒结束，超过180秒2.357。四策略原文、两条能力链及4张实返图通过，但方法组织仍部分、原始首答整体未完整通过。一次观察降低82.455秒不作纯effort因果或稳定SLO。诊断将主要等待定位在客户端/模型响应边界，不证明生产代码故障。high仅本次，未改全局默认；本轮停止，不自动二次调参/补丁。30/180是合理工程目标而非已证SLO，不能放宽阈值追认。详见 `artifacts/mcp-agent-usability-v12/lcdt-latency-20261021/acceptance.md` 与 `acceptance.json`；10/20案例继续保留其历史结论。
+
+- 2026-10-20当前摘要：本机Codex原生MCP可选business路径具备限定日常使用基础，限已记录配置及已验业务链路；整体V1.2仍部分完成。另有一项LC-DT加工/使用访问控制咨询在原生默认relations下获限定辅助使用接收：首答部分接收，基于本轮返回的第28页图像补正后本例交付接收；44.318秒首次有效反馈与264.812秒final未达30/180目标。该案例不验证business非L2投影或全LC-DT。历史首答失败保留；非L2直接/反向语义、特定PPTX矩阵单元/标准、自定义图符及其他投影/模型按业务依赖条件触发。WorkBuddy及其他客户端、M5性能对照、整体默认迁移、App/DMG和Windows实包仍未完成。OI保持open，范围与证据见 `artifacts/mcp-agent-usability-v12/closure-20261020/adoption-boundary.md` 及 `artifacts/mcp-agent-usability-v12/lcdt-native-20261020/acceptance.md`。
+
+> 以下日期记录按其原时点保留；2026-10-19及更早的N2/R2、LC-DT和其他覆盖状态均为历史记录，不代表当前Codex限定路径未验证，也不据此声称底层数据损坏。
+
+- 历史记录（截至2026-10-19，R2）：下述compact误过滤和A大表展示已最小修复并通过保存结果回放；主控接收。随后独立新会话一次题7次原生调用、实际原图、所需关系/框架/样例取齐，63行中间表分7批显示且关键字段一致；到300秒预算仍无正文/audit/业务final，记录302.343s停止，完整首答未通过。R2未触发compact，仅接收其离线验证。该首答失败只反映当次执行；不覆盖2026-10-20的Codex限定采用裁定。证据 `artifacts/mcp-agent-usability-v12/native-fresh-20261019-r2/acceptance.md`。
+
+- 历史记录（截至2026-10-19，当时N2进度）：M1/M2按限定范围接收；共享1 MiB图片预算已加载，C1功能和Codex原图/组合交付通过，但当时M3数值资源门未验。N0/N1状态与按需A接点已经主控接收。独立全新会话N2达到事前五分钟预算后停止，记录309.253s/11次原生调用，无正文、audit或业务final，首答未通过；实际图片与69行中间表关键字段仅限定接收。确认consumer遗漏compact公共`data.relation.type`，导致原生10条样例预览0；A示例一次展示59行也待收窄。该段描述10月19日时点，已由10月20日接收的完整Codex首答与本机资源门结果更新；M5、默认迁移、跨客户端及发布边界仍保留。细节见 `artifacts/mcp-agent-usability-v12/native-fresh-20261019/acceptance.md`、`main-acceptance.md`、`n0-n1-worker-report-20261019.md` 及V1.2实施计划。
+- 2026-10-02 最新候选进展：三库、两个生命周期包、工作簿和 9 原件备份完成且核验通过，另存当前控制/身份快照；正式三库/两包 SHA 未变。AP 活动 36→43 误拆已由只读查询投影修正为 8 阶段/36 活动，旧 43 记录/关系保留，独立源跨度与 Source 匹配、异常回退、分页及隔离 HTTP 通过；**稳定 MCP 尚未加载该候选，AP 原生验收仍待重载边界确认**。海报主要可见文字候选完成复核但未正式可查询，极小标签及其他文档全部图文覆盖尚未验收，旧 .ppt 仍无样本。不能称全部优化完成；见 compact 报告 29.13—29.15。
+- 2026-10-02 加载事故与恢复：未完成控制库备份即停服，临时运行目录自动清理，旧 74 审计/48 客户端登记按用户决定暂不恢复；身份与密钥有部分备份，正式三库/两个生命周期包 SHA 始终相同。现已完成稳定 Web 专用持久 root、停服/自动重启前一致性备份失败即拒绝的代码门槛及独立保护测试，5173/28775 恢复在线并保留新运行快照；LC-DT 真实原生 29 请求取得完整 7 阶段/63 行/252 槽、来源/配对/反向引用和空白状态通过。不得宣称旧历史已保全或所有资料已识别；AP 活动误拆、海报正文识别、旧 .ppt 无样本仍保留。事故事实、授权和验收见 compact 报告 29.9—29.12。
+- 2026-10-02 当前范围纠正：用户要求有真实内容缺失才逐项举证，否则优化接口；同时纳入已纳管 PPT/PPTX、PDF、HTML 内容识别、正文搜索、详情与来源。AP 原文存在、活动误拆与 DT 页面包已有完整矩阵不再统称“基础库缺失”；下述 9 月 30 日单库缺口判断不能推出全系统内容丢失，亦不自动授权重导。须以实际运行时和基础库/内容资产库/受控包的完整取数链定位 owner。原开发、原测试会话已启动；主控原生 Search 已成功执行，目录缺失不再是当前 blocker。尚未宣称全量覆盖或开发完成，正式数据与生成包不写。详见 compact 报告第 29 节。
+
+- 2026-09-30 AP / DT 全源复核补充：AP 原文字段已保存，但 D 列 36 源活动误拆为正式 43 项，且部分业务字段 / 参考来源缺少精确来源坐标；DT 主表 7 阶段、31 场景正文匹配，H/I 源条目可还原，完整策略矩阵仍未正式保存。源 hash 批准边界同时适用于 AP 与 DT，候选修复范围不能只做 DT 或只补接口白名单。O/P 原文存在不记为内容丢失；测试错误 owner 导致的 H/I 14 缺项已撤销。完整入库与原生验收仍未通过；用户已刷新但本轮实际目录仍无 SAPD，不重复要求刷新。细目及后续正式写库门槛见 compact 报告第 28 节。
+- 2026-09-30 LC-DT 正式数据缺口与客户端验收：源表/网页包存在 63 策略行、252 四级槽位（232 非空），正式导入只保留阶段级关联，base/content 不含逐行策略正文。当前源 hash 的最新批准任务未选择 LC-DT，包未绑定 source hash；不能把 113 聚合边或类别/序号冒充矩阵，不能绕过 base-only 合同直接读取源表/旧包。后续需确认 LC-DT 来源版本，定义并保存逐行策略及服务/模块/措施配对，经隔离 staging/review/approve、来源/幂等/查询验证后，再批准正式数据变更。消费回放结构保全已验，详细自主回答仍未验；本轮原生重测前主控实际工具目录缺少 sapd_wiki_web，无新业务调用，待用户重连。详见 compact 报告第 27 节；不扩展到其他客户端或实包 UAT。
+- 2026-09-21 后续修复与未关闭边界：下述连接记录 502 已由移除 100 条人为拒绝修复；超过 100 条回归、最终 142 项 API 读取、设置页实际展示及重启前历史 ID 保留均通过。正常并发立即 429 亦已修复，8 请求实际全成功。有限正式 focus 聚合、摘要与 output schema 通过独立验收；普通原生问答仍漏项/重复且约 169 秒，30 秒首次实质反馈/90 秒概览未通过。稳定服务提供新路由/类型说明，但新建 Codex 子任务仍见上一版目录；没有自动刷新入口，操作 Codex 设置亦被工具限制。需用户刷新 sapd_wiki_web 后复验，不将其他客户端/实包 UAT 拉入当前范围；详见 compact 报告第 14 节。
+- 2026-09-21 独立查询验收补充：当前 Codex 原生 MCP 已能读取紧凑结构化关系结果，T-AS.AM 135 项以 60/60/15 三页完整取回；本轮客户端范围仅 Codex，不以 WorkBuddy 未验作为查询优化门槛。保留的审计接口 `/api/v1/mcp/audit` 正常记录工具、条数和耗时；连接记录接口 `/api/v1/mcp/connections` 则返回 `502 / SNAPSHOT_INVALID`。只读核对发现本轮开发开始前已有 105 条连接记录，而 `ControlService._project_connections` 拒绝超过 100 条的列表，`read_connections` 未截断/分页；这是既有列表与校验口径不一致，不是连接记录被删除。该问题单独保留在本 OI，本轮不扩展关系查询写集、不清理或删除连接历史；后续须在超过 100 条记录的场景恢复可读并保留历史。
+- 状态：本机Codex限定原生business路径与本机有界图片资源门已接收；OI保持open，跨客户端、App/DMG及Windows安装态仍待对应验收
 - 严重性：高
-- 类型：架构 / 本地 API / OAuth / TLS / 数据授权 / 审计 / macOS / Windows
-- 对象或页面：本地 MCP Sidecar、正式基础库只读 Runtime、Codex MCP 配置、系统设置 AI 集成页、独立 MCP 控制面、macOS / Windows CurrentUser 信任。
-- 现象：正式知识访问、OAuth/Streamable HTTP、固定 5 个 Tool、Web 控制面和隔离 Sidecar 已实现；macOS Web 开发入口已完成真实 CurrentUser 证书、Keychain 密钥、系统信任、MCP 启停和一个当前 Codex CLI 版本的五工具真实闭环。Windows 私有 Runner 已能生成包含 MCP backend 的完整 `Setup.exe`。2026-08-01 已从当前工作树构建 0.4.0 license / no-license 双 DMG 并通过自动 release matrix；仍未完成 macOS 最新实包人工路径、Windows 10/11 安装态、目标客户端版本和双时代协议矩阵。
-- 影响：知识查询功能和 Windows 可重复构建链路已经可用，但在真实安装态与客户端矩阵完成前，不能宣称跨版本 Codex 或 macOS / Windows MCP 实包交付全部通过。
-- 建单理由：涉及跨平台 App、OAuth/TLS、本地 API、正式基础数据、来源许可、审计和用户隐私，且本轮只完成设计合同，无法自动关闭。
-- 当前处理：用户已明确裁定正式基础知识库全部业务内容可由 AI 调用。正式 `MCP-BASE-KNOWLEDGE-ACCESS-v1`、只读 Runtime、固定参数化查询、系统设置说明和 Web Sidecar 已统一落地；Keychain 故障处理保持 `36 / 51` 临时错误分类、明确解锁提示、运行中 Sidecar 保持和解锁后手动重试。0.4.0 双 DMG 的 pre-DMG、签名、挂载、Runtime 和空用户库自动检查已通过。2026-08-03 App MCP `28776` 仍监听且 Token 持续刷新，但最新 `TOOL_CALL` 仍为 2026-07-28，不能作为 0.4.0 实包五工具证据。同日静态核对私有 GitHub workflow 发现 watcher 未向 builder 传递必填 `app_version`；手工 dispatch 可显式传值，自动触发在修复并成功运行前不得声明健康。
-- 需要确认：人工 UAT 作为持续保留的非阻塞项，条件允许时在现有 0.4.0 实包验证首次路径、完全退出重开、锁屏 / 解锁恢复，以及 App MCP `28776` 的 OAuth、五工具和新 `TOOL_CALL` 审计；不要求为完成该项立即重打包。未完成只阻止“最新实包完整 UAT”和正式外部分发声明，不阻塞当前内部开发。Developer ID、notarization、stapling、Gatekeeper、真实 Windows 10/11 和目标客户端矩阵仍需独立验收；OI-200 未获启动授权前不改变当前 canonical 版本。
-- 验收入口：`/settings/ai-integration`、`docs/01-architecture/contracts/mcp/base-knowledge/v1/`、`tests/mcp/test_base_query_service.py`、`tests/mcp_e2e/test_web_dev_mcp_e2e.py`。
-- 关闭条件：目标 Codex 版本在 macOS/Windows 最新实包中完成 HTTPS、发现、注册、PKCE、resource/audience、五工具调用、刷新、撤销、升级/回滚/卸载和负向安全矩阵；macOS 登录钥匙串临时不可访问时不误判为密钥永久丢失，不删除或重建健康证书，解锁后按明确路径恢复；真实 CurrentUser 信任与密钥保管验证通过；MCP 始终不创建、打开或修改用户库。OI-200 不阻塞当前 Legacy 交付关闭，且不得直接替换现有稳定协议。
-- 修复说明：新增正式基础知识库访问合同与 scope `sapd.base.knowledge.read`；Sidecar 改为只读打开正式基础库并通过 5 个固定工具返回全部业务对象内容、关系和脱敏来源证据。旧 synthetic 公开摘要合同保留为历史测试基线。系统设置明确显示“基础知识库全部业务内容，包括完整标准正文”，并继续排除用户数据、源文件本体、本地路径、系统配置与凭据、日志和非受控 SQL。
-- 验证结果：2026-07-26 Web `28775` 五工具和审计闭环通过；2026-07-28 回退后的 MCP 完整套件 `218 PASS / 5 SKIP`、证书 / Sidecar 专项 `33/33`、前端 AI 集成合同和 SwiftPM 编译通过。2026-08-01 0.4.0 双 DMG 自动 release matrix、`hdiutil verify`、只读挂载、Runtime `--check-only` 和隔离启动通过，正式双库只读且包内用户库为空模板。2026-08-03 `28776` 监听与 Token 刷新仍正常，但没有 0.4.0 实包产生的新五工具 `TOOL_CALL`；人工路径、Windows 安装态和目标客户端矩阵继续保留。
-## OI-200：MCP 2026-07-28 双时代协议与 Web/App 前端分流
+- 类型：架构 / 本地 API / 数据授权 / macOS / Windows / 客户端兼容
+- 对象或页面：本地 MCP Sidecar、正式基础库只读 Runtime、系统设置 AI 集成页、v2 Web 控制面、Electron / macOS 启动链和固定 WorkBuddy JSON。
+- 现象：现有回环Streamable HTTP五只读工具合同保持。本机Codex在记录配置与一项真实任务中完成可选business路径、完整业务答案、来源及原图交付；隔离资源1+4请求也通过预登记门。LC-DT新路径、非L2直接/反向语义、特定PPTX矩阵/图符和其他投影或模型未由该单题覆盖。
+- 影响：限定Codex路径可作为本机日常使用基础，但不能由单例推广为稳定SLO、全库/全资料覆盖、跨客户端兼容或跨平台安装态交付。
+- 建单理由：协议现场证据已完成，但仍涉及跨平台 App、安装包、正式基础数据、用户数据隔离和目标客户端验证。
+- 当前处理：采用边界、当前Codex配置和证据入口以 `artifacts/mcp-agent-usability-v12/closure-20261020/adoption-boundary.md` 为准。v10.1与省略view时的relations默认不变；helper及其回退职责保留，不宣称切换流程已经演练。LC-DT复杂咨询或非L2等能力只有在准备正式承诺且证据不足时，才触发一个真实最小场景；视觉按具体答案依赖取证。WorkBuddy、M5、整体默认迁移、其他客户端和发布分别暂缓，不自动排队。
+- 需要确认：若未来要承诺LC-DT复杂咨询或非L2/特定视觉能力，先确认业务依赖与证据缺口，仅在证据不足时选择一项真实最小场景。WorkBuddy、M5性能对照/默认迁移、其他客户端、App/DMG及Windows安装态需各自另行决定。
+- 验收入口：`artifacts/mcp-agent-usability-v12/closure-20261020/adoption-boundary.md`、`artifacts/mcp-agent-usability-v12/closure-20261020/client-matrix.json`、`artifacts/mcp-agent-usability-v12/label-contract-native-20261020/acceptance.json`、`docs/01-architecture/contracts/mcp/loopback-http-v2/README.md`。
+- 关闭条件：本次只完成Codex限定采用裁定，OI整体仍保持open。正式关闭仍须按承诺范围完成App/macOS与Windows安装态的启动、停止、重启、端口冲突、退出清理及用户库隔离验收，并验证目标客户端导入配置、连接和兼容性记录；已验协议/知识调用能力可复用，未验项随正式承诺范围恢复，当前暂缓不取消原门。不得把历史首答失败误记为当前路径无效，也不得以单题通过关闭跨端、WorkBuddy、M5、其他客户端或实包验收。
+- 修复说明：新增当前回环 HTTP v2 合同；Sidecar 改为匿名 SDK Streamable HTTP，控制面收敛为 v2 状态和启停 / 诊断动作，系统设置移除证书 / 客户端 / 审计 / OAuth 表单，Electron / macOS 启动不再下发证书或秘密。五工具仍通过共享查询服务返回业务对象、关系和脱敏来源证据，继续排除用户数据、源文件、本地路径、系统配置、凭据、日志和非受控 SQL。
+- 验证结果：2026-10-20本机Codex原生单题11次调用0错误，20.921秒有效反馈/135.137秒完整final；32对象/59路径、六框架250项/6个样例及实际原图通过本题验收。隔离1+4资源观察5/5成功，峰值119.125 MiB、增量14.6875 MiB，预登记门通过。上述均为既有证据复用，本次文档收尾未新增原生调用、业务测试或资源测量。2026-09-20协议控制面记录保留为历史，不能替代WorkBuddy、实包或其他客户端验收。
+## OI-200：MCP 双时代协议与 Web/App 前端分流（已退役）
 
-- 状态：已规划 / 待用户明确启动，不进入当前开发
+- 状态：已退役 / 不执行（2026-09-20）
+- 当前裁定：本记录以下的双时代协议、第二产品端口、OAuth / 证书 / Token / Keychain / DPAPI 方案均为历史背景，
+  已被 `docs/01-architecture/contracts/mcp/loopback-http-v2/README.md` 取代，不得按旧关闭条件继续实施。
 - 严重性：中
 - 类型：架构 / MCP 协议 / OAuth / shared runtime / Web / App / 客户端兼容 / 打包
 - 对象或页面：`src/sapd_wiki/local_mcp/transport.py`、五工具注册与 OAuth、`/settings/ai-integration`、Web MCP `28775`、App MCP `28776`、Codex、WorkBuddy / `mcp-remote`、macOS / Windows 打包运行时。

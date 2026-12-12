@@ -17,6 +17,7 @@ from .projection_contract import (
     SemanticDigestError,
     semantic_digest,
 )
+from .standard_control_mapping import standard_control_mappings
 
 
 CAPABILITY_TYPES = (
@@ -71,7 +72,6 @@ CAPABILITY_OBJECT_TYPE_ALIASES = {
     "focus": "capability_focus",
     "capability_focus": "capability_focus",
 }
-FOCUS_CODE_PATTERN = re.compile(r"\b[TGM]-[A-Z]{2}\.[A-Z]{2}-\d{2}\b")
 SERVICE_CODE_PATTERN = re.compile(r"\b(?:ALL|I-[A-Z]{2})&[TGM]-[A-Z]{2}\.[A-Z]{2}-\d{2}\b")
 SEMANTIC_RELATION_IDENTITY_FIELDS = (
     "relation_type",
@@ -524,20 +524,17 @@ class CapabilityMaintenanceProjectionService:
         semantic_relations: list[dict[str, Any]] = []
         for control in snapshot["by_type"]["standard_control"]:
             metadata = _metadata(control)
-            for focus_code in dict.fromkeys(
-                FOCUS_CODE_PATTERN.findall(
-                    _text(metadata.get("related_capability_focus"))
-                )
-            ):
+            for mapping in standard_control_mappings(control):
+                focus_code = mapping["focus_code"]
                 focus = focus_by_code.get(focus_code)
                 if not focus:
                     continue
                 projected = _project_object(control)
                 projected.update(
                     {
-                        "frameworkCode": _text(metadata.get("framework_code")),
-                        "frameworkTitle": _text(metadata.get("framework_title")),
-                        "originalControlId": _text(metadata.get("original_control_id")),
+                        "frameworkCode": mapping["framework_code"],
+                        "frameworkTitle": mapping["framework_title"],
+                        "originalControlId": mapping["original_control_id"],
                     }
                 )
                 controls_by_focus[focus_code].append(projected)
@@ -546,8 +543,9 @@ class CapabilityMaintenanceProjectionService:
                         "maps_to_standard",
                         focus,
                         control,
-                        confidence="derived",
-                        owner="standard_control.metadata_json.related_capability_focus",
+                        confidence=mapping["confidence"],
+                        owner=mapping["owner"],
+                        derivation="metadata-derived",
                     )
                 )
         rows: list[dict[str, Any]] = []

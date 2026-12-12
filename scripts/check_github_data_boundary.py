@@ -8,6 +8,13 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 FORBIDDEN_PREFIXES = (
+    ".handoff/",
+    "artifacts/",
+    "docs/05-archive/current-state-history/local/",
+    "docs/05-archive/progress-history/local/",
+    "data/user/",
+    "data/import/",
+    "data/mcp/",
     "data/raw/",
     "data/raw-samples/",
     "data/processed/",
@@ -19,6 +26,11 @@ FORBIDDEN_PREFIXES = (
     "frontend/capability-browser/public/data/guides/",
     "frontend/capability-browser/public/data/standards/",
 )
+
+FORBIDDEN_EXACT = {
+    "frontend/capability-browser/generated/branchOfficeBasemap.drawio",
+    "frontend/capability-browser/generated/branchOfficeBasemap.svg",
+}
 
 FORBIDDEN_SUFFIXES = (
     ".db",
@@ -49,7 +61,7 @@ def tracked_files() -> list[str]:
 def is_forbidden(path: str) -> bool:
     if path in ALLOWED_EXACT:
         return False
-    if path.startswith(FORBIDDEN_PREFIXES):
+    if path in FORBIDDEN_EXACT or path.startswith(FORBIDDEN_PREFIXES):
         return True
     return path.endswith(FORBIDDEN_SUFFIXES)
 

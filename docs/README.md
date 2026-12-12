@@ -37,6 +37,8 @@
 - [`01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md`](01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md)
 - [`01-architecture/sapd-wiki-local-mcp-certificate-and-trust-management-design-v1.md`](01-architecture/sapd-wiki-local-mcp-certificate-and-trust-management-design-v1.md)
 - [`01-architecture/contracts/mcp/`](01-architecture/contracts/mcp/)
+- [`01-architecture/sapd-wiki-mcp-current-detailed-design-2026-10-16.md`](01-architecture/sapd-wiki-mcp-current-detailed-design-2026-10-16.md)：当前 MCP 详细设计与实现快照（评审稿，供外部方案对比，不替代现行合同）
+- [`06-implementation/sapd-wiki-mcp-implementation-plan-v1.2-2026-10-17.md`](06-implementation/sapd-wiki-mcp-implementation-plan-v1.2-2026-10-17.md)：MCP 实施方案与分阶段计划（待实施授权，包含写集、定向验收、回退和外部评审）
 
 ### 数据、导入和 ETL
 

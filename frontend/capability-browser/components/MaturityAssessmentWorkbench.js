@@ -16,6 +16,11 @@
   const DASHBOARD_SUMMARY_STORAGE_KEY = "sapd-wiki-maturity-dashboard-summary-v1";
   const TAB_STORAGE_KEY = "sapd-wiki-maturity-project-tabs-v1";
   const LEGACY_PROJECT_ROUTE_ID = "project-001";
+  const CONTROLLED_DEMO_PROJECT_IDS = new Set(["demo-project-001", "demo-project-002", "demo-project-003", "demo-project-004", "demo-project-005"]);
+  const CONTROLLED_DEMO_REVISIONS = new Map([
+    ["demo-project-001", "v1.6-two-fixed-seeds-20260919-r2-in-progress"],
+    ["demo-project-002", "v1.6-two-fixed-seeds-20260919-r2-completed"],
+  ]);
   const PROJECT_TAB_IDS = new Set(["overview", "template", "scoring", "review", "results", "report", "report-v2"]);
   const FORMAL_RESULT_TAB_IDS = new Set(["results", "report", "report-v2"]);
   const DIRECTORY_PANE_METRICS = components.AppShell?.directoryPaneMetrics || {
@@ -224,10 +229,15 @@
     focusBatchClearConfirmId: "",
     focusTargetBatchLevel: "L3",
     focusTargetClearConfirmId: "",
+    capabilityBatchOpen: false,
     capabilityBatchLevel: "L3",
     capabilityBatchClearConfirmId: "",
     capabilityTargetBatchLevel: "L3",
     capabilityTargetClearConfirmId: "",
+    capabilityL2BatchDrafts: {},
+    capabilityL2BatchDraftDirty: {},
+    capabilityL2UniformModes: {},
+    l2ValidationError: null,
     scoreContextResizeBound: false,
     hierarchyExpansionByProject: {},
     directoryInitializedByProject: {},
@@ -616,6 +626,7 @@
         return item;
       }
       delete stored.rubricEntries;
+      delete stored.assessmentRubricEntries;
       return stored;
     });
     return compact;
@@ -625,13 +636,29 @@
     Object.values(store.projects || {}).forEach((stored) => {
       if (!stored || typeof stored !== "object") return;
       if (stored.template?.type === "custom") stored.template = compactTemplateForLocalStorage(stored.template);
-      if (stored.report?.id) stored.report = reportPersistenceReceipt(stored.report);
       stored.exchangeBatches = list(stored.exchangeBatches).slice(-8);
       stored.scoreImportIssues = list(stored.scoreImportIssues).slice(-80);
     });
     store.templateLibrary = list(store.templateLibrary).map((item) => {
       if (item?.template) return { ...item, template: compactTemplateForLocalStorage(item.template) };
       return compactTemplateForLocalStorage(item);
+    });
+    return store;
+  }
+
+  // Calculation results contain a rebuildable copy of the V1.6 rubric for
+  // every capability. Keep the user-owned project, score, evidence, history,
+  // template and report data in the durable store, but do not duplicate this
+  // derived payload across every local save. Hydration marks the result stale
+  // and refreshHydratedAssessments recalculates it from those user-owned
+  // inputs. Older payloads that still contain result remain readable.
+  function compactDerivedResultsForLocalStorage(store) {
+    Object.values(store.projects || {}).forEach((stored) => {
+      if (!stored || typeof stored !== "object") return;
+      if (stored.result && typeof stored.result === "object") {
+        stored.result = null;
+        stored.resultStale = true;
+      }
     });
     return store;
   }
@@ -651,8 +678,8 @@
       project: detail.project,
       scoreEntries: detail.scoreEntries,
       template: detail.template?.type === "custom" ? compactTemplateForLocalStorage(detail.template) : null,
-      result: detail.result || null,
-      resultStale: Boolean(detail.resultStale),
+      result: null,
+      resultStale: true,
       localSaveState: "saved",
       lastSavedAt: savedAt,
       lastCalculatedAt: detail.lastCalculatedAt || "",
@@ -669,9 +696,11 @@
       scoringLocation: detail.scoringLocation || null,
     };
     store.projects[detail.project.id] = persistedDetail;
-    const saved = writeStore(store) || writeStore(compactMaturityStoreForRetry(store));
+    const compactStore = compactDerivedResultsForLocalStorage(store);
+    const saved = writeStore(compactStore) || writeStore(compactMaturityStoreForRetry(compactStore));
     detail.localSaveState = saved ? "saved" : "error";
     if (saved) {
+      clearLocalStoreFailure();
       detail.lastSavedAt = savedAt;
       updateDashboardSummary(detail);
     }
@@ -742,7 +771,10 @@
     store.projects = isRecord(store.projects) ? store.projects : {};
     delete store.projects[projectId];
     store.deletedProjectIds = list(store.deletedProjectIds).filter((item) => text(item?.id || item) !== projectId);
-    store.deletedProjectIds.push({ id: projectId, deletedAt });
+    const deletedMarker = { id: projectId, deletedAt };
+    const controlledDemoRevision = text(detail.project.controlledDemoRevision);
+    if (CONTROLLED_DEMO_PROJECT_IDS.has(projectId) && controlledDemoRevision) deletedMarker.controlledDemoRevision = controlledDemoRevision;
+    store.deletedProjectIds.push(deletedMarker);
     if (detail.template?.type === "custom" && detail.template?.id) {
       store.templateLibrary = list(store.templateLibrary).filter((item) => (item?.template || item)?.id !== detail.template.id);
       store.templateLibrary.push({
@@ -810,9 +842,48 @@
     return ["categories", "capabilities", "focuses", "scoreItems"].every((key) => list(template?.[key]).length === 0);
   }
 
-  function bindScoreItemToBaseKnowledgeRubric(item, base) {
+  function bindScoreItemToCapabilityRubric(item, capability, genericSource = null) {
+    const allowed = new Set(allowedLevelsForItem(capability));
+    const dedicatedEntries = list(capability?.rubricEntries)
+      .filter((entry) => text(entry?.sourceType) === "CAPABILITY_V1_6" && allowed.has(text(entry.level).toUpperCase()) && text(entry.criteria).trim())
+      .map((entry) => ({ ...clone(entry), scoreItemId: item.id, capabilityId: capability.id }));
+    const genericEntries = list(genericSource?.rubricEntries)
+      .filter((entry) => text(entry?.sourceType) !== "CAPABILITY_V1_6")
+      .filter((entry) => allowed.has(text(entry.level).toUpperCase()) && text(entry.criteria).trim())
+      .map((entry) => ({ ...clone(entry), scoreItemId: item.id }));
+    item.rubricEntries = genericEntries.length ? genericEntries : customGenericRubricEntries(item.id).filter((entry) => allowed.has(entry.level));
+    if (dedicatedEntries.length) item.assessmentRubricEntries = dedicatedEntries;
+    else delete item.assessmentRubricEntries;
+    ["minimumLevel", "maximumLevel", "allowedLevels", "rangeSource", "rubricSourceType", "rubricSourceVersion"].forEach((field) => {
+      if (Object.prototype.hasOwnProperty.call(capability || {}, field)) item[field] = clone(capability[field]);
+      else delete item[field];
+    });
+    item.rangeSource = "CAPABILITY_INHERITED_V1_6";
+    item.rangeInheritedFromCapability = capability.id;
+    item.rubricSourceType = "CAPABILITY_V1_6";
+    item.rubricSourceVersion = text(capability.rubricSourceVersion || dedicatedEntries.find((entry) => entry.sourceVersion)?.sourceVersion);
+    item.genericRubricSourceType = text(item.rubricEntries.find((entry) => entry.sourceType)?.sourceType || "GENERIC_V1_6");
+    item.genericRubricSourceVersion = text(item.rubricEntries.find((entry) => entry.sourceVersion)?.sourceVersion);
+    item.rubricSourcePolicy = BASE_KNOWLEDGE_RUBRIC_POLICY;
+    item.rubricSourceRef = genericSource?.id || item.id;
+    delete item.rubricStorageRef;
+    delete item.rubricStoragePolicy;
+    return item;
+  }
+
+  function bindScoreItemToBaseKnowledgeRubric(item, base, capability = null) {
+    if (capability && list(capability.rubricEntries).some((entry) => text(entry?.sourceType) === "CAPABILITY_V1_6")) {
+      return bindScoreItemToCapabilityRubric(item, capability, base);
+    }
     const entries = list(base?.rubricEntries).map((entry) => ({ ...clone(entry), scoreItemId: item.id }));
     item.rubricEntries = entries;
+    const assessmentEntries = list(base?.assessmentRubricEntries).map((entry) => ({ ...clone(entry), scoreItemId: item.id }));
+    if (assessmentEntries.length) item.assessmentRubricEntries = assessmentEntries;
+    else delete item.assessmentRubricEntries;
+    ["minimumLevel", "maximumLevel", "allowedLevels", "rangeSource", "rangeInheritedFromCapability", "rubricSourceType", "rubricSourceVersion", "genericRubricSourceType", "genericRubricSourceVersion"].forEach((field) => {
+      if (Object.prototype.hasOwnProperty.call(base || {}, field)) item[field] = clone(base[field]);
+      else delete item[field];
+    });
     item.rubricSourcePolicy = BASE_KNOWLEDGE_RUBRIC_POLICY;
     item.rubricSourceRef = base.id;
     item.rubricSourceVersion = text(entries.find((entry) => entry.sourceVersion)?.sourceVersion || base?.rubricVersion);
@@ -827,6 +898,9 @@
     item.rubricSourcePolicy = CUSTOM_GENERIC_RUBRIC_POLICY;
     item.rubricSourceRef = "custom-generic";
     item.rubricSourceVersion = text(reference.version);
+    delete item.assessmentRubricEntries;
+    ["minimumLevel", "maximumLevel", "allowedLevels", "rangeSource", "rangeInheritedFromCapability", "rubricSourceType", "rubricSourceVersion", "genericRubricSourceType", "genericRubricSourceVersion"].forEach((field) => delete item[field]);
+    item.rubricSourceVersion = text(reference.version);
     delete item.rubricStorageRef;
     delete item.rubricStoragePolicy;
     return item;
@@ -835,13 +909,17 @@
   function refreshCustomTemplateRubrics(template, baseTemplate) {
     if (!template || template.type !== "custom") return template;
     const baseItems = new Map(list(baseTemplate?.scoreItems).map((item) => [item.id, item]));
+    const capabilities = new Map(list(template.capabilities).map((capability) => [capability.id, capability]));
     list(template.scoreItems).forEach((item) => {
       const explicitCustom = item.rubricSourcePolicy === CUSTOM_GENERIC_RUBRIC_POLICY
         || item.rubricStoragePolicy === CUSTOM_GENERIC_RUBRIC_POLICY
         || templateRecordIsCustom(item);
       const base = explicitCustom ? null : baseItems.get(item.rubricSourceRef || item.rubricStorageRef || item.id);
-      if (base) bindScoreItemToBaseKnowledgeRubric(item, base);
-      else if (explicitCustom) bindScoreItemToCurrentGenericRubric(item);
+      const capability = capabilities.get(item.capabilityId);
+      const hasCapabilityRubric = capability && list(capability.rubricEntries).some((entry) => text(entry?.sourceType) === "CAPABILITY_V1_6");
+      if (hasCapabilityRubric) bindScoreItemToCapabilityRubric(item, capability, base || item);
+      else if (capability || explicitCustom) bindScoreItemToCurrentGenericRubric(item);
+      else if (base) bindScoreItemToBaseKnowledgeRubric(item, base);
       else {
         delete item.rubricStorageRef;
         delete item.rubricStoragePolicy;
@@ -862,6 +940,11 @@
         const standardElement = !templateRecordIsCustom(item);
         if (base && standardElement && !item.definitionOverridden && !text(item.description).trim()) {
           item.description = text(base.description);
+        }
+        if (collection === "capabilities" && base && standardElement) {
+          ["minimumLevel", "maximumLevel", "allowedLevels", "rangeSource", "rubricSourceType", "rubricSourceVersion", "rubricEntries"].forEach((field) => {
+            if (Object.prototype.hasOwnProperty.call(base, field) && !item.definitionOverridden) item[field] = clone(base[field]);
+          });
         }
       });
     });
@@ -908,7 +991,43 @@
     if (!localStoreReadAvailable) {
       throw new Error("本地成熟度工作区读取失败，请检查浏览器或 App 存储权限后重试。");
     }
-    const deletedProjectIds = new Set(list(localStore.deletedProjectIds).map((item) => text(item?.id || item)).filter(Boolean));
+    const currentControlledRevisions = new Map(Object.entries(workspace?.projectDetails || {})
+      .filter(([id, detail]) => CONTROLLED_DEMO_PROJECT_IDS.has(id))
+      .map(([id, detail]) => [id, text(detail?.project?.controlledDemoRevision)]));
+    const retainedDeletedMarkers = [];
+    const deletedProjectIds = new Set();
+    list(localStore.deletedProjectIds).forEach((marker) => {
+      const id = text(marker?.id || marker);
+      if (!id) return;
+      if (!CONTROLLED_DEMO_PROJECT_IDS.has(id)) {
+        retainedDeletedMarkers.push(marker);
+        deletedProjectIds.add(id);
+        return;
+      }
+      const markerRevision = text(marker?.controlledDemoRevision);
+      // Only an actually loaded controlled seed can establish a revision
+      // swap. Do not use the static revision map as a substitute here: when
+      // a seed is absent, a user's deletion marker must remain effective.
+      const currentRevision = currentControlledRevisions.get(id) || "";
+      // Markers created before V1.6 had no revision and are cleared only when
+      // the current controlled seed is available. New deletions carry the
+      // exact revision and remain effective for that seed only.
+      if (currentRevision && markerRevision && markerRevision === currentRevision) {
+        retainedDeletedMarkers.push(marker);
+        deletedProjectIds.add(id);
+      } else if (currentRevision && markerRevision && markerRevision !== currentRevision) {
+        // Retire only the old controlled-seed marker during the known revision swap.
+      } else if (currentRevision && !markerRevision) {
+        // Retire a legacy marker while replacing the known controlled seed.
+      } else {
+        retainedDeletedMarkers.push(marker);
+        deletedProjectIds.add(id);
+      }
+    });
+    if (JSON.stringify(retainedDeletedMarkers) !== JSON.stringify(list(localStore.deletedProjectIds))) {
+      localStore.deletedProjectIds = retainedDeletedMarkers;
+      writeStore(localStore);
+    }
     const details = {};
     Object.entries(workspace?.projectDetails || {}).forEach(([id, detail]) => {
       if (deletedProjectIds.has(id)) return;
@@ -950,6 +1069,10 @@
       }
       if (LOCKED_ASSESSMENT_STATUSES.has(storedProject.status)) storedProject.readOnly = true;
       const resolvedTemplate = hydrateProjectTemplate(storedProject, stored.template || existing.template || workspace.template, workspace.template);
+      const currentSeedRevision = currentControlledRevisions.get(id) || CONTROLLED_DEMO_REVISIONS.get(id) || "";
+      const controlledSeedRefreshRequired = CONTROLLED_DEMO_PROJECT_IDS.has(id)
+        && currentSeedRevision
+        && text(storedProject.controlledDemoRevision) === currentSeedRevision;
       if (resolvedTemplate.repaired) {
         storedProject.templateId = resolvedTemplate.template.id;
         storedProject.templateName = resolvedTemplate.template.name;
@@ -964,7 +1087,10 @@
           ? alignRepairedTemplateEntries(stored.scoreEntries || existing.scoreEntries, resolvedTemplate.template)
           : normalizeScoreEntries(clone(stored.scoreEntries || existing.scoreEntries || [])),
         result: clone(stored.result || existing.result || null),
-        resultStale: Boolean(stored.resultStale),
+        // Recalculate controlled seeds from their current score entries after
+        // a revision refresh; never replace a user's score entries with seed
+        // data, only refresh the derived result used by reports.
+        resultStale: Boolean(stored.resultStale) || controlledSeedRefreshRequired || !stored.result,
         localSaveState: stored.localSaveState || "saved",
         lastSavedAt: stored.lastSavedAt || "",
         lastCalculatedAt: stored.lastCalculatedAt || "",
@@ -1444,7 +1570,7 @@
   }
 
   function reportExportReady(report) {
-    return report?.reportModel?.schemaVersion === "sapd-maturity-report-model-v2"
+    return ["sapd-maturity-report-model-v2", "sapd-maturity-report-model-v3"].includes(report?.reportModel?.schemaVersion)
       && Boolean(text(report.html).trim())
       && Boolean(text(report.markdown).trim());
   }
@@ -1702,16 +1828,19 @@
     const detail = activeDetail();
     if (!model.toast && detail?.localSaveState === "error") return persistenceFailureFeedback();
     if (!model.toast || model.toastRoute !== normalizedRoute()) return "";
-    return `<div class="maturity-v24-feedback is-${escapeHtml(model.toastTone)}" role="status"><strong>${model.toastTone === "error" ? "需要处理" : model.toastTone === "success" ? "操作完成" : "操作提示"}</strong><span>${escapeHtml(model.toast)}</span><button type="button" data-maturity-action="dismiss-feedback" aria-label="关闭提示">×</button></div>`;
+    const role = model.toastTone === "error" ? "alert" : "status";
+    return `<div class="maturity-v24-feedback is-${escapeHtml(model.toastTone)}" role="${role}"><strong>${model.toastTone === "error" ? "需要处理" : model.toastTone === "success" ? "操作完成" : "操作提示"}</strong><span>${escapeHtml(model.toast)}</span><button type="button" data-maturity-action="dismiss-feedback" aria-label="关闭提示">×</button></div>`;
   }
 
   function showToast(message, tone = "info") {
-    model.toast = text(message);
+    const normalizedMessage = text(message);
+    model.toast = normalizedMessage;
     model.toastTone = tone;
     model.toastRoute = normalizedRoute();
     render();
+    if (tone === "error") return;
     window.setTimeout(() => {
-      if (model.toast === message && model.toastRoute === normalizedRoute()) {
+      if (model.toast === normalizedMessage && model.toastRoute === normalizedRoute()) {
         model.toast = "";
         model.toastRoute = "";
         render();
@@ -1829,11 +1958,28 @@
     return LEVELS.includes(level) ? `is-${level.toLowerCase()}` : "is-unscored";
   }
 
+  function allowedLevelsForItem(item) {
+    const configured = list(item?.allowedLevels).map((level) => text(level).toUpperCase()).filter((level) => LEVELS.includes(level));
+    if (configured.length) return [...new Set(configured)].sort((left, right) => LEVELS.indexOf(left) - LEVELS.indexOf(right));
+    const minimum = LEVELS.includes(text(item?.minimumLevel).toUpperCase()) ? text(item.minimumLevel).toUpperCase() : "L1";
+    const maximum = LEVELS.includes(text(item?.maximumLevel).toUpperCase()) ? text(item.maximumLevel).toUpperCase() : "L5";
+    const minimumIndex = LEVELS.indexOf(minimum);
+    const maximumIndex = LEVELS.indexOf(maximum);
+    if (minimumIndex <= maximumIndex) return LEVELS.slice(minimumIndex, maximumIndex + 1);
+    return [...LEVELS];
+  }
+
+  function allowedLevelLabel(item) {
+    const allowed = allowedLevelsForItem(item);
+    return allowed.length === LEVELS.length ? "L1—L5" : `${allowed[0]}—${allowed[allowed.length - 1]}`;
+  }
+
   function renderLevelScore(level, score, label = "成熟度指数") {
-    const normalizedLevel = LEVELS.includes(level) ? level : "—";
+    const normalizedLevel = text(level).toUpperCase() === "N/A" ? "N/A" : LEVELS.includes(level) ? level : "—";
+    const scoreLabel = normalizedLevel === "N/A" ? "不适用" : `${label} / 5.00`;
     const hasScore = score !== null && score !== undefined && text(score).trim() !== "";
     const normalizedScore = hasScore && Number.isFinite(Number(score)) ? Number(score).toFixed(2) : "—";
-    return `<span class="maturity-v24-level-score ${levelTone(normalizedLevel)}"><strong>${escapeHtml(normalizedLevel)}</strong><span><b>${escapeHtml(normalizedScore)}</b><small>${escapeHtml(label)} / 5.00</small></span></span>`;
+    return `<span class="maturity-v24-level-score ${levelTone(normalizedLevel)}"><strong>${escapeHtml(normalizedLevel)}</strong><span><b>${escapeHtml(normalizedScore)}</b><small>${escapeHtml(scoreLabel)}</small></span></span>`;
   }
 
   function percent(value) {
@@ -1841,9 +1987,10 @@
     return Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : 0;
   }
 
-  function levelOptions(selected, { includeEmpty = false, compact = false } = {}) {
+  function levelOptions(selected, { includeEmpty = false, compact = false, allowedLevels = LEVELS } = {}) {
+    const allowed = new Set(allowedLevels);
     return `${includeEmpty ? '<option value="">未设置</option>' : ""}${LEVELS.map(
-      (level) => `<option value="${level}"${level === selected ? " selected" : ""}>${level}${compact ? "" : ` ${LEVEL_NAMES[level]}`}</option>`,
+      (level) => `<option value="${level}"${level === selected ? " selected" : ""}${allowed.has(level) ? "" : " disabled"}>${level}${compact ? "" : ` ${LEVEL_NAMES[level]}`}</option>`,
     ).join("")}`;
   }
 
@@ -3700,6 +3847,28 @@
     return entry?.reviewElements?.[dimension] || entry?.elements?.[dimension] || "";
   }
 
+  // Keep the display-only L2 roll-up at the same level boundaries as the
+  // backend maturity_level_from_index contract. This converts the existing
+  // aggregate value; it does not recalculate child scores or create a draft.
+  function maturityLevelFromAggregateIndex(value) {
+    if (value == null || (typeof value === "string" && value.trim() === "")) return "";
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return "";
+    if (numeric < 1.5) return "L1";
+    if (numeric < 2.5) return "L2";
+    if (numeric < 3.5) return "L3";
+    if (numeric < 4.5) return "L4";
+    return "L5";
+  }
+
+  function capabilityAggregateDimensionLevel(detail, capabilityId, kind, dimension) {
+    if (!detail?.result || detail.resultStale) return null;
+    const capabilityResult = list(detail.result.capabilityResults).find((item) => item.id === capabilityId);
+    const values = kind === "target" ? capabilityResult?.targetDimensionResults : capabilityResult?.dimensionResults;
+    if (!values || !Object.prototype.hasOwnProperty.call(values, dimension)) return null;
+    return maturityLevelFromAggregateIndex(values?.[dimension]);
+  }
+
   function targetLevelIsBelowCurrent(entry, dimension, targetLevel) {
     const currentLevel = currentDimensionLevel(entry, dimension);
     return LEVELS.includes(currentLevel)
@@ -3712,6 +3881,15 @@
     return LEVELS.includes(currentLevel)
       && LEVELS.includes(targetLevel)
       && LEVELS.indexOf(currentLevel) > LEVELS.indexOf(targetLevel);
+  }
+
+  function batchAllowedLevels(detail, items) {
+    let allowed = [...LEVELS];
+    list(items).filter((item) => scoreEntry(detail, item.id).isApplicable !== false).forEach((item) => {
+      const itemAllowed = new Set(allowedLevelsForItem(item));
+      allowed = allowed.filter((level) => itemAllowed.has(level));
+    });
+    return allowed;
   }
 
   function focusCurrentMaximumLevel(detail, items) {
@@ -3789,6 +3967,294 @@
     return capabilityExistingTargetMinimumLevel(detail, items) || "L5";
   }
 
+  function capabilityL2BatchDraftKey(detail, capabilityId) {
+    return `${text(detail?.project?.id) || "default"}:${text(capabilityId)}`;
+  }
+
+  function capabilityL2UniformModeKey(detail, capabilityId) {
+    return capabilityL2BatchDraftKey(detail, capabilityId);
+  }
+
+  function capabilityL2UniformMode(detail, capabilityId, kind) {
+    const state = model.capabilityL2UniformModes?.[capabilityL2UniformModeKey(detail, capabilityId)] || {};
+    return state[kind] === true;
+  }
+
+  function setCapabilityL2UniformMode(detail, capabilityId, kind, enabled) {
+    if (!detail?.project?.id || !capabilityId || !["current", "target"].includes(kind)) return;
+    const key = capabilityL2UniformModeKey(detail, capabilityId);
+    model.capabilityL2UniformModes ||= {};
+    model.capabilityL2UniformModes[key] ||= { current: false, target: false };
+    model.capabilityL2UniformModes[key][kind] = enabled === true;
+  }
+
+  function capabilityL2LevelDraftDirty(detail, capabilityId, kind) {
+    const raw = model.capabilityL2BatchDraftDirty?.[capabilityL2BatchDraftKey(detail, capabilityId)] || {};
+    const mapKey = kind === "target" ? "targetDimensions" : "currentDimensions";
+    return Object.keys(raw[mapKey] || {}).length > 0 || raw[kind] === true;
+  }
+
+  function capabilityExistingBatchSideValue(detail, items, kind, dimension) {
+    const values = list(items)
+      .filter((item) => scoreEntry(detail, item.id).isApplicable !== false)
+      .map((item) => {
+        const entry = scoreEntry(detail, item.id);
+        return kind === "target" ? text(entry.targetElements?.[dimension]) : text(currentDimensionLevel(entry, dimension));
+      })
+      .filter((value) => LEVELS.includes(value));
+    if (!values.length) return null;
+    return values.every((value) => value === values[0]) ? values[0] : "";
+  }
+
+  function capabilityL2SideLockState(detail, items) {
+    const applicableItems = list(items).filter((item) => scoreEntry(detail, item.id).isApplicable !== false);
+    const hasSideValue = (entry, kind) => {
+      const values = kind === "target" ? entry.targetElements : entry.reviewElements && Object.keys(entry.reviewElements).length ? entry.reviewElements : entry.elements;
+      return DIMENSIONS.some(([dimension]) => LEVELS.includes(values?.[dimension]));
+    };
+    const manuallyAdjusted = (entry, kind) => {
+      const explicit = kind === "target" ? entry.l2TargetIndividuallyAdjusted : entry.l2CurrentIndividuallyAdjusted;
+      if (explicit === true) return true;
+      if (explicit === false) return false;
+      return entry.lastUpdateScope === "ITEM" && hasSideValue(entry, kind);
+    };
+    return {
+      current: applicableItems.some((item) => manuallyAdjusted(scoreEntry(detail, item.id), "current")),
+      target: applicableItems.some((item) => manuallyAdjusted(scoreEntry(detail, item.id), "target")),
+    };
+  }
+
+  function capabilityL2SideHasValue(detail, capabilityId, items, kind) {
+    const draft = model.capabilityL2BatchDrafts?.[capabilityL2BatchDraftKey(detail, capabilityId)] || {};
+    const values = kind === "target" ? draft.target : draft.current;
+    if (Object.values(values || {}).some((value) => LEVELS.includes(value))) return true;
+    return list(items).some((item) => {
+      const entry = scoreEntry(detail, item.id);
+      if (entry.isApplicable === false) return false;
+      const side = kind === "target" ? entry.targetElements : entry.reviewElements && Object.keys(entry.reviewElements).length ? entry.reviewElements : entry.elements;
+      return DIMENSIONS.some(([dimension]) => LEVELS.includes(side?.[dimension]));
+    });
+  }
+
+  function setL2ValidationError(detail, capability, conflict, message) {
+    model.l2ValidationError = {
+      route: normalizedRoute(),
+      projectId: text(detail?.project?.id),
+      capabilityId: text(capability?.id),
+      capabilityLabel: `${text(capability?.code || "自定义 L2")} ${text(capability?.name || "当前能力")}`.trim(),
+      conflict: conflict || null,
+      message: text(message),
+    };
+  }
+
+  function clearL2ValidationError(capabilityId = "") {
+    if (!model.l2ValidationError) return;
+    if (!capabilityId || model.l2ValidationError.capabilityId === capabilityId) model.l2ValidationError = null;
+  }
+
+  function clearCapabilityL2DraftSide(detail, capabilityId, kind) {
+    const key = capabilityL2BatchDraftKey(detail, capabilityId);
+    model.capabilityL2BatchDrafts ||= {};
+    model.capabilityL2BatchDrafts[key] ||= { current: {}, target: {}, currentNotes: {}, targetNotes: {} };
+    const prefix = kind === "target" ? "target" : "current";
+    model.capabilityL2BatchDrafts[key][prefix] = {};
+    model.capabilityL2BatchDrafts[key][`${prefix}Notes`] = {};
+    model.capabilityL2BatchDrafts[key][`${prefix}Cleared`] = true;
+    const dirty = model.capabilityL2BatchDraftDirty?.[key];
+    if (dirty) {
+      dirty[prefix] = false;
+      dirty[`${prefix}Notes`] = false;
+      dirty[`${prefix}Dimensions`] = {};
+      dirty[`${prefix}NoteDimensions`] = {};
+      if (!capabilityL2BatchDraftPending(detail, capabilityId)) delete model.capabilityL2BatchDraftDirty[key];
+    }
+  }
+
+  function capabilityExistingBatchDimensionNote(detail, items, kind, dimension) {
+    const values = list(items)
+      .filter((item) => scoreEntry(detail, item.id).isApplicable !== false)
+      .map((item) => {
+        const entry = scoreEntry(detail, item.id);
+        const notes = kind === "target" ? entry.targetDimensionNotes : entry.dimensionNotes;
+        return text(notes?.[dimension]).trim();
+      })
+      .filter(Boolean);
+    return values.length && values.every((value) => value === values[0]) ? values[0] : "";
+  }
+
+  function capabilityCurrentMaximumLevelForDimension(detail, items, dimension) {
+    const maximumIndex = list(items)
+      .filter((item) => scoreEntry(detail, item.id).isApplicable !== false)
+      .reduce((highest, item) => {
+        const level = currentDimensionLevel(scoreEntry(detail, item.id), dimension);
+        return LEVELS.includes(level) ? Math.max(highest, LEVELS.indexOf(level)) : highest;
+      }, -1);
+    return maximumIndex >= 0 ? LEVELS[maximumIndex] : "";
+  }
+
+  function capabilityExistingTargetMinimumLevelForDimension(detail, items, dimension) {
+    const minimumIndex = list(items)
+      .filter((item) => scoreEntry(detail, item.id).isApplicable !== false)
+      .reduce((minimum, item) => {
+        const level = scoreEntry(detail, item.id).targetElements?.[dimension];
+        return LEVELS.includes(level) ? Math.min(minimum, LEVELS.indexOf(level)) : minimum;
+      }, LEVELS.length);
+    return minimumIndex < LEVELS.length ? LEVELS[minimumIndex] : "";
+  }
+
+  // L2 edits represent the complete side that will be inherited on save. Once
+  // that side is dirty, use its pending value for the boundary instead of
+  // combining it with a child value that the save will replace.
+  function capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension) {
+    if (capabilityL2LevelDraftDirty(detail, capability?.id, "current")) return text(draft?.current?.[dimension]);
+    return capabilityCurrentMaximumLevelForDimension(detail, items, dimension);
+  }
+
+  function capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, dimension) {
+    if (capabilityL2LevelDraftDirty(detail, capability?.id, "target")) return text(draft?.target?.[dimension]);
+    return capabilityExistingTargetMinimumLevelForDimension(detail, items, dimension);
+  }
+
+  function capabilityL2BatchDraft(detail, capability, items) {
+    if (!detail?.project?.id || !capability?.id) return { current: {}, target: {}, currentNotes: {}, targetNotes: {} };
+    const key = capabilityL2BatchDraftKey(detail, capability.id);
+    model.capabilityL2BatchDrafts ||= {};
+    const existing = model.capabilityL2BatchDrafts[key] || {};
+    const currentLevelDirty = capabilityL2LevelDraftDirty(detail, capability.id, "current");
+    const targetLevelDirty = capabilityL2LevelDraftDirty(detail, capability.id, "target");
+    const allowed = batchAllowedLevels(detail, items).filter((level) => allowedLevelsForItem(capability).includes(level));
+    const fallbackAllowed = allowed.length ? allowed : allowedLevelsForItem(capability);
+    const fallback = fallbackAllowed[0] || "L1";
+    const draft = {
+      current: { ...(existing.current || {}) },
+      target: { ...(existing.target || {}) },
+      currentNotes: { ...(existing.currentNotes || {}) },
+      targetNotes: { ...(existing.targetNotes || {}) },
+      currentCleared: existing.currentCleared === true,
+      targetCleared: existing.targetCleared === true,
+    };
+    DIMENSIONS.forEach(([dimension]) => {
+      const existingCurrentValue = capabilityExistingBatchSideValue(detail, items, "current", dimension);
+      const existingTargetValue = capabilityExistingBatchSideValue(detail, items, "target", dimension);
+      const aggregateCurrentValue = capabilityAggregateDimensionLevel(detail, capability.id, "current", dimension);
+      const aggregateTargetValue = capabilityAggregateDimensionLevel(detail, capability.id, "target", dimension);
+      const current = draft.currentCleared
+        ? ""
+        : currentLevelDirty
+          ? (fallbackAllowed.includes(draft.current[dimension]) ? draft.current[dimension] : fallback)
+          : LEVELS.includes(existingCurrentValue)
+            ? existingCurrentValue
+            : aggregateCurrentValue !== null
+              ? (fallbackAllowed.includes(aggregateCurrentValue) ? aggregateCurrentValue : "")
+              : existingCurrentValue == null ? fallback : "";
+      const existingCurrent = currentLevelDirty
+        ? current
+        : capabilityCurrentMaximumLevelForDimension(detail, items, dimension);
+      const targetFloorIndex = LEVELS.indexOf(existingCurrent);
+      const targetFloor = LEVELS[targetFloorIndex] || current || fallback;
+      const target = draft.targetCleared
+        ? ""
+        : targetLevelDirty
+          ? (fallbackAllowed.includes(draft.target[dimension]) ? draft.target[dimension] : (fallbackAllowed.find((level) => LEVELS.indexOf(level) >= targetFloorIndex) || targetFloor))
+          : LEVELS.includes(existingTargetValue)
+            ? existingTargetValue
+            : aggregateTargetValue !== null
+              ? (fallbackAllowed.includes(aggregateTargetValue) ? aggregateTargetValue : "")
+              : existingTargetValue == null ? (fallbackAllowed.find((level) => LEVELS.indexOf(level) >= targetFloorIndex) || targetFloor) : "";
+      draft.current[dimension] = current;
+      draft.target[dimension] = target;
+      if (!Object.prototype.hasOwnProperty.call(draft.currentNotes, dimension)) draft.currentNotes[dimension] = capabilityExistingBatchDimensionNote(detail, items, "current", dimension);
+      if (!Object.prototype.hasOwnProperty.call(draft.targetNotes, dimension)) draft.targetNotes[dimension] = capabilityExistingBatchDimensionNote(detail, items, "target", dimension);
+    });
+    model.capabilityL2BatchDrafts[key] = draft;
+    return draft;
+  }
+
+  function capabilityL2BatchDraftPending(detail, capabilityId) {
+    const dirty = capabilityL2BatchDirtyState(detail, capabilityId);
+    return dirty.current || dirty.target;
+  }
+
+  function capabilityL2BatchDirtyState(detail, capabilityId) {
+    const key = capabilityL2BatchDraftKey(detail, capabilityId);
+    const raw = model.capabilityL2BatchDraftDirty?.[key] || {};
+    const dimensionSet = (mapKey, legacyKey) => {
+      const values = new Set(Object.keys(raw[mapKey] || {}).filter((dimension) => DIMENSIONS.some(([key]) => key === dimension)));
+      if (!values.size && raw[legacyKey]) DIMENSIONS.forEach(([dimension]) => values.add(dimension));
+      return values;
+    };
+    const currentLevelDimensions = dimensionSet("currentDimensions", "current");
+    const targetLevelDimensions = dimensionSet("targetDimensions", "target");
+    // An L2 current/target selection represents the complete four-dimension
+    // side. Once any level in that side is edited, save the full visible set;
+    // notes-only edits remain dimension-scoped and do not invent scores.
+    const currentDimensions = currentLevelDimensions.size ? new Set(DIMENSIONS.map(([dimension]) => dimension)) : new Set();
+    const targetDimensions = targetLevelDimensions.size ? new Set(DIMENSIONS.map(([dimension]) => dimension)) : new Set();
+    const currentNoteDimensions = dimensionSet("currentNoteDimensions", "currentNotes");
+    const targetNoteDimensions = dimensionSet("targetNoteDimensions", "targetNotes");
+    return {
+      currentDimensions,
+      targetDimensions,
+      currentNoteDimensions,
+      targetNoteDimensions,
+      current: currentDimensions.size > 0 || currentNoteDimensions.size > 0,
+      target: targetDimensions.size > 0 || targetNoteDimensions.size > 0,
+    };
+  }
+
+  function clearCapabilityL2BatchDraftDirty(detail, capabilityId, kinds = null) {
+    const key = capabilityL2BatchDraftKey(detail, capabilityId);
+    const dirty = model.capabilityL2BatchDraftDirty?.[key];
+    if (!dirty) return;
+    if (!kinds) {
+      delete model.capabilityL2BatchDraftDirty[key];
+      return;
+    }
+    const mapByKind = {
+      current: "currentDimensions",
+      target: "targetDimensions",
+      currentNotes: "currentNoteDimensions",
+      targetNotes: "targetNoteDimensions",
+    };
+    list(kinds).forEach((kind) => {
+      dirty[kind] = false;
+      const mapKey = mapByKind[kind];
+      if (mapKey) dirty[mapKey] = {};
+      if (kind === "current" && model.capabilityL2BatchDrafts?.[key]) model.capabilityL2BatchDrafts[key].currentCleared = false;
+      if (kind === "target" && model.capabilityL2BatchDrafts?.[key]) model.capabilityL2BatchDrafts[key].targetCleared = false;
+    });
+    if (!capabilityL2BatchDraftPending(detail, capabilityId)) delete model.capabilityL2BatchDraftDirty[key];
+  }
+
+  function setCapabilityL2BatchDraft(detail, capabilityId, kind, dimension, value) {
+    if (!detail?.project?.id || !capabilityId || !["current", "target", "currentNotes", "targetNotes"].includes(kind) || !DIMENSIONS.some(([key]) => key === dimension)) return;
+    const key = capabilityL2BatchDraftKey(detail, capabilityId);
+    model.capabilityL2BatchDrafts ||= {};
+    model.capabilityL2BatchDraftDirty ||= {};
+    model.capabilityL2BatchDrafts[key] ||= { current: {}, target: {}, currentNotes: {}, targetNotes: {} };
+    model.capabilityL2BatchDraftDirty[key] ||= {
+      current: false,
+      target: false,
+      currentNotes: false,
+      targetNotes: false,
+      currentDimensions: {},
+      targetDimensions: {},
+      currentNoteDimensions: {},
+      targetNoteDimensions: {},
+    };
+    model.capabilityL2BatchDrafts[key][kind][dimension] = text(value);
+    model.capabilityL2BatchDraftDirty[key][kind] = true;
+    const mapKey = {
+      current: "currentDimensions",
+      target: "targetDimensions",
+      currentNotes: "currentNoteDimensions",
+      targetNotes: "targetNoteDimensions",
+    }[kind];
+    if (kind === "current") model.capabilityL2BatchDrafts[key].currentCleared = false;
+    if (kind === "target") model.capabilityL2BatchDrafts[key].targetCleared = false;
+    if (mapKey) model.capabilityL2BatchDraftDirty[key][mapKey][dimension] = true;
+  }
+
   function capabilityApplicabilityState(detail, items) {
     const rows = list(items);
     const applicableCount = rows.filter((item) => scoreEntry(detail, item.id).isApplicable !== false).length;
@@ -3805,11 +4271,11 @@
   function capabilityBatchState(detail, items) {
     const rows = list(items);
     const applicableItems = rows.filter((item) => scoreEntry(detail, item.id).isApplicable !== false);
-    const hasAnyScore = rows.some((item) => {
+    const hasAnyScore = applicableItems.some((item) => {
       const entry = scoreEntry(detail, item.id);
       return DIMENSIONS.some(([key]) => LEVELS.includes(entry.elements?.[key]) || LEVELS.includes(entry.reviewElements?.[key]));
     });
-    const hasAnyTarget = rows.some((item) => {
+    const hasAnyTarget = applicableItems.some((item) => {
       const entry = scoreEntry(detail, item.id);
       return DIMENSIONS.some(([key]) => LEVELS.includes(entry.targetElements?.[key]));
     });
@@ -3975,6 +4441,7 @@
   }
 
   function resetCapabilityBatchUi() {
+    model.capabilityBatchOpen = false;
     model.capabilityBatchClearConfirmId = "";
     model.capabilityTargetClearConfirmId = "";
   }
@@ -4003,6 +4470,7 @@
 
   function aggregateStatus(result, stale = false) {
     if (stale) return { label: "更新中", tone: "is-review" };
+    if (result?.status === "not_applicable") return { label: "不适用", tone: "is-muted" };
     if (!result || result.currentIndex == null) return { label: "未评分", tone: "is-muted" };
     if (Number(result.completionRate || 0) >= 100) return { label: "已完成", tone: "is-good" };
     return { label: "填写中", tone: "is-warn" };
@@ -4010,9 +4478,11 @@
 
   function renderAggregateSummary(result, stale = false) {
     const status = aggregateStatus(result, stale);
-    const currentLevel = LEVELS.includes(result?.currentLevel) ? result.currentLevel : "未评分";
-    const targetLevel = LEVELS.includes(result?.targetLevel) ? result.targetLevel : "未设置";
-    return `<span class="maturity-v2-aggregate-summary"><span>当前 <b>${escapeHtml(currentLevel)}</b>${result?.currentIndex == null ? "" : ` ${escapeHtml(result.currentIndex)}`}</span><span>目标 <b>${escapeHtml(targetLevel)}</b></span><span>完成 ${Number(result?.completionRate || 0).toFixed(0)}%</span><span class="maturity-v1-row-status ${status.tone}">${status.label}</span></span>`;
+    const notApplicable = result?.status === "not_applicable";
+    const currentLevel = notApplicable ? "N/A" : LEVELS.includes(result?.currentLevel) ? result.currentLevel : "未评分";
+    const targetLevel = notApplicable ? "N/A" : LEVELS.includes(result?.targetLevel) ? result.targetLevel : "未设置";
+    const completion = notApplicable ? "不适用" : `${Number(result?.completionRate || 0).toFixed(0)}%`;
+    return `<span class="maturity-v2-aggregate-summary"><span>当前 <b>${escapeHtml(currentLevel)}</b>${notApplicable || result?.currentIndex == null ? "" : ` ${escapeHtml(result.currentIndex)}`}</span><span>目标 <b>${escapeHtml(targetLevel)}</b></span><span>完成 ${completion}</span><span class="maturity-v1-row-status ${status.tone}">${status.label}</span></span>`;
   }
 
   function renderHierarchyRow({ className, levelKey, label, id, code, name, result, expanded, stale }) {
@@ -4180,7 +4650,7 @@
     return { active, categories, categoryById, capabilities, capability, l1, l0, focuses, focus, scoreItems, scoreItem, viewLevel, viewId };
   }
 
-  function setScoringHierarchy(detail, level, objectId) {
+  function setScoringHierarchy(detail, level, objectId, { persist = true } = {}) {
     const active = activeTemplateData(detail.template);
     const categories = byTemplateOrder(active.categories.filter((item) => item.included !== false));
     const categoryById = new Map(categories.map((item) => [item.id, item]));
@@ -4217,7 +4687,7 @@
       viewLevel: normalizedLevel,
       viewId: objectId,
     };
-    persistDetail(detail);
+    if (persist) persistDetail(detail);
   }
 
   function setScoringCapability(detail, capabilityId) {
@@ -4277,6 +4747,7 @@
   }
 
   function resultProgressCopy(result) {
+    if (result?.status === "not_applicable") return { rate: null, label: "不适用", tone: "is-muted" };
     if (result?.targetIndex == null) return { rate: null, label: "未设置目标", tone: "is-pending" };
     if (result?.currentIndex == null) return { rate: null, label: "待完成评分", tone: "is-pending" };
     const gap = Number(result?.gapIndex);
@@ -4358,19 +4829,21 @@
   }
 
   function renderHierarchyChildRow(item) {
+    const notApplicable = item?.status === "not_applicable"
+      || (Number(item?.applicableItemCount || 0) === 0 && Number(item?.notApplicableItemCount || 0) > 0);
     const numericCurrent = item?.currentIndex == null ? null : Number(item.currentIndex);
     const current = Number.isFinite(numericCurrent) ? Math.max(1, Math.min(5, numericCurrent)) : null;
     const ratio = current == null ? 0 : (current - 1) / 4;
-    const currentLevel = hierarchyLevelLabel(item?.currentLevel, "未评分");
-    const targetLevel = hierarchyLevelLabel(item?.targetLevel, "未设置");
+    const currentLevel = notApplicable ? "N/A" : hierarchyLevelLabel(item?.currentLevel, "未评分");
+    const targetLevel = notApplicable ? "N/A" : hierarchyLevelLabel(item?.targetLevel, "未设置");
     const targetValue = item?.targetIndex == null || !Number.isFinite(Number(item.targetIndex)) ? "" : Number(item.targetIndex).toFixed(2);
     const completed = Number(item?.completedItemCount || 0);
     const applicable = Number(item?.applicableItemCount || 0);
     const completionRate = Number(item?.completionRate || 0).toFixed(0);
     return `<div class="${current == null ? "is-unscored" : ""}" style="--maturity-child-ratio:${ratio}">
       <span>${escapeHtml(item.level)}</span>
-      <div class="maturity-v14-child-identity"><strong>${escapeHtml(item.code || "自定义")} ${escapeHtml(item.name || "未命名")}</strong><div><i aria-hidden="true"><b></b><em></em></i><small>${current == null ? "未评分" : `${current.toFixed(2)} ${escapeHtml(currentLevel)}`}</small></div></div>
-      <dl><div><dt>目标</dt><dd>${targetValue ? `${escapeHtml(targetValue)} ${escapeHtml(targetLevel)}` : "未设置"}</dd></div><div><dt>评估完成</dt><dd>${completed} / ${applicable || "—"}<small>${completionRate}%</small></dd></div></dl>
+      <div class="maturity-v14-child-identity"><strong>${escapeHtml(item.code || "自定义")} ${escapeHtml(item.name || "未命名")}</strong><div><i aria-hidden="true"><b></b><em></em></i><small>${notApplicable ? "N/A 不适用" : current == null ? "未评分" : `${current.toFixed(2)} ${escapeHtml(currentLevel)}`}</small></div></div>
+      <dl><div><dt>目标</dt><dd>${notApplicable ? "N/A 不适用" : targetValue ? `${escapeHtml(targetValue)} ${escapeHtml(targetLevel)}` : "未设置"}</dd></div><div><dt>评估完成</dt><dd>${notApplicable ? "N/A 不适用" : `${completed} / ${applicable || "—"}`}<small>${notApplicable ? "—" : `${completionRate}%`}</small></dd></div></dl>
     </div>`;
   }
 
@@ -4394,19 +4867,20 @@
     const capabilityBatch = isL2 ? capabilityBatchState(detail, capabilityItems) : null;
     const childComparison = `<section class="maturity-v13-hierarchy-children${isHierarchyCompact ? " maturity-v17-hierarchy-children" : ""}${isL2 ? " maturity-v17-l2-hierarchy-children" : ""}" aria-label="${escapeHtml(childLabel)}统计"><header><div><span>${escapeHtml(childLabel)}比较</span><strong>${children.length} 个对象</strong></div></header>${children.length ? `<div class="maturity-v13-child-list">${children.map(renderHierarchyChildRow).join("")}</div>` : `<div class="maturity-v1-table-empty"><strong>当前层级没有可统计的下级对象</strong></div>`}</section>`;
     if (isL2) {
-      const description = text(object?.description).trim() || "暂无能力说明";
+      const l2CapabilityContext = renderL2CapabilityContext(detail, object, capabilityItems, capabilityBatch);
       const l2Analysis = `<section class="maturity-v14-hierarchy-analysis maturity-v16-hierarchy-strip maturity-v17-hierarchy-analysis maturity-v17-l2-hierarchy-analysis maturity-v18-l2-analysis sapd-stat-vibrancy ${stale ? "is-stale" : ""}" aria-label="当前汇总与双雷达">
-        <p class="maturity-v18-l2-capability-description"><strong>能力说明：</strong>${escapeHtml(description)}</p>
+        ${l2CapabilityContext}
         <aside class="maturity-v14-hierarchy-insight"><header><h3>当前汇总</h3></header><div class="maturity-v14-hierarchy-readout"><div><strong>${result?.currentIndex == null ? "—" : escapeHtml(Number(result.currentIndex).toFixed(2))}</strong><span>综合得分</span></div><div><strong>${escapeHtml(currentLevel)}</strong><span>${escapeHtml(LEVEL_NAMES[currentLevel] || "成熟度待计算")}</span></div></div><dl><div class="maturity-v22-hierarchy-target"><dt>目标等级</dt><dd>${escapeHtml(targetLevel)}${LEVEL_NAMES[targetLevel] ? ` ${escapeHtml(LEVEL_NAMES[targetLevel])}` : ""}</dd></div><div><dt>完成 / 适用</dt><dd>${completed} / ${applicable || "—"}</dd></div></dl><div class="maturity-v13-achievement"><div><span>目标达成率</span><strong>${progress.rate == null ? "—" : `${Number(progress.rate).toFixed(1)}%`}</strong></div><i role="progressbar" aria-label="目标达成率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rate.toFixed(1)}"><b style="width:${rate}%"></b></i><small class="${progress.tone}">${escapeHtml(progress.label)}；评分完成度 ${Number(result?.completionRate || 0).toFixed(0)}%</small></div><div class="maturity-v12-score-dimension-stats" aria-label="四维聚合精确值">${renderStatisticDimensionRows(result?.dimensionResults || {})}</div></aside>
         <div class="maturity-v14-hierarchy-visual"><header><h3>四维成熟度雷达图</h3><div class="maturity-v14-hierarchy-legend"><span><i></i>当前状态</span><span class="is-target"><i></i>目标状态</span></div></header><div class="maturity-v14-hierarchy-radar"><canvas width="440" height="286" data-maturity-hierarchy-radar data-hierarchy-level="L2" data-hierarchy-id="${escapeHtml(viewId)}" aria-label="L2 当前与目标四维成熟度雷达图"></canvas></div></div>
         <section class="maturity-v15-child-radar-panel" aria-label="归属关注点雷达图"><header><h3>归属关注点雷达图</h3><div class="maturity-v15-radar-legend"><span><i></i>当前结果</span><span class="is-target"><i></i>目标等级</span><small>${scoredChildren.length} / ${children.length} 已评分，未评分留空</small></div></header>${children.length >= 3 ? `<canvas width="820" height="360" data-maturity-child-radar data-hierarchy-level="L2" data-hierarchy-id="${escapeHtml(viewId)}" aria-label="L2 归属关注点直接下级成熟度雷达图"></canvas>` : `<div class="maturity-v1-empty-inline">直接下级少于 3 个，保留精确比较列表，不生成可能误导的雷达形状。</div>`}</section>
         ${childComparison}
       </section>`;
-      const capabilityBatchControls = renderCapabilityBatchControls(detail, object, capabilityItems, capabilityBatch);
+      const capabilityScoreBasis = renderL2ScoreBasis(detail, object, capabilityItems, capabilityBatch);
       return `<main class="maturity-v4-score-workbench maturity-v13-hierarchy-workbench maturity-v17-hierarchy-compact maturity-v17-l2-workbench maturity-v17-l2-hierarchy-workbench" aria-label="L2 聚合统计">
         <header class="maturity-v13-hierarchy-heading"><div><span>L2 评估结果</span></div></header>
-        ${renderL2Summary(object, result, stale, detail)}
-        <div class="maturity-v18-l2-content-grid">${l2Analysis}${capabilityBatchControls}</div>
+        ${renderL2Summary(object, result, stale, detail, { showApplicability: false })}
+        <div class="maturity-v18-l2-content-grid">${l2Analysis}${capabilityScoreBasis}</div>
+        ${renderL2ScoreFooter(detail, object)}
       </main>`;
     }
     return `<main class="maturity-v4-score-workbench maturity-v13-hierarchy-workbench${isHierarchyCompact ? " maturity-v17-hierarchy-compact" : ""}${isL2 ? " maturity-v17-l2-workbench maturity-v17-l2-hierarchy-workbench" : ""}" aria-label="${escapeHtml(viewLevel)} 聚合统计">
@@ -4424,15 +4898,48 @@
     </main>`;
   }
 
-  function renderL2Summary(capability, result, stale, detail = activeDetail()) {
-    const currentLevel = LEVELS.includes(result?.currentLevel) ? result.currentLevel : "未评分";
-    const targetLevel = LEVELS.includes(result?.targetLevel) ? result.targetLevel : "未设置";
+  function renderL2Summary(capability, result, stale, detail = activeDetail(), { showApplicability = true } = {}) {
+    const notApplicable = result?.status === "not_applicable";
+    const currentLevel = notApplicable ? "N/A" : LEVELS.includes(result?.currentLevel) ? result.currentLevel : "未评分";
+    const targetLevel = notApplicable ? "N/A" : LEVELS.includes(result?.targetLevel) ? result.targetLevel : "未设置";
     const completed = Number(result?.completedItemCount || 0);
     const applicable = Number(result?.applicableItemCount || 0);
-    const notApplicable = Number(result?.notApplicableItemCount || 0);
-    const total = applicable + notApplicable;
+    const notApplicableCount = Number(result?.notApplicableItemCount || 0);
+    const total = applicable + notApplicableCount;
     const capabilityItems = detail && capability?.id ? capabilityScoreItems(detail, capability.id) : [];
     const applicability = capabilityApplicabilityState(detail, capabilityItems);
+    const applicabilityChecked = !applicability.isEmpty && !applicability.isAllNotApplicable;
+    const applicabilityDisabled = !detail || detail.project.readOnly || applicability.isEmpty;
+    const applicabilityAriaState = applicability.isPartiallyApplicable ? "mixed" : applicabilityChecked ? "true" : "false";
+    const applicabilityMarkup = showApplicability
+      ? `<label class="maturity-v4-focus-applicability maturity-v25-l2-applicability" data-maturity-l2-applicability-state="${applicability.isEmpty ? "empty" : applicability.isAllNotApplicable ? "not-applicable" : applicability.isPartiallyApplicable ? "mixed" : "applicable"}"><input type="checkbox" data-capability-applicability-toggle data-capability-id="${escapeHtml(capability.id || "")}" ${applicabilityChecked ? "checked" : ""} ${applicabilityDisabled ? "disabled" : ""} aria-checked="${applicabilityAriaState}" aria-label="${escapeHtml(capability.name || "当前能力")}是否适用" /><span>适用性</span><strong>${applicability.isEmpty ? "无下级评估点" : applicability.isAllNotApplicable ? "不适用" : applicability.isPartiallyApplicable ? "部分适用" : "适用"}</strong></label>`
+      : "";
+    return `<section class="maturity-v3-l2-summary sapd-stat-vibrancy ${stale ? "is-stale" : ""}" aria-label="当前能力 L2 汇总">
+      <div class="maturity-v3-l2-identity"><div class="maturity-v25-l2-identity-row"><h3>${escapeHtml(capability.code || "自定义 L2")} ${escapeHtml(capability.name)}</h3>${applicabilityMarkup}</div></div>
+      <dl class="maturity-v22-maturity-summary"><div class="is-current"><dt>当前成熟度</dt><dd>${renderLevelScore(currentLevel, result?.currentIndex)}</dd></div><div class="is-target"><dt>目标成熟度</dt><dd>${renderLevelScore(targetLevel, result?.targetIndex, "目标指数")}</dd></div></dl>
+      <div class="maturity-v3-dimension-summary maturity-v19-dimension-summary"><span>评估维度均值</span>${renderDimensionSummary(result)}</div>
+      <div class="maturity-v22-point-summary"><span>评估点情况</span><div><div class="maturity-v20-applicability-summary" data-maturity-l2-applicability><span>适用性</span><strong>${applicable} / ${total || "—"}</strong><small>适用评估点 / 全部评估点</small></div><div class="maturity-v20-completion-summary"><span>评估进度</span><strong>${completed} / ${applicable || "—"}</strong><small>已完成 / 适用评估点</small></div></div></div>
+    </section>`;
+  }
+
+  function renderL2CapabilityContext(detail, capability, items, batch = capabilityBatchState(detail, items)) {
+    if (!capability?.id) return "";
+    const rows = list(items).map((item) => scoreEntry(detail, item.id));
+    const applicability = capabilityApplicabilityState(detail, items);
+    const completed = list(items).filter((item) => {
+      const entry = scoreEntry(detail, item.id);
+      return entry.isApplicable !== false && scorePointIsComplete(detail, item.id, entry);
+    }).length;
+    const state = scoreProgressState(detail, items);
+    const applicabilityChecked = !applicability.isEmpty && !applicability.isAllNotApplicable;
+    const applicabilityDisabled = detail.project.readOnly || applicability.isEmpty;
+    const applicabilityState = applicability.isEmpty
+      ? "empty"
+      : applicability.isAllNotApplicable
+        ? "not-applicable"
+        : applicability.isPartiallyApplicable
+          ? "mixed"
+          : "applicable";
     const applicabilityLabel = applicability.isEmpty
       ? "无下级评估点"
       : applicability.isAllNotApplicable
@@ -4440,15 +4947,117 @@
         : applicability.isPartiallyApplicable
           ? "部分适用"
           : "适用";
-    const applicabilityChecked = !applicability.isEmpty && !applicability.isAllNotApplicable;
-    const applicabilityDisabled = !detail || detail.project.readOnly || applicability.isEmpty;
-    const applicabilityAriaState = applicability.isPartiallyApplicable ? "mixed" : applicabilityChecked ? "true" : "false";
-    return `<section class="maturity-v3-l2-summary sapd-stat-vibrancy ${stale ? "is-stale" : ""}" aria-label="当前能力 L2 汇总">
-      <div class="maturity-v3-l2-identity"><div class="maturity-v25-l2-identity-row"><h3>${escapeHtml(capability.code || "自定义 L2")} ${escapeHtml(capability.name)}</h3><label class="maturity-v4-focus-applicability maturity-v25-l2-applicability" data-maturity-l2-applicability-state="${applicability.isEmpty ? "empty" : applicability.isAllNotApplicable ? "not-applicable" : applicability.isPartiallyApplicable ? "mixed" : "applicable"}"><input type="checkbox" data-capability-applicability-toggle data-capability-id="${escapeHtml(capability.id || "")}" ${applicabilityChecked ? "checked" : ""} ${applicabilityDisabled ? "disabled" : ""} aria-checked="${applicabilityAriaState}" aria-label="${escapeHtml(capability.name || "当前能力")}是否适用" /><span>适用性</span><strong>${applicabilityLabel}</strong></label></div></div>
-      <dl class="maturity-v22-maturity-summary"><div class="is-current"><dt>当前成熟度</dt><dd>${renderLevelScore(currentLevel, result?.currentIndex)}</dd></div><div class="is-target"><dt>目标成熟度</dt><dd>${renderLevelScore(targetLevel, result?.targetIndex, "目标指数")}</dd></div></dl>
-      <div class="maturity-v3-dimension-summary maturity-v19-dimension-summary"><span>评估维度均值</span>${renderDimensionSummary(result)}</div>
-      <div class="maturity-v22-point-summary"><span>评估点情况</span><div><div class="maturity-v20-applicability-summary" data-maturity-l2-applicability><span>适用性</span><strong>${applicable} / ${total || "—"}</strong><small>适用评估点 / 全部评估点</small></div><div class="maturity-v20-completion-summary"><span>评估进度</span><strong>${completed} / ${applicable || "—"}</strong><small>已完成 / 适用评估点</small></div></div></div>
+    return `<section class="maturity-v4-focus-context maturity-v18-l2-capability-context" aria-label="当前 L2 能力摘要">
+      <div class="maturity-v18-focus-copy"><header class="maturity-v18-focus-heading"><h3>${escapeHtml(capability.code || "自定义 L2")} ${escapeHtml(capability.name || "未命名能力")}</h3><label class="maturity-v4-focus-applicability" data-maturity-l2-applicability-state="${applicabilityState}"><input type="checkbox" data-capability-applicability-toggle data-capability-id="${escapeHtml(capability.id)}" ${applicabilityChecked ? "checked" : ""} ${applicabilityDisabled ? "disabled" : ""} aria-checked="${applicability.isPartiallyApplicable ? "mixed" : applicabilityChecked ? "true" : "false"}" aria-label="${escapeHtml(capability.name || "当前能力")}是否适用" /><span>适用性</span><strong>${applicabilityLabel}</strong></label></header><p>${escapeHtml(text(capability.description).trim() || "暂无能力说明")}</p></div>
+      <div class="maturity-v5-focus-status-panel">
+        <div class="maturity-v5-focus-status-head">${renderScoreProgressState(state, { compact: true })}</div>
+        <dl class="maturity-v5-focus-stats maturity-v17-focus-stats"><div><dt>完成</dt><dd>${completed}/${applicability.applicableCount}</dd></div><div><dt>适用性</dt><dd>${applicability.applicableCount}/${rows.length}</dd></div></dl>
+      </div>
     </section>`;
+  }
+
+  function renderL2ScoreBasis(detail, capability, items, batch = capabilityBatchState(detail, items)) {
+    if (!capability?.id) return "";
+    const capabilityAllowedLevels = allowedLevelsForItem(capability);
+    const batchAllowed = batchAllowedLevels(detail, items);
+    const allowedLevels = (batchAllowed.length ? batchAllowed : capabilityAllowedLevels).filter((level) => capabilityAllowedLevels.includes(level));
+    const completeRubric = rubricIsComplete(capability);
+    const rubricFor = (dimension, level) => rubricRows(capability, dimension).find((entry) => entry.level === level) || null;
+    const draft = capabilityL2BatchDraft(detail, capability, items);
+    const sideLocks = capabilityL2SideLockState(detail, items);
+    const validation = model.l2ValidationError?.capabilityId === capability.id && model.l2ValidationError?.projectId === text(detail.project?.id)
+      ? model.l2ValidationError
+      : null;
+    const sideHeader = (kind, label) => {
+      const uniform = capabilityL2UniformMode(detail, capability.id, kind);
+      const locked = sideLocks[kind] && !uniform;
+      const canClear = capabilityL2SideHasValue(detail, capability.id, items, kind);
+      const modeLabel = kind === "target" ? "目标状态" : "当前状态";
+      const note = locked
+        ? "已锁定：下级存在单独调整；勾选“统一设置”后可整体修改"
+        : uniform
+          ? "统一设置中：选择任一维度等级将同步四维"
+          : `${modeLabel}可按维度分别设置`;
+      return {
+        main: `<div class="maturity-v34-l2-side-header is-${kind} ${locked ? "is-locked" : ""}"><strong>${label}</strong><div class="maturity-v34-l2-side-actions"><label title="选择后，点击任一等级会同步该侧四个维度"><input type="checkbox" data-maturity-l2-uniform-mode data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${uniform ? "checked" : ""} ${detail.project.readOnly ? "disabled" : ""} /><span>统一设置</span></label><button class="maturity-v1-button is-secondary is-danger maturity-v34-l2-clear-button" type="button" data-maturity-l2-clear-side data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${canClear && !detail.project.readOnly ? "" : "disabled"} title="清空当前 L2 与适用下级的该侧评分">清空已选</button></div></div>`,
+        note: `<small class="maturity-v34-l2-side-note is-${kind} ${locked ? "is-locked" : ""}">${note}</small>`,
+      };
+    };
+    const currentHeader = sideHeader("current", "当前状态");
+    const targetHeader = sideHeader("target", "目标状态");
+    const validationMarkup = validation
+      ? `<section class="maturity-v34-l2-validation" role="alert" aria-live="assertive"><strong>当前 L2 评分存在冲突</strong><span>${escapeHtml(validation.message)}</span>${validation.conflict ? `<small>冲突维度：${escapeHtml(validation.conflict.dimensionLabel || "当前维度")} · 现状 ${escapeHtml(validation.conflict.currentLevel || "未设置")} · 目标 ${escapeHtml(validation.conflict.targetLevel || "未设置")}</small>` : ""}</section>`
+      : "";
+    const uniformTarget = capabilityL2UniformMode(detail, capability.id, "target");
+    const uniformCurrent = capabilityL2UniformMode(detail, capability.id, "current");
+    const effectiveCurrentIndexes = DIMENSIONS
+      .map(([dimension]) => LEVELS.indexOf(capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension)))
+      .filter((index) => index >= 0);
+    const uniformTargetFloorIndex = effectiveCurrentIndexes.length ? Math.max(...effectiveCurrentIndexes) : -1;
+    const effectiveTargetIndexes = DIMENSIONS
+      .map(([dimension]) => LEVELS.indexOf(capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, dimension)))
+      .filter((index) => index >= 0);
+    const uniformCurrentCeilingIndex = effectiveTargetIndexes.length ? Math.min(...effectiveTargetIndexes) : -1;
+    const renderLane = (dimension, label, kind) => {
+      const isTarget = kind === "target";
+      const selectedLevel = text(draft[isTarget ? "target" : "current"]?.[dimension]).toUpperCase();
+      const selectedIndex = LEVELS.indexOf(selectedLevel);
+      const currentLevel = text(draft.current?.[dimension]).toUpperCase();
+      const currentIndex = LEVELS.indexOf(currentLevel);
+      const existingCurrentLevel = capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension);
+      const existingCurrentIndex = LEVELS.indexOf(existingCurrentLevel);
+      const existingTargetLevel = capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, dimension);
+      const existingTargetIndex = LEVELS.indexOf(existingTargetLevel);
+      const targetFloorIndex = uniformTarget ? uniformTargetFloorIndex : existingCurrentIndex;
+      const targetFloorLevel = LEVELS[targetFloorIndex] || existingCurrentLevel || currentLevel || allowedLevels[0] || "";
+      const targetCeilingIndex = uniformCurrent ? uniformCurrentCeilingIndex : existingTargetIndex;
+      const targetCeilingLevel = LEVELS[targetCeilingIndex] || existingTargetLevel || "";
+      const selectedRubric = rubricFor(dimension, selectedLevel);
+      const stateLabel = isTarget ? "目标状态" : "当前状态";
+      const uniform = capabilityL2UniformMode(detail, capability.id, kind);
+      const locked = sideLocks[kind] && !uniform;
+      const laneStateLabel = locked ? `${stateLabel}（已锁定）` : stateLabel;
+      const matrix = `<div class="maturity-v15-score-matrix ${selectedLevel ? "has-value" : ""} ${locked ? "is-locked" : ""}" role="radiogroup" aria-label="${escapeHtml(`${label}${laneStateLabel}等级`)}" data-maturity-l2-dimension-group="${escapeHtml(`${kind}-${dimension}`)}">${LEVELS.map((level, index) => {
+        const rubric = rubricFor(dimension, level);
+        const active = level === selectedLevel;
+        const outsideRange = !allowedLevels.includes(level);
+        const belowCurrent = isTarget && targetFloorIndex >= 0 && index < targetFloorIndex;
+        const aboveTarget = !isTarget && targetCeilingIndex >= 0 && index > targetCeilingIndex;
+        const boundaryHint = outsideRange
+          ? `当前能力下级共同允许 ${allowedLevelLabel(capability)}`
+          : belowCurrent
+            ? `目标状态不能低于当前状态 ${targetFloorLevel}`
+            : aboveTarget
+              ? `当前状态不能高于目标状态 ${targetCeilingLevel}`
+            : locked
+              ? "下级存在单独调整，当前侧已锁定；勾选统一设置后可修改"
+              : "";
+        const disabled = detail.project.readOnly || !completeRubric || outsideRange || belowCurrent || aboveTarget || locked;
+        return `<button class="${active ? "is-active" : selectedLevel && index < selectedIndex ? "is-before" : ""}${outsideRange ? " is-out-of-range" : ""}" type="button" role="radio" aria-checked="${active}" tabindex="${active ? "0" : "-1"}" data-maturity-score-level data-maturity-l2-dimension-level data-score-mode="${kind}" data-capability-id="${escapeHtml(capability.id)}" data-element="${escapeHtml(dimension)}" data-score-level="${escapeHtml(level)}" ${boundaryHint ? `title="${escapeHtml(boundaryHint)}" aria-label="${escapeHtml(`${level}，${boundaryHint}`)}"` : `aria-label="${escapeHtml(`${level} ${rubric?.levelName || LEVEL_NAMES[level] || ""}`)}"`} ${disabled ? "disabled" : ""}><strong>${escapeHtml(level)}</strong></button>`;
+      }).join("")}</div>`;
+      const feedback = `<output class="maturity-v15-score-feedback ${selectedRubric ? "has-value" : "is-empty"}" aria-live="polite"><strong>${escapeHtml(selectedLevel ? `${selectedLevel} ${selectedRubric?.levelName || LEVEL_NAMES[selectedLevel]}` : locked ? "已锁定" : "请选择等级")}</strong><span>${escapeHtml(selectedRubric?.criteria || (locked ? "下级已有单独调整；如需整体修改，请先勾选统一设置。" : `选择 ${escapeHtml(allowedLevelLabel(capability))} 后，在本行显示${stateLabel}等级定义。`))}</span></output>`;
+      const noteValue = text(draft[isTarget ? "targetNotes" : "currentNotes"]?.[dimension]);
+      const noteAttribute = isTarget ? "data-maturity-l2-dimension-note=\"target\"" : "data-maturity-l2-dimension-note=\"current\"";
+      const note = `<input type="text" value="${escapeHtml(noteValue)}" placeholder="请输入${escapeHtml(label)}${stateLabel}说明（可选）" ${noteAttribute} data-capability-id="${escapeHtml(capability.id)}" data-element="${escapeHtml(dimension)}" ${detail.project.readOnly || !completeRubric || locked ? "disabled" : ""} />`;
+      return `<article class="maturity-v33-score-lane is-${kind} ${locked ? "is-locked" : ""}" data-maturity-l2-dimension-state="${kind}"><span>${laneStateLabel}</span>${matrix}${feedback}${note}</article>`;
+    };
+    const rows = DIMENSIONS.map(([dimension, label]) => `<section data-maturity-dimension-row="${escapeHtml(dimension)}"><strong>${escapeHtml(label)}</strong><div class="maturity-v33-score-state-grid">${renderLane(dimension, label, "current")}${renderLane(dimension, label, "target")}</div></section>`).join("");
+    return `<section class="maturity-v34-l2-score-basis" data-maturity-l2-score-basis aria-label="L2 四维现状与目标设置">${validationMarkup}<div class="maturity-v34-l2-dimension-grid maturity-v15-dimension-grid maturity-v33-dimension-grid"><header><strong>评估维度</strong>${currentHeader.main}${targetHeader.main}${currentHeader.note}${targetHeader.note}</header>${rows}</div></section>`;
+  }
+
+  function renderL2ScoreFooter(detail, capability) {
+    if (!detail?.project?.id || !capability?.id) return "";
+    const pendingDraft = capabilityL2BatchDraftPending(detail, capability.id);
+    const saveState = detail.localSaveState === "error"
+      ? "保存失败，请重试"
+      : pendingDraft
+        ? "未应用到下级"
+        : model.calculating
+          ? "正在保存并试算"
+          : detail.resultStale
+            ? "已保存，等待汇总"
+            : "已保存";
+    return `<footer class="maturity-v3-score-footer maturity-v34-l2-score-footer" data-maturity-l2-score-footer><span>不适用项不会进入评分、聚合或完成率分母。</span><small aria-live="polite">${saveState}</small><button class="maturity-v1-button is-primary" type="button" data-maturity-action="next-l2-capability" data-capability-id="${escapeHtml(capability.id)}">保存并转到下一项</button></footer>`;
   }
 
   function renderScoreDirectoryRow({ level, item, state, expanded = false, hasChildren = false, active = false, action, dataName }) {
@@ -4542,7 +5151,6 @@
     const currentFocusItems = scoreItems;
     const sourceMode = currentFocusItems.some((item) => item.itemType === "SERVICE") ? "CHILD_ROLLUP" : "DIRECT";
     const directFocusAssessment = sourceMode === "DIRECT" && currentFocusItems.length === 1;
-    const focusBatch = focusBatchState(detail, currentFocusItems);
     const focusState = scoreProgressState(detail, currentFocusItems);
     const focusEntries = currentFocusItems.map((item) => scoreEntry(detail, item.id));
     const focusTotalCount = focusEntries.length;
@@ -4579,11 +5187,9 @@
             <div class="maturity-v5-focus-status-panel">
               <div class="maturity-v5-focus-status-head">${renderScoreProgressState(focusState, { compact: true })}</div>
               <dl class="maturity-v5-focus-stats maturity-v17-focus-stats"><div><dt>完成</dt><dd>${focusCompletedApplicableCount}/${focusApplicableCount}</dd></div><div><dt>适用性</dt><dd>${focusApplicableCount}/${focusTotalCount}</dd></div></dl>
-              <div class="maturity-v5-focus-batch-state">${sourceMode === "CHILD_ROLLUP" ? `<button class="maturity-v1-link-button" type="button" data-maturity-action="toggle-focus-batch" title="${escapeHtml(focusBatch.reason)}">下级评估设置</button><span title="${escapeHtml(focusBatch.reason)}"><i aria-hidden="true"></i>${focusBatch.hasAnyScore || focusBatch.hasAnyTarget ? `已有${focusBatch.hasAnyScore ? "评分" : ""}${focusBatch.hasAnyScore && focusBatch.hasAnyTarget ? "与" : ""}${focusBatch.hasAnyTarget ? "目标" : ""}` : "下级尚未设置"}</span>` : `<span>关注点直接评估</span>`}</div>
             </div>
           </section>
           ${focusAllNotApplicable ? `<label class="maturity-v4-focus-na-reason"><span>不适用说明（可选）</span><textarea rows="2" data-focus-na-reason data-focus-id="${escapeHtml(focus?.id || "")}" ${detail.project.readOnly ? "disabled" : ""} placeholder="可记录该关注点不适用于本次评估的原因">${escapeHtml(focusNaReason)}</textarea><small>不适用项退出评分与聚合；说明用于复核参考，不阻塞完成评估。</small></label>` : ""}
-          ${model.focusBatchOpen && sourceMode === "CHILD_ROLLUP" ? renderFocusBatchControls(detail, focus, currentFocusItems, focusBatch) : ""}
           ${directFocusAssessment ? "" : `<div class="maturity-v4-service-tab-strip"><nav class="maintenance-section-tabs maturity-v4-service-tabs ${serviceTabDensity}" data-service-tab-count="${currentFocusItems.length}" role="tablist" aria-label="当前关注点安全技术服务">${serviceTabs || `<span>当前关注点没有可评分服务。</span>`}</nav></div>`}
           </div>
           <article class="maturity-v3-score-form" data-score-item-id="${escapeHtml(scoreItem?.id || "")}">${renderScoreInspector(detail, scoreItem, focus)}</article>
@@ -4605,7 +5211,7 @@
       <td><button class="maturity-v2-score-item-toggle" type="button" data-maturity-action="select-score-item" data-score-item-id="${escapeHtml(item.id)}" aria-expanded="${selected}"><strong>${escapeHtml(rowLabel)}</strong><span>${item.itemType === "SERVICE" ? "安全技术服务评估点" : "关注点整体评估"}</span></button></td>
       <td>${item.itemType === "SERVICE" ? `<span class="maturity-v1-scope" data-scope="${escapeHtml(item.scopeCode || "ALL")}">${escapeHtml(item.scopeCode || "ALL")}</span><small>${escapeHtml(item.scopeName || "全部作用域")}</small>` : `<span class="maturity-v1-row-status is-muted">关注点</span><small>关注点整体</small>`}</td>
       <td><label class="maturity-v3-applicability-check"><input type="checkbox" data-score-applicability data-score-item-id="${escapeHtml(item.id)}" ${applicable ? "checked" : ""} ${detail.project.readOnly ? "disabled" : ""} aria-label="${escapeHtml(rowLabel)}是否适用" /><span>适用</span></label></td>
-      ${DIMENSIONS.map(([key, label]) => `<td><select class="maturity-v2-dimension-select" data-score-dimension="${key}" data-score-item-id="${escapeHtml(item.id)}" ${!applicable || detail.project.readOnly ? "disabled" : ""} aria-label="${escapeHtml(rowLabel)}${escapeHtml(label)}评分">${levelOptions(elementValues[key], { includeEmpty: true, compact: true })}</select></td>`).join("")}
+      ${DIMENSIONS.map(([key, label]) => `<td><select class="maturity-v2-dimension-select" data-score-dimension="${key}" data-score-item-id="${escapeHtml(item.id)}" ${!applicable || detail.project.readOnly ? "disabled" : ""} aria-label="${escapeHtml(rowLabel)}${escapeHtml(label)}评分">${levelOptions(elementValues[key], { includeEmpty: true, compact: true, allowedLevels: allowedLevelsForItem(item) })}</select></td>`).join("")}
       <td><span class="maturity-v1-level ${levelTone(currentLevel)}">${escapeHtml(applicable ? currentLevel || "未计算" : "不计分")}</span><small>${!applicable ? "已退出计算" : pointResult?.currentIndex == null ? "四维完成后计算" : `${pointResult.currentIndex} / ${pointResult.currentPercent}`}</small></td>
       <td><span>${DIMENSIONS.map(([key]) => escapeHtml(entry.targetElements?.[key] || "-")).join(" / ")}</span><small>${!applicable ? "无需设置" : pointResult?.targetAchievementRate == null ? "待计算达成率" : `综合 ${escapeHtml(pointResult.targetLevel || "-")} · 达成 ${Number(pointResult.targetAchievementRate).toFixed(0)}%`}</small></td>
       <td><span class="maturity-v1-row-status ${status.includes("待") || status.includes("填写中") ? "is-warn" : status === "未评分" || !applicable ? "is-muted" : "is-good"}">${status}</span><small>${entry.lastUpdateScope === "FOCUS_BATCH" ? "关注点带入" : entry.lastUpdateScope === "FOCUS_CLEAR" ? "已清空下级评分" : entry.lastUpdateScope === "CAPABILITY_BATCH" || entry.lastUpdateScope === "CAPABILITY_TARGET_BATCH" ? "能力统一设置" : entry.lastUpdateScope === "CAPABILITY_CLEAR" ? "已清空能力下级评分" : entry.lastUpdateScope === "CAPABILITY_TARGET_CLEAR" ? "已清空能力下级目标" : entry.lastUpdateScope === "ITEM" ? "单项调整" : detail.lastSavedAt ? "已保存" : ""}</small></td>
@@ -4664,27 +5270,34 @@
             : "清空下级当前评分后可重新设置";
       const canApply = state.canApply && !rangeUnavailable;
       const batchCountLabel = ownerType === "capability" ? `作用于${ownerLabel} ${batch.itemCount} 个适用评估点。` : `作用于${ownerLabel} ${batch.serviceItemCount} 个下级评估点。`;
-      return `<div class="maturity-v33-focus-batch-row is-${kind}"><div class="maturity-v33-focus-batch-label"><strong>${title}</strong><span>${state.hasAny ? `下级已有${isTarget ? "目标" : "当前评分"}，清空后可重新统一设置。` : `下级尚未设置${isTarget ? "目标" : "当前评分"}。`}</span></div><div class="maturity-v9-score-slider maturity-v10-batch-slider has-value ${canApply ? "" : "is-locked"}" style="--maturity-score-progress:${index * 25}%;--maturity-score-ratio:${index / 4}"><div class="maturity-v9-score-slider-copy"><strong data-focus-batch-slider-label="${kind}">${escapeHtml(level)} ${escapeHtml(LEVEL_NAMES[level])}</strong><span>${escapeHtml(sliderHint)}</span></div><div class="maturity-v9-score-slider-track"><span class="maturity-v9-score-slider-base"></span><span class="maturity-v9-score-slider-start-fill"></span><span class="maturity-v9-score-slider-fill"></span><span class="maturity-v9-score-slider-ticks" aria-hidden="true">${ticks}</span><input type="range" min="1" max="5" step="1" value="${index + 1}" data-maturity-focus-batch-slider="${kind}" data-maturity-batch-owner="${ownerType}" data-maturity-min-level="${minimumIndex + 1}" data-maturity-max-level="${maximumIndex + 1}" aria-label="${title}统一等级" aria-valuemin="${minimumIndex + 1}" aria-valuemax="${maximumIndex + 1}" aria-valuetext="${escapeHtml(`${level} ${LEVEL_NAMES[level]}`)}" ${canApply ? "" : "disabled"} /></div></div><div class="maturity-v10-focus-batch-actions"><small>${(ownerType === "capability" ? batch.hasItems : batch.hasServiceItems) ? batchCountLabel : batch.reason}</small><div><button class="maturity-v1-button is-secondary is-danger" type="button" data-maturity-action="${clearAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}" ${state.canClear ? "" : "disabled"}>${clearLabel}</button><button class="maturity-v1-button is-primary ${isTarget ? "is-target-action" : ""}" type="button" data-maturity-action="${applyAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}" ${canApply ? "" : "disabled"}>${applyLabel}</button></div>${confirmId === focus.id ? `<div class="maturity-v11-focus-clear-confirm" role="alert"><strong>确认${clearLabel}？</strong><span>${isTarget ? "此操作只清除目标等级与目标说明，保留当前评分、适用性和证据。" : "此操作只清除当前四维评分，保留目标、适用性和证据。"}</span><div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="${cancelAction}">取消</button><button class="maturity-v1-button is-primary is-danger" type="button" data-maturity-action="${confirmAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}">确认清空</button></div></div>` : ""}</div></div>`;
+      const sliderMarkup = `<div class="maturity-v9-score-slider maturity-v10-batch-slider has-value ${canApply ? "" : "is-locked"}" style="--maturity-score-progress:${index * 25}%;--maturity-score-ratio:${index / 4}"><div class="maturity-v9-score-slider-copy"><strong data-focus-batch-slider-label="${kind}">${escapeHtml(level)} ${escapeHtml(LEVEL_NAMES[level])}</strong><span>${escapeHtml(sliderHint)}</span></div><div class="maturity-v9-score-slider-track"><span class="maturity-v9-score-slider-base"></span><span class="maturity-v9-score-slider-start-fill"></span><span class="maturity-v9-score-slider-fill"></span><span class="maturity-v9-score-slider-ticks" aria-hidden="true">${ticks}</span><input type="range" min="1" max="5" step="1" value="${index + 1}" data-maturity-focus-batch-slider="${kind}" data-maturity-batch-owner="${ownerType}" data-maturity-min-level="${minimumIndex + 1}" data-maturity-max-level="${maximumIndex + 1}" aria-label="${title}统一等级" aria-valuemin="${minimumIndex + 1}" aria-valuemax="${maximumIndex + 1}" aria-valuetext="${escapeHtml(`${level} ${LEVEL_NAMES[level]}`)}" ${canApply ? "" : "disabled"} /></div></div>`;
+      const actionsMarkup = `<div class="maturity-v10-focus-batch-actions"><small>${(ownerType === "capability" ? batch.hasItems : batch.hasServiceItems) ? batchCountLabel : batch.reason}</small><div><button class="maturity-v1-button is-secondary is-danger" type="button" data-maturity-action="${clearAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}" ${state.canClear ? "" : "disabled"}>${clearLabel}</button><button class="maturity-v1-button is-primary ${isTarget ? "is-target-action" : ""}" type="button" data-maturity-action="${applyAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}" ${canApply ? "" : "disabled"}>${applyLabel}</button></div>${confirmId === focus.id ? `<div class="maturity-v11-focus-clear-confirm" role="alert"><strong>确认${clearLabel}？</strong><span>${isTarget ? "此操作只清除目标等级与目标说明，保留当前评分、适用性和证据。" : "此操作只清除当前四维评分，保留目标、适用性和证据。"}</span><div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="${cancelAction}">取消</button><button class="maturity-v1-button is-primary is-danger" type="button" data-maturity-action="${confirmAction}" ${ownerDataAttr}="${escapeHtml(focus.id)}">确认清空</button></div></div>` : ""}</div>`;
+      return `<div class="maturity-v33-focus-batch-row is-${kind}"><div class="maturity-v33-focus-batch-label"><strong>${title}</strong><span>${state.hasAny ? `下级已有${isTarget ? "目标" : "当前评分"}，清空后可重新统一设置。` : `下级尚未设置${isTarget ? "目标" : "当前评分"}。`}</span></div>${sliderMarkup}${actionsMarkup}</div>`;
     };
     const existingTargetMinimumLevel = ownerType === "capability" ? capabilityExistingTargetMinimumLevel(detail, items) : focusExistingTargetMinimumLevel(detail, items);
     const currentMaximumAllowedLevel = ownerType === "capability" ? capabilityCurrentMaximumAllowedLevel(detail, items) : focusCurrentMaximumAllowedLevel(detail, items);
     const currentMaximumLevel = ownerType === "capability" ? capabilityCurrentMaximumLevel(detail, items) : focusCurrentMaximumLevel(detail, items);
-    const requestedCurrentLevel = LEVELS.includes(model[currentLevelKey]) ? model[currentLevelKey] : "L3";
+    const batchAllowed = batchAllowedLevels(detail, items);
+    const batchMinimumLevel = batchAllowed[0] || "";
+    const batchMaximumLevel = batchAllowed[batchAllowed.length - 1] || "";
+    const requestedCurrentLevel = currentLevelKey && LEVELS.includes(model[currentLevelKey]) ? model[currentLevelKey] : batchMinimumLevel || "L3";
     const currentLevel = batch.current.hasAny
-      ? currentMaximumLevel
-      : currentMaximumAllowedLevel
-        ? LEVELS[Math.min(LEVELS.indexOf(requestedCurrentLevel), LEVELS.indexOf(currentMaximumAllowedLevel))]
-        : "L1";
-    model[currentLevelKey] = currentLevel;
+        ? (batchAllowed.includes(currentMaximumLevel) ? currentMaximumLevel : batchMaximumLevel)
+        : currentMaximumAllowedLevel
+          ? (batchAllowed.includes(requestedCurrentLevel)
+            ? requestedCurrentLevel
+            : batchAllowed[Math.min(Math.max(LEVELS.indexOf(requestedCurrentLevel), 0), Math.max(batchAllowed.length - 1, 0))] || batchMinimumLevel)
+          : batchMinimumLevel || "L1";
+    if (currentLevelKey) model[currentLevelKey] = currentLevel;
     const targetMinimumLevel = ownerType === "capability" ? capabilityTargetMinimumLevel(detail, items) : focusTargetMinimumLevel(detail, items);
-    const requestedTargetLevel = LEVELS.includes(model[targetLevelKey]) ? model[targetLevelKey] : "L3";
+    const requestedTargetLevel = targetLevelKey && LEVELS.includes(model[targetLevelKey]) ? model[targetLevelKey] : batchMinimumLevel || "L3";
     const targetLevel = batch.target.hasAny && existingTargetMinimumLevel
-      ? existingTargetMinimumLevel
-      : targetMinimumLevel
-        ? LEVELS[Math.max(LEVELS.indexOf(requestedTargetLevel), LEVELS.indexOf(targetMinimumLevel))]
-        : "L5";
-    model[targetLevelKey] = targetLevel;
-    const batchRows = `${renderBatchRow({ state: batch.current, level: currentLevel, maximumLevel: currentMaximumAllowedLevel, targetMinimumLevel: existingTargetMinimumLevel, kind: "current", title: "下级当前状态设置", clearAction: actions.clearCurrent, applyAction: actions.applyCurrent, clearLabel: "清空下级所有评分", applyLabel: "统一设置下级当前状态", confirmId: model[currentConfirmKey], confirmAction: actions.confirmCurrent, cancelAction: actions.cancelCurrent })}${renderBatchRow({ state: batch.target, level: targetLevel, minimumLevel: targetMinimumLevel, currentMaximumLevel, kind: "target", title: "下级目标状态设置", clearAction: actions.clearTarget, applyAction: actions.applyTarget, clearLabel: "清空下级所有目标", applyLabel: "统一设置下级目标状态", confirmId: model[targetConfirmKey], confirmAction: actions.confirmTarget, cancelAction: actions.cancelTarget })}`;
+        ? (batchAllowed.includes(existingTargetMinimumLevel) ? existingTargetMinimumLevel : batchMaximumLevel)
+        : targetMinimumLevel
+          ? (batchAllowed.find((level) => LEVELS.indexOf(level) >= Math.max(LEVELS.indexOf(requestedTargetLevel), LEVELS.indexOf(targetMinimumLevel))) || batchMaximumLevel)
+          : batchMaximumLevel || "L5";
+    if (targetLevelKey) model[targetLevelKey] = targetLevel;
+    const batchRows = `${renderBatchRow({ state: batch.current, level: currentLevel, minimumLevel: batchMinimumLevel, maximumLevel: batchMaximumLevel && currentMaximumAllowedLevel ? (LEVELS.indexOf(currentMaximumAllowedLevel) < LEVELS.indexOf(batchMaximumLevel) ? currentMaximumAllowedLevel : batchMaximumLevel) : currentMaximumAllowedLevel, targetMinimumLevel: existingTargetMinimumLevel, kind: "current", title: "下级当前状态设置", clearAction: actions.clearCurrent, applyAction: actions.applyCurrent, clearLabel: "清空下级所有评分", applyLabel: "统一设置下级当前状态", confirmId: model[currentConfirmKey], confirmAction: actions.confirmCurrent, cancelAction: actions.cancelCurrent })}${renderBatchRow({ state: batch.target, level: targetLevel, minimumLevel: batchAllowed.includes(targetMinimumLevel) ? targetMinimumLevel : batchMinimumLevel, maximumLevel: batchMaximumLevel, currentMaximumLevel, kind: "target", title: "下级目标状态设置", clearAction: actions.clearTarget, applyAction: actions.applyTarget, clearLabel: "清空下级所有目标", applyLabel: "统一设置下级目标状态", confirmId: model[targetConfirmKey], confirmAction: actions.confirmTarget, cancelAction: actions.cancelTarget })}`;
     return `<section class="maturity-v3-focus-batch maturity-v33-focus-batch" aria-label="${batchAriaLabel}"><header><strong>下级评估设置</strong><span>${batchDescription}</span></header>${batchRows}</section>`;
   }
 
@@ -4759,13 +5372,16 @@
   }
 
   function rubricRows(item, dimension) {
-    return list(item?.rubricEntries)
-      .filter((entry) => entry.dimensionCode === dimension && LEVELS.includes(entry.level) && text(entry.criteria))
+    const allowed = new Set(allowedLevelsForItem(item));
+    const rubricEntries = list(item?.assessmentRubricEntries).length ? item.assessmentRubricEntries : item?.rubricEntries;
+    return list(rubricEntries)
+      .filter((entry) => entry.dimensionCode === dimension && allowed.has(entry.level) && LEVELS.includes(entry.level) && text(entry.criteria))
       .sort((left, right) => LEVELS.indexOf(left.level) - LEVELS.indexOf(right.level));
   }
 
   function rubricIsComplete(item) {
-    return DIMENSIONS.every(([dimension]) => rubricRows(item, dimension).length === LEVELS.length);
+    const required = allowedLevelsForItem(item).length;
+    return DIMENSIONS.every(([dimension]) => rubricRows(item, dimension).length === required);
   }
 
   function customGenericRubricEntries(scoreItemId) {
@@ -4784,13 +5400,15 @@
   }
 
   function renderRubricMissing(item, dimension) {
-    if (rubricRows(item, dimension).length === LEVELS.length) return "";
-    return `<div class="maturity-v3-rubric-missing" role="alert"><strong>评分标准缺失</strong><span>当前评估点缺少该维度完整 L1—L5 标准，已阻止评分。</span></div>`;
+    const allowed = allowedLevelsForItem(item);
+    if (rubricRows(item, dimension).length === allowed.length) return "";
+    return `<div class="maturity-v3-rubric-missing" role="alert"><strong>评分标准缺失</strong><span>当前评估点缺少该维度完整 ${escapeHtml(allowedLevelLabel(item))} 标准，已阻止评分。</span></div>`;
   }
 
   function renderElementControls(detail, item, entry) {
     normalizeTargetFields(entry);
     const completeRubric = rubricIsComplete(item);
+    const allowedLevels = allowedLevelsForItem(item);
     const renderLane = (key, label, state) => {
       const isTarget = state === "target";
       const elements = isTarget ? entry.targetElements || {} : entry.elements || {};
@@ -4809,22 +5427,29 @@
       const matrix = `<div class="maturity-v15-score-matrix ${selectedLevel ? "has-value" : ""}" role="radiogroup" aria-label="${escapeHtml(accessibleLabel)}" data-maturity-score-group="${escapeHtml(key)}">${LEVELS.map((level, index) => {
         const rubric = rubricRows(item, key).find((candidate) => candidate.level === level);
         const active = level === selectedLevel;
+        const outsideRange = !allowedLevels.includes(level);
         const belowCurrent = isTarget && currentIndex >= 0 && index < currentIndex;
         const aboveTarget = !isTarget && targetIndex >= 0 && index > targetIndex;
-        const disabled = detail.project.readOnly || entry.isApplicable === false || !completeRubric || belowCurrent || aboveTarget;
+        const disabled = detail.project.readOnly || entry.isApplicable === false || !completeRubric || outsideRange || belowCurrent || aboveTarget;
         const boundaryHint = belowCurrent
           ? `目标状态不能低于当前状态 ${currentLevel}`
           : aboveTarget
             ? `当前状态不能高于目标状态 ${targetLevel}`
+            : outsideRange
+              ? `当前能力允许 ${allowedLevelLabel(item)}`
             : "";
-        return `<button class="${active ? "is-active" : activeIndex >= 0 && index < activeIndex ? "is-before" : ""}" type="button" role="radio" aria-checked="${active}" tabindex="${active || (!selectedLevel && index === Math.max(currentIndex, 0)) ? "0" : "-1"}" data-maturity-score-level data-score-mode="${state}" data-score-item-id="${escapeHtml(item.id)}" data-element="${escapeHtml(key)}" data-score-level="${escapeHtml(level)}" ${boundaryHint ? `title="${escapeHtml(boundaryHint)}" aria-label="${escapeHtml(`${level}，${boundaryHint}`)}"` : ""} ${disabled ? "disabled" : ""}><strong>${escapeHtml(level)}</strong></button>`;
+        return `<button class="${active ? "is-active" : activeIndex >= 0 && index < activeIndex ? "is-before" : ""}${outsideRange ? " is-out-of-range" : ""}" type="button" role="radio" aria-checked="${active}" tabindex="${active || (!selectedLevel && index === Math.max(currentIndex, 0)) ? "0" : "-1"}" data-maturity-score-level data-score-mode="${state}" data-score-item-id="${escapeHtml(item.id)}" data-element="${escapeHtml(key)}" data-score-level="${escapeHtml(level)}" ${boundaryHint ? `title="${escapeHtml(boundaryHint)}" aria-label="${escapeHtml(`${level}，${boundaryHint}`)}"` : ""} ${disabled ? "disabled" : ""}><strong>${escapeHtml(level)}</strong></button>`;
       }).join("")}</div>`;
       const feedbackId = `maturity-score-feedback-${state}-${text(item.id).replace(/[^a-zA-Z0-9_-]/g, "-")}-${key}`;
-      const feedback = `<output class="maturity-v15-score-feedback ${selectedLevel ? "has-value" : "is-empty"}" id="${escapeHtml(feedbackId)}" aria-live="polite"><strong>${selectedLevel ? `${escapeHtml(selectedLevel)} ${escapeHtml(selectedRubric?.levelName || LEVEL_NAMES[selectedLevel])}` : "请选择等级"}</strong><span>${selectedRubric?.criteria ? escapeHtml(selectedRubric.criteria) : `选择 L1—L5 后，在本行显示${stateLabel}等级定义。`}</span></output>`;
+      const feedback = `<output class="maturity-v15-score-feedback ${selectedLevel ? "has-value" : "is-empty"}" id="${escapeHtml(feedbackId)}" aria-live="polite"><strong>${selectedLevel ? `${escapeHtml(selectedLevel)} ${escapeHtml(selectedRubric?.levelName || LEVEL_NAMES[selectedLevel])}` : "请选择等级"}</strong><span>${selectedRubric?.criteria ? escapeHtml(selectedRubric.criteria) : `选择 ${escapeHtml(allowedLevelLabel(item))} 后，在本行显示${stateLabel}等级定义。`}</span></output>`;
       const noteAttribute = isTarget ? `data-score-target-dimension-note="${key}"` : `data-score-dimension-note="${key}"`;
       const note = `<input type="text" value="${escapeHtml(notes[key] || "")}" placeholder="请输入${escapeHtml(label)}${stateLabel}评分说明（可选）" ${noteAttribute} data-score-item-id="${escapeHtml(item.id)}" ${detail.project.readOnly || entry.isApplicable === false || !completeRubric ? "disabled" : ""} />`;
-      const allowedTargetRange = currentLevel === "L5" ? "L5" : `${currentLevel}—L5`;
-      const allowedCurrentRange = targetLevel === "L1" ? "L1" : `L1—${targetLevel}`;
+      const allowedTargetRange = currentLevel && allowedLevels.includes(currentLevel)
+        ? `${allowedLevels[Math.max(allowedLevels.indexOf(currentLevel), 0)]}—${allowedLevels[allowedLevels.length - 1]}`
+        : allowedLevelLabel(item);
+      const allowedCurrentRange = targetLevel && allowedLevels.includes(targetLevel)
+        ? `${allowedLevels[0]}—${allowedLevels[Math.min(allowedLevels.indexOf(targetLevel), allowedLevels.length - 1)]}`
+        : allowedLevelLabel(item);
       const boundaryMessage = targetFloorConflict
         ? `<small class="maturity-v33-target-floor-message" role="alert">${escapeHtml(label)}目标状态不能低于当前状态 ${escapeHtml(currentLevel)}，请选择 ${escapeHtml(allowedTargetRange)}。</small>`
         : currentCeilingConflict
@@ -5689,7 +6314,19 @@
     const groups = capabilityRadarGroups(detail);
     const groupBodies = groups.map((group) => {
       const sorted = [...group.rows].sort((left, right) => Number(right.gapIndex || 0) - Number(left.gapIndex || 0) || text(left.code).localeCompare(text(right.code), "zh-Hans-CN", { numeric: true }));
-      const rows = sorted.map((row) => `<tr><td><span class="maturity-v1-code">${escapeHtml(row.code)}</span><strong>${escapeHtml(row.name)}</strong></td><td><span class="maturity-v1-heat-cell ${levelTone(row.currentLevel)}">${escapeHtml(row.currentLevel)}</span><small>${row.currentIndex ?? "-"}</small></td><td>${escapeHtml(row.targetLevel)}<small>${row.targetIndex ?? "-"}</small></td><td>${row.gapIndex ?? "-"}</td><td>${renderPriorityBadge(priorityByCapability.get(row.id))}</td><td>${row.targetAchievementRate == null ? "-" : `${Number(row.targetAchievementRate).toFixed(0)}%`}</td>${DIMENSIONS.map(([key]) => `<td><span class="maturity-v2-dimension-result">${row.dimensionResults?.[key] ?? "-"}</span></td>`).join("")}<td>${Number(row.evidenceCoverage || 0).toFixed(0)}%</td></tr>`).join("");
+      const rows = sorted.map((row) => {
+        const notApplicable = row.status === "not_applicable"
+          || (Number(row.applicableItemCount || 0) === 0 && Number(row.notApplicableItemCount || 0) > 0);
+        const currentLevel = notApplicable ? "N/A" : row.currentLevel;
+        const targetLevel = notApplicable ? "N/A" : row.targetLevel;
+        const index = notApplicable ? "—" : row.currentIndex ?? "-";
+        const targetIndex = notApplicable ? "—" : row.targetIndex ?? "-";
+        const gap = notApplicable ? "—" : row.gapIndex ?? "-";
+        const achievement = notApplicable || row.targetAchievementRate == null ? "—" : `${Number(row.targetAchievementRate).toFixed(0)}%`;
+        const dimensions = notApplicable ? DIMENSIONS.map(() => "—") : DIMENSIONS.map(([key]) => row.dimensionResults?.[key] ?? "-");
+        const evidence = notApplicable ? "—" : `${Number(row.evidenceCoverage || 0).toFixed(0)}%`;
+        return `<tr><td><span class="maturity-v1-code">${escapeHtml(row.code)}</span><strong>${escapeHtml(row.name)}</strong></td><td><span class="maturity-v1-heat-cell ${levelTone(currentLevel)}">${escapeHtml(currentLevel)}</span><small>${index}</small></td><td>${escapeHtml(targetLevel)}<small>${targetIndex}</small></td><td>${gap}</td><td>${renderPriorityBadge(priorityByCapability.get(row.id))}</td><td>${achievement}</td>${dimensions.map((value) => `<td><span class="maturity-v2-dimension-result">${value}</span></td>`).join("")}<td>${evidence}</td></tr>`;
+      }).join("");
       return `<tbody data-radar-group="${escapeHtml(group.code)}"><tr class="maturity-v23-heat-group"><th colspan="11"><span><i></i><strong>${escapeHtml(group.code)} ${escapeHtml(group.name)}</strong></span><b>${group.rows.length} 项 L2</b></th></tr>${rows}</tbody>`;
     }).join("");
     return `<div class="maturity-v1-table-wrap"><table class="maturity-v1-table maturity-v1-heat-table maturity-v2-capability-table"><thead><tr><th>L2 安全能力</th><th>当前</th><th>目标</th><th>差距</th><th>优先级</th><th>达成率</th><th>组织</th><th>流程</th><th>工具</th><th>数据</th><th>证据覆盖</th></tr></thead>${groupBodies}</table></div>`;
@@ -5707,9 +6344,12 @@
       const typeLabel = isService ? "" : row.itemType === "FOCUS" ? "关注点" : "评估点";
       const scopeCode = isService ? row.scopeCode || "ALL" : "关注点整体";
       const evidenceFilled = (entry.evidenceLevel && entry.evidenceLevel !== "E0") || Boolean(text(entry.evidenceSummary).trim());
+      const notApplicable = row.status === "not_applicable" || entry.isApplicable === false;
+      const currentLabel = notApplicable ? "N/A" : `${row.currentLevel} ${row.currentIndex ?? ""}`;
+      const targetLabel = notApplicable ? "N/A" : `${row.targetLevel} ${row.targetIndex ?? ""}`;
       const statusLabel = row.status === "scored" ? "已完成" : row.status === "not_applicable" ? "不适用" : row.status === "incomplete" || row.status === "not_scored" ? "未完成" : row.isComplete ? "已完成" : "未完成";
       const statusToneClass = statusLabel === "已完成" ? "is-good" : statusLabel === "不适用" ? "is-muted" : "is-warn";
-      return `<tr><td><strong>${escapeHtml(focus.code || "")} ${escapeHtml(focus.name || "关注点")}</strong><span>${escapeHtml(row.serviceCode || "")} ${escapeHtml(row.serviceName || "关注点评估点")}</span></td><td>${typeLabel ? `<span class="maturity-v1-row-status is-muted">${escapeHtml(typeLabel)}</span>` : ""}<small>${escapeHtml(scopeCode)}</small></td><td>${DIMENSIONS.map(([key]) => row.dimensionResults?.[key] ?? "-").join(" / ")}</td><td>${escapeHtml(row.currentLevel)} ${row.currentIndex ?? ""}</td><td>${escapeHtml(row.targetLevel)} ${row.targetIndex ?? ""}</td><td>${row.targetAchievementRate == null ? "-" : `${Number(row.targetAchievementRate).toFixed(0)}%`}</td><td><span class="maturity-v1-row-status ${evidenceFilled ? "is-good" : "is-muted"}">${evidenceFilled ? "已填报" : "未填报"}</span></td><td><span class="maturity-v1-row-status ${statusToneClass}">${statusLabel}</span></td></tr>`;
+      return `<tr><td><strong>${escapeHtml(focus.code || "")} ${escapeHtml(focus.name || "关注点")}</strong><span>${escapeHtml(row.serviceCode || "")} ${escapeHtml(row.serviceName || "关注点评估点")}</span></td><td>${typeLabel ? `<span class="maturity-v1-row-status is-muted">${escapeHtml(typeLabel)}</span>` : ""}<small>${escapeHtml(scopeCode)}</small></td><td>${notApplicable ? "— / — / — / —" : DIMENSIONS.map(([key]) => row.dimensionResults?.[key] ?? "-").join(" / ")}</td><td>${escapeHtml(currentLabel)}</td><td>${escapeHtml(targetLabel)}</td><td>${notApplicable || row.targetAchievementRate == null ? "-" : `${Number(row.targetAchievementRate).toFixed(0)}%`}</td><td><span class="maturity-v1-row-status ${evidenceFilled ? "is-good" : "is-muted"}">${evidenceFilled ? "已填报" : "未填报"}</span></td><td><span class="maturity-v1-row-status ${statusToneClass}">${statusLabel}</span></td></tr>`;
     }).join("")}</tbody></table></div></details>`;
   }
 
@@ -7881,6 +8521,7 @@
       affectedFocusIds.add(source.id);
     }
     enforceTemplateServiceRoles(detail, affectedFocusIds);
+    if (template.type === "custom") refreshCustomTemplateRubrics(template, model.workspace?.template);
     normalizeTemplateSortOrders(template);
     model.selectedTemplateNodeType = sourceType;
     model.selectedTemplateNodeId = sourceId;
@@ -8337,6 +8978,18 @@
 
   async function generateReport(detail) {
     if (!detail || model.reportGenerating) return;
+    // A persisted result can predate the current seed/template payload. Build
+    // the report from the live project, template and score entries when the
+    // derived result is marked stale or has no calculation run; a valid live
+    // result keeps the existing report persistence retry path intact.
+    const calculationRun = detail.result?.calculationRun || {};
+    if (detail.resultStale || !detail.result?.ok || !text(calculationRun.inputHash) || !text(calculationRun.resultHash)) {
+      const currentResult = await calculateDetail(detail, { silent: true });
+      if (!currentResult || detail.resultStale) {
+        showToast("当前评估结果尚未刷新完成，请稍后重试", "error");
+        return;
+      }
+    }
     if (!formalAssessmentReady(detail)) {
       showToast("请先完成全部适用评估点并正式完成评估，再生成评估报告", "error");
       return;
@@ -8491,6 +9144,12 @@
     const entry = scoreEntry(detail, itemId);
     detail.scoreImportIssues = list(detail.scoreImportIssues).filter((issue) => text(issue?.itemInstanceId) !== text(itemId));
     Object.assign(entry, changes);
+    if (Object.prototype.hasOwnProperty.call(changes, "elements") || Object.prototype.hasOwnProperty.call(changes, "reviewElements")) {
+      entry.l2CurrentIndividuallyAdjusted = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(changes, "targetElements") || Object.prototype.hasOwnProperty.call(changes, "targetLevel") || Object.prototype.hasOwnProperty.call(changes, "targetReason") || Object.prototype.hasOwnProperty.call(changes, "targetConfirmed")) {
+      entry.l2TargetIndividuallyAdjusted = true;
+    }
     const scored = entryIsComplete(entry);
     entry.status = entry.isApplicable === false ? "not_applicable" : scored ? "scored" : "incomplete";
     entry.lastUpdateScope = "ITEM";
@@ -8504,9 +9163,13 @@
   function flushScoreInspector(detail, itemId) {
     if (!detail || detail.project.readOnly || !itemId) return false;
     const entry = scoreEntry(detail, itemId);
+    const item = list(detail.template?.scoreItems).find((candidate) => candidate.id === itemId);
+    const allowed = new Set(allowedLevelsForItem(item));
     const controls = [...(model.root?.querySelectorAll(".maturity-v3-score-form [data-score-item-id]") || [])]
       .filter((control) => control.dataset.scoreItemId === itemId);
     let changed = false;
+    let currentChanged = false;
+    let targetChanged = false;
     controls.forEach((control) => {
       const scoreField = control.dataset.scoreField;
       const scoreText = control.dataset.scoreText;
@@ -8522,9 +9185,11 @@
         changed = true;
       }
       if (dimension && entry.elements?.[dimension] !== control.value) {
+        if (control.value && !allowed.has(control.value)) return;
         if (currentLevelIsAboveTarget(entry, dimension, control.value)) return;
         entry.elements = { ...(entry.elements || {}), [dimension]: control.value };
         entry.reviewElements = {};
+        currentChanged = true;
         changed = true;
       }
       if (dimensionNote && entry.dimensionNotes?.[dimensionNote] !== control.value) {
@@ -8534,12 +9199,15 @@
       if (targetDimensionNote && entry.targetDimensionNotes?.[targetDimensionNote] !== control.value) {
         entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}), [targetDimensionNote]: control.value };
         syncLegacyTargetProjection(entry);
+        targetChanged = true;
         changed = true;
       }
     });
     if (!changed) return false;
     entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
     entry.lastUpdateScope = "ITEM";
+    if (currentChanged) entry.l2CurrentIndividuallyAdjusted = true;
+    if (targetChanged) entry.l2TargetIndividuallyAdjusted = true;
     entry.lastUpdatedAt = nowLabel();
     markCalculationDirty(detail);
     touchDetail(detail, { invalidateReport: true });
@@ -8566,8 +9234,270 @@
     if (nextItem) scheduleScoringLanding(detail, nextItem.id);
   }
 
+  function validateL2BatchDraftForSave(detail, capability, items, draft, dirty) {
+    const applicableItems = list(items).filter((item) => scoreEntry(detail, item.id).isApplicable !== false);
+    if ((dirty.currentDimensions.size || dirty.targetDimensions.size) && !applicableItems.length) {
+      return { ok: false, message: "当前 L2 没有适用下级，不能带入四维评分" };
+    }
+    const allowed = batchAllowedLevels(detail, items).filter((level) => allowedLevelsForItem(capability).includes(level));
+    const invalidCurrent = [...dirty.currentDimensions].find((dimension) => !allowed.includes(draft.current?.[dimension]));
+    if (invalidCurrent) return { ok: false, message: `当前${DIMENSIONS.find(([key]) => key === invalidCurrent)?.[1] || "维度"}等级不在当前能力允许范围内` };
+    const invalidTarget = [...dirty.targetDimensions].find((dimension) => !allowed.includes(draft.target?.[dimension]));
+    if (invalidTarget) return { ok: false, message: `目标${DIMENSIONS.find(([key]) => key === invalidTarget)?.[1] || "维度"}等级不在当前能力允许范围内` };
+    const conflictTuple = DIMENSIONS.find(([dimension]) => applicableItems.some((item) => {
+      const entry = scoreEntry(detail, item.id);
+      const currentLevel = dirty.currentDimensions.has(dimension) ? draft.current?.[dimension] : currentDimensionLevel(entry, dimension);
+      const targetLevel = dirty.targetDimensions.has(dimension) ? draft.target?.[dimension] : entry.targetElements?.[dimension];
+      return LEVELS.includes(currentLevel) && LEVELS.includes(targetLevel) && LEVELS.indexOf(targetLevel) < LEVELS.indexOf(currentLevel);
+    }));
+    if (conflictTuple) {
+      const [dimension, dimensionLabel] = conflictTuple;
+      const source = applicableItems.find((item) => {
+        const entry = scoreEntry(detail, item.id);
+        const currentLevel = dirty.currentDimensions.has(dimension) ? draft.current?.[dimension] : currentDimensionLevel(entry, dimension);
+        const targetLevel = dirty.targetDimensions.has(dimension) ? draft.target?.[dimension] : entry.targetElements?.[dimension];
+        return LEVELS.includes(currentLevel) && LEVELS.includes(targetLevel) && LEVELS.indexOf(targetLevel) < LEVELS.indexOf(currentLevel);
+      });
+      const sourceEntry = source ? scoreEntry(detail, source.id) : null;
+      const currentLevel = dirty.currentDimensions.has(dimension) ? draft.current?.[dimension] : currentDimensionLevel(sourceEntry, dimension);
+      const targetLevel = dirty.targetDimensions.has(dimension) ? draft.target?.[dimension] : sourceEntry?.targetElements?.[dimension];
+      const conflictDetail = { dimension, dimensionLabel, currentLevel, targetLevel, scoreItemId: source?.id || "" };
+      return {
+        ok: false,
+        conflict: conflictDetail,
+        message: `${text(capability?.code || "当前 L2")} ${text(capability?.name || "能力")} · ${dimensionLabel}：现状 ${currentLevel || "未设置"}，目标 ${targetLevel || "未设置"}；目标不能低于现状，请先调整目标或现状。`,
+      };
+    }
+    return { ok: true };
+  }
+
+  function applyL2BatchDraftToChildren(detail, capabilityId, items, draft, dirty) {
+    const currentDimensions = [...dirty.currentDimensions];
+    const targetDimensions = [...dirty.targetDimensions];
+    const currentNoteDimensions = [...dirty.currentNoteDimensions];
+    const targetNoteDimensions = [...dirty.targetNoteDimensions];
+    let changed = false;
+    list(items).forEach((item) => {
+      const entry = scoreEntry(detail, item.id);
+      if (entry.isApplicable === false) return;
+      const before = JSON.stringify({
+        elements: entry.elements || {},
+        reviewElements: entry.reviewElements || {},
+        dimensionNotes: entry.dimensionNotes || {},
+        targetElements: entry.targetElements || {},
+        targetDimensionNotes: entry.targetDimensionNotes || {},
+        targetLevel: entry.targetLevel || "",
+        targetReason: entry.targetReason || "",
+        targetConfirmed: entry.targetConfirmed === true,
+      });
+      if (currentDimensions.length) {
+        entry.elements = { ...(entry.elements || {}) };
+        currentDimensions.forEach((dimension) => { entry.elements[dimension] = draft.current[dimension]; });
+        entry.reviewElements = {};
+        entry.l2CurrentIndividuallyAdjusted = false;
+      }
+      if (currentNoteDimensions.length) {
+        entry.dimensionNotes = { ...(entry.dimensionNotes || {}) };
+        currentNoteDimensions.forEach((dimension) => {
+          const value = text(draft.currentNotes?.[dimension]);
+          if (value.trim()) entry.dimensionNotes[dimension] = value;
+          else delete entry.dimensionNotes[dimension];
+        });
+      }
+      if (targetDimensions.length) {
+        entry.targetElements = { ...(entry.targetElements || {}) };
+        targetDimensions.forEach((dimension) => { entry.targetElements[dimension] = draft.target[dimension]; });
+        entry.l2TargetIndividuallyAdjusted = false;
+      }
+      if (targetNoteDimensions.length) {
+        entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}) };
+        targetNoteDimensions.forEach((dimension) => {
+          const value = text(draft.targetNotes?.[dimension]);
+          if (value.trim()) entry.targetDimensionNotes[dimension] = value;
+          else delete entry.targetDimensionNotes[dimension];
+        });
+      }
+      if (targetDimensions.length || targetNoteDimensions.length) syncLegacyTargetProjection(entry);
+      const after = JSON.stringify({
+        elements: entry.elements || {},
+        reviewElements: entry.reviewElements || {},
+        dimensionNotes: entry.dimensionNotes || {},
+        targetElements: entry.targetElements || {},
+        targetDimensionNotes: entry.targetDimensionNotes || {},
+        targetLevel: entry.targetLevel || "",
+        targetReason: entry.targetReason || "",
+        targetConfirmed: entry.targetConfirmed === true,
+      });
+      if (before === after) return;
+      entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
+      entry.lastUpdateScope = dirty.current ? "CAPABILITY_BATCH" : "CAPABILITY_TARGET_BATCH";
+      entry.capabilityBatchSourceId = capabilityId;
+      entry.lastUpdatedAt = nowLabel();
+      changed = true;
+    });
+    return changed;
+  }
+
+  function scoreDirectoryCapabilityOrder(detail, selection) {
+    const categories = list(selection?.categories);
+    const capabilities = list(selection?.capabilities);
+    const categoryById = new Map(categories.map((item) => [item.id, item]));
+    const ordered = [];
+    const seen = new Set();
+    const append = (rows) => byTemplateOrder(rows).forEach((capability) => {
+      if (seen.has(capability.id) || !capabilityScoreItems(detail, capability.id).length) return;
+      seen.add(capability.id);
+      ordered.push(capability);
+    });
+    const capabilitiesForCategory = (categoryId) => capabilities.filter((item) => item.categoryId === categoryId);
+    const childL1 = (l0Id) => byTemplateOrder(categories.filter((item) => categoryCapabilityLevel(item) === "L1" && item.parentId === l0Id));
+    byTemplateOrder(categories.filter((item) => categoryCapabilityLevel(item) === "L0")).forEach((l0) => {
+      childL1(l0.id).forEach((l1) => append(capabilitiesForCategory(l1.id)));
+    });
+    byTemplateOrder(categories.filter((item) => categoryCapabilityLevel(item) === "L1" && !categoryById.has(item.parentId)))
+      .forEach((l1) => append(capabilitiesForCategory(l1.id)));
+    // Keep malformed/direct capability records reachable without changing the
+    // directory's normal hierarchy order.
+    append(capabilities);
+    return ordered;
+  }
+
+  function saveAndAdvanceL2Capability(detail, capabilityId) {
+    if (!detail?.project?.id) return;
+    const selection = scoringSelection(detail);
+    if (selection.viewLevel !== "L2" || selection.viewId !== capabilityId || selection.capability?.id !== capabilityId) {
+      showToast("当前 L2 能力已变化，请重新选择后操作", "info");
+      return;
+    }
+    const capability = selection.capability;
+    const items = capabilityScoreItems(detail, capabilityId);
+    const draft = capabilityL2BatchDraft(detail, capability, items);
+    const dirty = capabilityL2BatchDirtyState(detail, capabilityId);
+    const hasDraftChanges = dirty.current || dirty.target;
+    const validation = validateL2BatchDraftForSave(detail, capability, items, draft, dirty);
+    if (!validation.ok) {
+      setL2ValidationError(detail, capability, validation.conflict, validation.message);
+      showToast(validation.message, "error");
+      render();
+      return;
+    }
+    clearL2ValidationError(capabilityId);
+    const currentCapabilityId = text(capability.id);
+    const orderedCapabilities = scoreDirectoryCapabilityOrder(detail, selection);
+    const currentIndex = orderedCapabilities.findIndex((candidate) => candidate.id === currentCapabilityId);
+    const nextCapability = currentIndex >= 0 ? orderedCapabilities[currentIndex + 1] : null;
+    const previousDetail = clone(detail);
+    const previousModel = {
+      selectedCapabilityId: model.selectedCapabilityId,
+      selectedFocusId: model.selectedFocusId,
+      selectedScoreItemId: model.selectedScoreItemId,
+      selectedScoreViewLevel: model.selectedScoreViewLevel,
+      selectedScoreViewId: model.selectedScoreViewId,
+      capabilityBatchOpen: model.capabilityBatchOpen,
+      capabilityBatchClearConfirmId: model.capabilityBatchClearConfirmId,
+      capabilityTargetClearConfirmId: model.capabilityTargetClearConfirmId,
+      scoringLocation: clone(detail.scoringLocation || null),
+    };
+    if (hasDraftChanges) {
+      if (["score_review", "completed"].includes(detail.project.status)) detail.project.status = "scoring";
+      applyL2BatchDraftToChildren(detail, capabilityId, items, draft, dirty);
+      markCalculationDirty(detail);
+    }
+    if (nextCapability) setScoringHierarchy(detail, "L2", nextCapability.id, { persist: false });
+    const saved = hasDraftChanges
+      ? touchDetail(detail, { invalidateReport: true })
+      : persistDetail(detail);
+    if (!saved) {
+      Object.keys(detail).forEach((key) => delete detail[key]);
+      Object.assign(detail, previousDetail);
+      Object.assign(model, previousModel);
+      detail.localSaveState = "error";
+      render();
+      showToast("当前 L2 未保存成功，请检查保存状态后重试", "error");
+      return;
+    }
+    if (dirty.current) clearCapabilityL2BatchDraftDirty(detail, capabilityId, ["current", "currentNotes"]);
+    if (dirty.target) clearCapabilityL2BatchDraftDirty(detail, capabilityId, ["target", "targetNotes"]);
+    render();
+    if (hasDraftChanges) scheduleCalculation(detail);
+    if (!nextCapability) showToast("当前 L2 已保存；已经是最后一个能力", "success");
+  }
+
+  function commitL2DimensionDraft(detail, button) {
+    if (!detail || detail.project.readOnly || button.disabled) return;
+    const selection = scoringSelection(detail);
+    const capabilityId = text(button.dataset.capabilityId);
+    const dimension = text(button.dataset.element);
+    const mode = button.dataset.scoreMode === "target" ? "target" : "current";
+    const level = text(button.dataset.scoreLevel).toUpperCase();
+    if (selection.viewLevel !== "L2" || selection.viewId !== capabilityId || selection.capability?.id !== capabilityId || !DIMENSIONS.some(([key]) => key === dimension) || !LEVELS.includes(level)) {
+      showToast("当前 L2 能力已变化，请重新选择后操作", "info");
+      return;
+    }
+    const capability = selection.capability;
+    const items = capabilityScoreItems(detail, capabilityId);
+    const draft = capabilityL2BatchDraft(detail, capability, items);
+    const sideLocks = capabilityL2SideLockState(detail, items);
+    const uniform = capabilityL2UniformMode(detail, capabilityId, mode);
+    if (sideLocks[mode] && !uniform) {
+      const sideLabel = mode === "target" ? "目标状态" : "当前状态";
+      const lockMessage = `${text(capability.code || "当前 L2")} ${text(capability.name || "能力")} · ${sideLabel}已锁定：下级存在单独调整。请勾选“统一设置”后再整体修改。`;
+      setL2ValidationError(detail, capability, null, lockMessage);
+      showToast(lockMessage, "error");
+      render();
+      return;
+    }
+    const allowed = batchAllowedLevels(detail, items).filter((candidate) => allowedLevelsForItem(capability).includes(candidate));
+    if (!allowed.includes(level)) {
+      const message = `${text(capability.code || "当前 L2")} ${text(capability.name || "能力")}：当前下级共同允许 ${allowedLevelLabel(capability)}，不能选择 ${level}`;
+      setL2ValidationError(detail, capability, null, message);
+      showToast(message, "error");
+      return;
+    }
+    const levelIndex = LEVELS.indexOf(level);
+    const effectiveCurrent = capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension);
+    const targetFloorIndex = mode === "target" && uniform
+      ? Math.max(...DIMENSIONS.map(([key]) => LEVELS.indexOf(capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, key))))
+      : mode === "target" ? LEVELS.indexOf(effectiveCurrent) : -1;
+    const targetCeilingIndices = mode === "current"
+      ? DIMENSIONS.map(([key]) => LEVELS.indexOf(capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, key))).filter((index) => index >= 0)
+      : [];
+    const targetCeilingIndex = mode === "current"
+      ? uniform
+        ? targetCeilingIndices.length ? Math.min(...targetCeilingIndices) : -1
+        : LEVELS.indexOf(capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, dimension))
+      : -1;
+    if (mode === "target" && levelIndex < targetFloorIndex) {
+      const dimensionLabel = DIMENSIONS.find(([key]) => key === dimension)?.[1] || "当前维度";
+      const currentLevel = LEVELS[targetFloorIndex] || draft.current?.[dimension] || effectiveCurrent;
+      const message = `${text(capability.code || "当前 L2")} ${text(capability.name || "能力")} · ${dimensionLabel}：现状 ${currentLevel || "未设置"}，目标 ${level}；目标不能低于现状。`;
+      setL2ValidationError(detail, capability, { dimension, dimensionLabel, currentLevel, targetLevel: level }, message);
+      showToast(message, "error");
+      return;
+    }
+    if (mode === "current" && targetCeilingIndex >= 0 && levelIndex > targetCeilingIndex) {
+      const dimensionLabel = DIMENSIONS.find(([key]) => key === dimension)?.[1] || "当前维度";
+      const targetLevel = LEVELS[targetCeilingIndex] || "未设置";
+      const message = `${text(capability.code || "当前 L2")} ${text(capability.name || "能力")} · ${dimensionLabel}：现状 ${level}，目标 ${targetLevel}；现状不能高于目标。`;
+      setL2ValidationError(detail, capability, { dimension, dimensionLabel, currentLevel: level, targetLevel }, message);
+      showToast(message, "error");
+      return;
+    }
+    clearL2ValidationError(capabilityId);
+    if (uniform) {
+      DIMENSIONS.forEach(([key]) => setCapabilityL2BatchDraft(detail, capabilityId, mode, key, level));
+    } else {
+      setCapabilityL2BatchDraft(detail, capabilityId, mode, dimension, level);
+    }
+    render();
+  }
+
   function commitScoreLevel(detail, button) {
     if (!detail || detail.project.readOnly || button.disabled) return;
+    if (button.dataset.maturityL2DimensionLevel !== undefined) {
+      commitL2DimensionDraft(detail, button);
+      return;
+    }
     const itemId = button.dataset.scoreItemId;
     const dimension = button.dataset.element;
     const level = button.dataset.scoreLevel;
@@ -8575,6 +9505,10 @@
     if (!LEVELS.includes(level) || !DIMENSIONS.some(([key]) => key === dimension)) return;
     const item = list(detail?.template?.scoreItems).find((candidate) => candidate.id === itemId);
     if (!item || !rubricRows(item, dimension).some((candidate) => candidate.level === level)) return;
+    if (!allowedLevelsForItem(item).includes(level)) {
+      showToast(`当前能力仅允许 ${allowedLevelLabel(item)}，不能选择 ${level}`, "error");
+      return;
+    }
     const entry = scoreEntry(detail, itemId);
     const dimensionLabel = DIMENSIONS.find(([key]) => key === dimension)?.[1] || "当前状态";
     if (mode === "review") {
@@ -8657,6 +9591,8 @@
         entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
         entry.lastUpdateScope = scope;
         entry.lastUpdatedAt = nowLabel();
+        if (["CAPABILITY_BATCH", "CAPABILITY_CLEAR"].includes(scope)) entry.l2CurrentIndividuallyAdjusted = false;
+        if (["CAPABILITY_TARGET_BATCH", "CAPABILITY_TARGET_CLEAR"].includes(scope)) entry.l2TargetIndividuallyAdjusted = false;
         if (scope === "CAPABILITY_CLEAR" || scope === "CAPABILITY_TARGET_CLEAR") delete entry.capabilityBatchSourceId;
         else entry.capabilityBatchSourceId = capabilityId;
       }
@@ -8667,6 +9603,57 @@
     touchDetail(detail, { invalidateReport: true });
     render();
     scheduleCalculation(detail);
+  }
+
+  function clearL2CapabilitySide(detail, capabilityId, kind) {
+    if (!detail || detail.project.readOnly || !["current", "target"].includes(kind)) return;
+    const selection = scoringSelection(detail);
+    if (selection.viewLevel !== "L2" || selection.viewId !== capabilityId || selection.capability?.id !== capabilityId) {
+      showToast("当前 L2 能力已变化，请重新操作", "info");
+      return;
+    }
+    const items = capabilityScoreItems(detail, capabilityId);
+    const hasValues = capabilityL2SideHasValue(detail, capabilityId, items, kind);
+    if (!hasValues) {
+      showToast(`当前 L2 没有可清空的${kind === "target" ? "目标状态" : "当前评分"}`, "info");
+      return;
+    }
+    // Clearing one side updates the shared entry timestamp/scope. Promote the
+    // legacy ITEM marker on the opposite side before that happens, otherwise
+    // its independent lock would be lost even though its values remain.
+    const sideLocks = capabilityL2SideLockState(detail, items);
+    const oppositeKind = kind === "target" ? "current" : "target";
+    const oppositeFlag = oppositeKind === "target" ? "l2TargetIndividuallyAdjusted" : "l2CurrentIndividuallyAdjusted";
+    if (sideLocks[oppositeKind]) {
+      items.forEach((item) => {
+        const entry = scoreEntry(detail, item.id);
+        if (entry.isApplicable === false || entry[oppositeFlag] !== undefined || entry.lastUpdateScope !== "ITEM") return;
+        const values = oppositeKind === "target"
+          ? entry.targetElements
+          : entry.reviewElements && Object.keys(entry.reviewElements).length ? entry.reviewElements : entry.elements;
+        if (DIMENSIONS.some(([dimension]) => LEVELS.includes(values?.[dimension]))) entry[oppositeFlag] = true;
+      });
+    }
+    clearCapabilityL2DraftSide(detail, capabilityId, kind);
+    setCapabilityL2UniformMode(detail, capabilityId, kind, false);
+    clearL2ValidationError(capabilityId);
+    const scope = kind === "target" ? "CAPABILITY_TARGET_CLEAR" : "CAPABILITY_CLEAR";
+    updateCapabilityEntries(detail, capabilityId, (entry) => {
+      if (entry.isApplicable === false) return false;
+      if (kind === "target") {
+        entry.targetElements = {};
+        entry.targetDimensionNotes = {};
+        entry.targetLevel = "";
+        entry.targetReason = "";
+        entry.targetConfirmed = false;
+        entry.l2TargetIndividuallyAdjusted = false;
+      } else {
+        entry.elements = {};
+        entry.reviewElements = {};
+        entry.l2CurrentIndividuallyAdjusted = false;
+      }
+    }, { scope });
+    showToast(`已清空当前 L2 ${kind === "target" ? "目标状态" : "当前四维评分"}，可以重新设置`, "success");
   }
 
   async function completeAssessment(detail) {
@@ -8847,6 +9834,16 @@
     if (levelTarget) {
       const detail = activeDetail();
       if (detail) commitScoreLevel(detail, levelTarget);
+      return;
+    }
+    const l2ClearTarget = event.target.closest("[data-maturity-l2-clear-side]");
+    if (l2ClearTarget) {
+      const detail = activeDetail();
+      if (detail) {
+        const capabilityId = text(l2ClearTarget.dataset.capabilityId);
+        const kind = l2ClearTarget.dataset.scoreMode === "target" ? "target" : "current";
+        clearL2CapabilitySide(detail, capabilityId, kind);
+      }
       return;
     }
     if (!actionTarget) return;
@@ -9289,6 +10286,24 @@
       model.focusTargetClearConfirmId = "";
       render();
     }
+    if (action === "toggle-capability-batch") {
+      const capabilityId = actionTarget.dataset.capabilityId || "";
+      const selection = scoringSelection(detail);
+      const items = capabilityScoreItems(detail, capabilityId);
+      const batch = capabilityBatchState(detail, items);
+      if (selection.viewLevel !== "L2" || selection.viewId !== capabilityId || selection.capability?.id !== capabilityId) {
+        showToast("当前能力已变化，请重新操作", "info");
+        return;
+      }
+      if (!batch.hasItems) {
+        showToast(batch.reason, "info");
+        return;
+      }
+      model.capabilityBatchOpen = !model.capabilityBatchOpen;
+      model.capabilityBatchClearConfirmId = "";
+      model.capabilityTargetClearConfirmId = "";
+      render();
+    }
     if (action === "request-clear-capability-scores") {
       const capabilityId = actionTarget.dataset.capabilityId || "";
       const selection = scoringSelection(detail);
@@ -9322,6 +10337,7 @@
       }
       model.capabilityBatchClearConfirmId = "";
       updateCapabilityEntries(detail, capabilityId, (entry) => {
+        if (entry.isApplicable === false) return false;
         entry.elements = {};
         entry.reviewElements = {};
       }, { scope: "CAPABILITY_CLEAR" });
@@ -9342,6 +10358,11 @@
       }
       if (!batch.current.canApply || !LEVELS.includes(level)) {
         showToast(batch.reason || "请选择有效等级", "info");
+        return;
+      }
+      const allowedBatchLevels = batchAllowedLevels(detail, items).filter((candidate) => allowedLevelsForItem(selection.capability).includes(candidate));
+      if (!allowedBatchLevels.includes(level)) {
+        showToast(`当前能力下级共同允许 ${allowedLevelLabel(selection.capability)}，不能选择 ${level}`, "error");
         return;
       }
       if (LEVELS.indexOf(level) > LEVELS.indexOf(maximumAllowedLevel)) {
@@ -9390,6 +10411,7 @@
       }
       model.capabilityTargetClearConfirmId = "";
       updateCapabilityEntries(detail, capabilityId, (entry) => {
+        if (entry.isApplicable === false) return false;
         entry.targetElements = {};
         entry.targetDimensionNotes = {};
         entry.targetLevel = "";
@@ -9415,6 +10437,11 @@
         showToast(batch.target.reason || "请选择有效目标等级", "info");
         return;
       }
+      const allowedBatchLevels = batchAllowedLevels(detail, items).filter((candidate) => allowedLevelsForItem(selection.capability).includes(candidate));
+      if (!allowedBatchLevels.includes(level)) {
+        showToast(`当前能力下级共同允许 ${allowedLevelLabel(selection.capability)}，不能选择 ${level}`, "error");
+        return;
+      }
       if (LEVELS.indexOf(level) < LEVELS.indexOf(minimumLevel)) {
         showToast(`下级目标状态不能低于下级当前最高等级 ${currentMaximumLevel}`, "error");
         return;
@@ -9425,7 +10452,7 @@
         entry.targetElements = DIMENSIONS.reduce((values, [key]) => ({ ...values, [key]: level }), {});
         syncLegacyTargetProjection(entry);
       }, { scope: "CAPABILITY_TARGET_BATCH" });
-      showToast(`已将 ${level} 作为当前 L2 能力下级评估点的四维目标等级`, "success");
+      showToast(`已将 ${level} 作为当前 L2 能力下级目标状态`, "success");
       return;
     }
     if (action === "request-clear-focus-scores") {
@@ -9464,7 +10491,8 @@
       const level = model.focusBatchLevel;
       const existingTargetMinimumLevel = focusExistingTargetMinimumLevel(detail, selection.scoreItems);
       const maximumAllowedLevel = focusCurrentMaximumAllowedLevel(detail, selection.scoreItems);
-      if (!batch.canApply || !LEVELS.includes(level)) {
+      const allowedBatchLevels = batchAllowedLevels(detail, selection.scoreItems);
+      if (!batch.canApply || !allowedBatchLevels.includes(level)) {
         showToast(batch.reason || "请选择有效等级", "info");
         return;
       }
@@ -9520,7 +10548,8 @@
       const level = model.focusTargetBatchLevel;
       const currentMaximumLevel = focusCurrentMaximumLevel(detail, selection.scoreItems);
       const minimumLevel = focusTargetMinimumLevel(detail, selection.scoreItems);
-      if (!batch.target.canApply || !LEVELS.includes(level)) {
+      const allowedBatchLevels = batchAllowedLevels(detail, selection.scoreItems);
+      if (!batch.target.canApply || !allowedBatchLevels.includes(level)) {
         showToast(batch.target.reason || "请选择有效目标等级", "info");
         return;
       }
@@ -9552,6 +10581,10 @@
     }
     if (action === "next-score-item") {
       saveAndAdvanceScoreItem(detail, actionTarget.dataset.scoreItemId);
+      return;
+    }
+    if (action === "next-l2-capability") {
+      saveAndAdvanceL2Capability(detail, actionTarget.dataset.capabilityId || "");
       return;
     }
     if (action === "clear-score-filters") {
@@ -9699,6 +10732,19 @@
       return;
     }
     if (!detail) return;
+    if (event.target.matches("[data-maturity-l2-uniform-mode]")) {
+      const capabilityId = text(event.target.dataset.capabilityId);
+      const kind = event.target.dataset.scoreMode === "target" ? "target" : "current";
+      const selection = scoringSelection(detail);
+      if (selection.viewLevel !== "L2" || selection.viewId !== capabilityId || selection.capability?.id !== capabilityId) {
+        render();
+        return;
+      }
+      clearL2ValidationError(capabilityId);
+      setCapabilityL2UniformMode(detail, capabilityId, kind, event.target.checked);
+      render();
+      return;
+    }
     if (event.target.matches("select[data-maturity-roadmap-field]")) {
       updateImprovementRoadmapField(detail, text(event.target.dataset.capabilityId), text(event.target.dataset.maturityRoadmapField), event.target.value);
       return;
@@ -9908,6 +10954,15 @@
   }
 
   function handleInput(event) {
+    if (event.target.matches("[data-maturity-l2-dimension-note]")) {
+      const detail = activeDetail();
+      const capabilityId = text(event.target.dataset.capabilityId || detail?.scoringLocation?.viewId || model.selectedScoreViewId);
+      const kind = event.target.dataset.maturityL2DimensionNote === "target" ? "targetNotes" : "currentNotes";
+      setCapabilityL2BatchDraft(detail, capabilityId, kind, event.target.dataset.element, event.target.value);
+      const footerState = model.root?.querySelector("[data-maturity-l2-score-footer] > small");
+      if (footerState) footerState.textContent = "未应用到下级";
+      return;
+    }
     if (event.target.matches("[data-template-root-field], [data-template-loose-field], [data-template-capability-field], [data-template-category-field], [data-template-focus-field], [data-template-service-field], [data-template-mapping-field]")) {
       const saveStatus = model.root?.querySelector(".maturity-v52-node-save-status");
       if (saveStatus) {

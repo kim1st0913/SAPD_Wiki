@@ -49,10 +49,6 @@ const state = {
   mcpAuditPage: 1,
   mcpPendingAction: "",
   mcpControlNotice: null,
-  mcpConfirmation: null,
-  mcpResetPreview: null,
-  mcpCertificatePreview: null,
-  mcpWorkbuddyGuide: false,
   settingsRuntimeHealth: null,
   settingsRuntimeHealthLoading: false,
   settingsRuntimeHealthLoaded: false,
@@ -2829,7 +2825,7 @@ const WORKSPACE_STATE_PERSIST_DELAY_MS = 120;
 let workspaceStatePersistTimer = 0;
 const MODELING_LANGUAGE_GUIDE_ROUTE = "/guides/security-architecture-modeling-language";
 const MATURITY_MODEL_GUIDE_ROUTE = "/guides/maturity-model-usage";
-const MATURITY_MODEL_GUIDE_DOCUMENT_PATH = "/assets/guides/maturity-model-usage.html?embed=1&v=p1-6-guide-navigation-20260721-1&density=p2-3-guide-density-20260716-2";
+const MATURITY_MODEL_GUIDE_DOCUMENT_PATH = "/assets/guides/maturity-model-usage.html?embed=1&v=p1-6-guide-navigation-20260919-1&density=p2-3-guide-density-20260716-2";
 const MATURITY_MODEL_GUIDE_NAV_ITEMS = [
   { id: "method", label: "1. 成熟度方法论说明" },
   { id: "levels", label: "2. 成熟度等级描述" },
@@ -11903,13 +11899,6 @@ function syncMcpTopbarStatus() {
   });
 }
 
-function focusMcpDialog() {
-  window.requestAnimationFrame(() => {
-    const dialog = document.querySelector("#settingsWorkspace [data-mcp-dialog]");
-    dialog?.querySelector("[autofocus], button:not(:disabled)")?.focus({ preventScroll: true });
-  });
-}
-
 function settingsScrollSnapshot() {
   const scroller = document.querySelector("#settingsWorkspace .system-settings-scroll");
   const page = scroller?.querySelector("[data-settings-page]")?.dataset.settingsPage || "";
@@ -12017,10 +12006,6 @@ function renderSettings({ silent = false } = {}) {
     loading: state.mcpControlLoading && !state.mcpControlSnapshot,
     pendingAction: state.settingsPathPending || state.mcpPendingAction,
     notice: state.mcpControlNotice,
-    confirmation: state.mcpConfirmation,
-    resetPreview: state.mcpResetPreview,
-    certificatePreview: state.mcpCertificatePreview,
-    workbuddyGuide: state.mcpWorkbuddyGuide,
   });
   if (silent && syncSettingsSilently(html)) return;
   const scrollSnapshot = settingsScrollSnapshot();
@@ -12177,19 +12162,14 @@ async function loadSettingsRuntimeHealth({ force = false } = {}) {
 async function loadMcpControlPanel({ force = false, silent = false } = {}) {
   if (state.mcpControlLoading) return null;
   if (state.mcpControlLoaded && !force) return state.mcpControlSnapshot;
-  const requestedAuditPage = state.mcpAuditPage;
   const previousStateVersion = state.mcpControlSnapshot?.state_version;
   const previousVisibleRevision = JSON.stringify({
     service: state.mcpControlSnapshot?.status?.service_state,
-    authorization: state.mcpControlSnapshot?.status?.authorization_state,
-    clients: (state.mcpControlSnapshot?.clients || []).map((client) => [
-      client.client_id,
-      client.status,
-      client.last_used_at,
-    ]),
-    auditPage: state.mcpControlSnapshot?.audit?.page,
-    auditCount: state.mcpControlSnapshot?.audit?.event_count,
-    auditLastEvent: state.mcpControlSnapshot?.audit?.last_event_at,
+    configuredPort: state.mcpControlSnapshot?.settings?.configured_port,
+    diagnostics: state.mcpControlSnapshot?.diagnostics?.overall_state,
+    errors: state.mcpControlSnapshot?.recent_errors,
+    connections: state.mcpControlSnapshot?.connections,
+    audit: state.mcpControlSnapshot?.audit,
   });
   const previousError = state.mcpControlError;
   const dataClient = window.sapdDataClient;
@@ -12205,28 +12185,47 @@ async function loadMcpControlPanel({ force = false, silent = false } = {}) {
   if (!state.mcpControlSnapshot) state.mcpControlError = "";
   if (state.activeView === "settings" && !silent) renderSettings();
   try {
-    const [envelope, auditEnvelope] = await Promise.all([
+    const requestedAuditPage = Math.max(1, Number.parseInt(state.mcpAuditPage, 10) || 1);
+    const [controlResult, connectionsResult, auditResult] = await Promise.allSettled([
       dataClient.getMcpControlPanel(),
+      typeof dataClient.getMcpConnections === "function"
+        ? dataClient.getMcpConnections()
+        : Promise.resolve(null),
       typeof dataClient.getMcpAuditPage === "function"
         ? dataClient.getMcpAuditPage(requestedAuditPage)
         : Promise.resolve(null),
     ]);
-    const snapshot = envelope?.data;
-    if (snapshot?.contract_version !== "sapd-mcp-control-v1") {
+    if (controlResult.status !== "fulfilled") throw controlResult.reason;
+    const envelope = controlResult.value;
+    const snapshot = envelope?.data || envelope;
+    if (snapshot?.contract_version !== "sapd-mcp-control-v2") {
       throw new Error("AI 集成控制快照版本不受支持。");
     }
-    const auditPayload = auditEnvelope?.data;
-    if (auditPayload?.contract_version !== "sapd-mcp-control-v1") {
-      throw new Error("审计分页快照版本不受支持。");
-    }
-    const auditPage = auditPayload?.data;
-    if (auditPage && typeof auditPage === "object") {
-      snapshot.audit = auditPage;
-      if (state.mcpAuditPage === requestedAuditPage) {
-        state.mcpAuditPage = Number(auditPage.page) || 1;
-      }
-    }
-    state.mcpControlSnapshot = snapshot;
+    const connections = connectionsResult.status === "fulfilled"
+      ? connectionsResult.value?.data || connectionsResult.value
+      : null;
+    const audit = auditResult.status === "fulfilled"
+      ? auditResult.value?.data || auditResult.value
+      : null;
+    state.mcpControlSnapshot = {
+      ...snapshot,
+      connections: Array.isArray(connections) ? connections : [],
+      audit: audit && typeof audit === "object" ? audit : {
+        state: "unknown",
+        enabled: false,
+        event_count: 0,
+        last_event_at: null,
+        retention_days: 0,
+        max_events: 0,
+        retention_bytes: 0,
+        display_limit: 0,
+        page: requestedAuditPage,
+        page_size: 10,
+        page_count: 1,
+        recent_events: [],
+      },
+    };
+    state.mcpAuditPage = Number(state.mcpControlSnapshot.audit?.page) || requestedAuditPage;
     state.mcpControlError = "";
     state.mcpControlLoaded = true;
     return snapshot;
@@ -12241,29 +12240,16 @@ async function loadMcpControlPanel({ force = false, silent = false } = {}) {
     const stateChanged = previousStateVersion !== state.mcpControlSnapshot?.state_version;
     const nextVisibleRevision = JSON.stringify({
       service: state.mcpControlSnapshot?.status?.service_state,
-      authorization: state.mcpControlSnapshot?.status?.authorization_state,
-      clients: (state.mcpControlSnapshot?.clients || []).map((client) => [
-        client.client_id,
-        client.status,
-        client.last_used_at,
-      ]),
-      auditPage: state.mcpControlSnapshot?.audit?.page,
-      auditCount: state.mcpControlSnapshot?.audit?.event_count,
-      auditLastEvent: state.mcpControlSnapshot?.audit?.last_event_at,
+      configuredPort: state.mcpControlSnapshot?.settings?.configured_port,
+      diagnostics: state.mcpControlSnapshot?.diagnostics?.overall_state,
+      errors: state.mcpControlSnapshot?.recent_errors,
+      connections: state.mcpControlSnapshot?.connections,
+      audit: state.mcpControlSnapshot?.audit,
     });
     const visibleStateChanged = previousVisibleRevision !== nextVisibleRevision;
     const errorChanged = previousError !== state.mcpControlError;
-    if (
-      state.activeView === "settings"
-      && (!silent || stateChanged || visibleStateChanged || errorChanged)
-    ) {
+    if (state.activeView === "settings" && (!silent || stateChanged || visibleStateChanged || errorChanged)) {
       renderSettings({ silent });
-    }
-    if (
-      Number(state.mcpAuditPage) !== Number(state.mcpControlSnapshot?.audit?.page)
-      && state.activeView === "settings"
-    ) {
-      loadMcpControlPanel({ force: true, silent: true });
     }
   }
 }
@@ -12284,209 +12270,37 @@ function mcpMutationPayload(action) {
 }
 
 function mcpActionSuccessMessage(action) {
-  const messages = {
-    start: "已按最新控制快照更新服务状态。",
-    stop: "服务状态已刷新；客户端授权和审计设置保持独立。",
-    retry: "重试请求已完成，页面已读取最新服务状态。",
-    check: "服务检查已完成，页面已读取最新诊断状态。",
-    revoke: "指定客户端的授权状态已刷新，服务状态未被重置。",
-    "clear-audit": "审计状态已刷新，服务和客户端授权未被更改。",
-    "prepare-reset": "重置影响清单已生成，请核对后确认。",
-    "confirm-web-reset": "AI 集成已重置；License、知识库内容和用户数据未被修改。",
-  };
-  return messages[action] || "AI 集成状态已刷新。";
-}
-
-async function prepareMcpCertificateAction(action) {
-  if (state.mcpPendingAction) return;
-  const allowed = [
-    "certificate_provision",
-    "certificate_rotate",
-    "certificate_repair_trust",
-    "certificate_repair_secret_access",
-  ];
-  if (!allowed.includes(action)) return;
-  const dataClient = window.sapdDataClient;
-  const payload = mcpMutationPayload(`certificate-prepare-${action}`);
-  if (!payload || typeof dataClient?.prepareMcpCertificateAction !== "function") {
-    state.mcpControlNotice = { tone: "error", message: "当前运行环境未提供证书管理能力。" };
-    renderSettings();
-    return;
-  }
-  state.mcpPendingAction = `certificate:${action}`;
-  state.mcpControlNotice = { tone: "info", message: "正在生成本机安全连接影响清单…" };
-  renderSettings();
-  try {
-    const envelope = await dataClient.prepareMcpCertificateAction({ ...payload, action });
-    const preview = envelope?.data?.certificate_confirmation || null;
-    if (!preview?.confirmation_id) throw new Error("无法读取证书操作确认信息。");
-    const refreshed = await loadMcpControlPanel({ force: true });
-    if (!refreshed) throw new Error("无法读取最新证书状态。");
-    state.mcpCertificatePreview = preview;
-    state.mcpControlNotice = { tone: "info", message: "请核对本机安全连接影响后确认。" };
-  } catch (error) {
-    await loadMcpControlPanel({ force: true });
-    state.mcpControlNotice = {
-      tone: "error",
-      message: text(error?.message).trim() || "证书操作准备失败，请刷新后重试。",
-    };
-  } finally {
-    state.mcpPendingAction = "";
-    renderSettings();
-    if (state.mcpCertificatePreview) focusMcpDialog();
-  }
-}
-
-async function waitForMcpCertificateOperation(operationId) {
-  let snapshot = state.mcpControlSnapshot;
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    snapshot = await loadMcpControlPanel({ force: true, silent: true });
-    const operation = snapshot?.certificate?.operation;
-    if (
-      !operation
-      || operation.operation_id !== operationId
-      || operation.state === "failed"
-      || operation.phase === "retiring"
-      || operation.phase === "completed"
-    ) {
-      return snapshot;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
-  }
-  return snapshot;
-}
-
-function mcpCertificateFailureMessage(code) {
   return {
-    CERTIFICATE_TRUST_CONFIRMATION_TIMEOUT: "等待系统确认超时。请重新操作，并在 2 分钟内于系统提示中选择允许。",
-    CERTIFICATE_TRUST_USER_DENIED: "系统未允许写入当前用户信任。请重新操作，并在系统提示中选择允许。",
-    CERTIFICATE_TRUST_VERIFY_FAILED: "127.0.0.1 安全连接校验未通过，系统已自动回滚。",
-    SECRET_STORE_UNAVAILABLE: "macOS“登录”钥匙串当前不可用，请确认当前用户会话已解锁后重试。",
-    SECRET_STORE_LOCKED_OR_SESSION_UNAVAILABLE: "macOS“登录”钥匙串或当前用户会话尚未解锁，请先完成系统解锁后重试。",
-    SECRET_INTERACTION_NOT_ALLOWED: "macOS 当前无法显示钥匙串系统确认，请保持 SAPD Wiki 在前台后重试。",
-    SECRET_AUTH_OR_ACCESS_DENIED: "SAPD Wiki 对当前证书口令条目的访问被拒绝，请使用页面中的“修复访问权限”。",
-    SECRET_ACCESS_REPAIR_CANCELLED: "钥匙串访问权限未修改；如需继续，请重新操作并在 macOS 系统提示中确认。",
-    SECRET_ACCESS_REPAIR_FAILED: "钥匙串访问权限修复未完成，原证书、口令和客户端授权均保持不变。",
-    KEY_STORE_ACCESS_DENIED: "SAPD Wiki 对当前证书口令条目的访问被拒绝，请使用“修复访问权限”。",
-    KEY_STORE_BACKEND_FAILURE: "无法确认 macOS 钥匙串状态；系统不会重置证书或客户端授权。",
-    SECRET_WRITE_FAILED: "证书密钥未能保存到当前用户安全存储，系统已自动回滚。",
-  }[text(code).trim()] || "";
+    start: "MCP 服务已启动。",
+    stop: "MCP 服务已停止。",
+    retry: "MCP 服务已重试启动。",
+    check: "MCP 服务检查已完成。",
+  }[action] || "MCP 状态已刷新。";
 }
 
-async function confirmMcpCertificateAction() {
-  if (state.mcpPendingAction || !state.mcpCertificatePreview?.confirmation_id) return;
-  const dataClient = window.sapdDataClient;
-  const nativeConfirm = window.sapdDesktop?.confirmMcpCertificate;
-  const payload = mcpMutationPayload("certificate-confirm");
-  if (!payload || (!nativeConfirm && typeof dataClient?.confirmMcpCertificateAction !== "function")) {
-    state.mcpControlNotice = { tone: "error", message: "当前运行环境未提供证书确认能力。" };
-    renderSettings();
-    return;
-  }
-  const preview = state.mcpCertificatePreview;
-  state.mcpPendingAction = "certificate-confirm";
-  state.mcpControlNotice = { tone: "info", message: "正在建立本机安全连接…" };
-  renderSettings();
-  try {
-    const response = nativeConfirm
-      ? await nativeConfirm({ confirmationId: preview.confirmation_id, expectedStateVersion: payload.expectedStateVersion })
-      : (await dataClient.confirmMcpCertificateAction({ ...payload, confirmationId: preview.confirmation_id }))?.data;
-    state.mcpCertificatePreview = null;
-    const operationId = text(response?.operation_id).trim();
-    let refreshed = operationId
-      ? await waitForMcpCertificateOperation(operationId)
-      : await loadMcpControlPanel({ force: true });
-    if (!refreshed) throw new Error("证书操作已返回，但无法读取最新状态。");
-    if (
-      preview.action === "certificate_repair_secret_access"
-      && refreshed.status?.desired_state === "enabled"
-      && refreshed.status?.service_state === "error"
-    ) {
-      const retryPayload = mcpMutationPayload("keychain-access-repair-retry");
-      if (retryPayload && typeof dataClient?.retryMcpService === "function") {
-        await dataClient.retryMcpService(retryPayload);
-        refreshed = await loadMcpControlPanel({ force: true });
-      }
-    }
-    if (["recovery_required", "error"].includes(text(refreshed.certificate?.state).trim())) {
-      if (preview.action === "certificate_repair_secret_access") {
-        throw new Error("钥匙串访问权限修复未生效；原证书、口令和客户端授权均未改变。请查看诊断信息或重新执行“修复访问权限”。");
-      }
-      throw new Error("安全连接未能完整更新，请按页面提示恢复或重置 AI 集成。");
-    }
-    state.mcpControlNotice = {
-      tone: "success",
-      message: preview.action === "certificate_repair_secret_access"
-        ? "当前证书口令条目的访问权限已修复；证书和客户端授权未改变。"
-        : preview.action === "certificate_repair_trust"
-          ? "本机安全连接已修复。"
-        : preview.action === "certificate_rotate"
-          ? refreshed.certificate?.cleanup_pending
-            ? "本机安全证书已更新；旧证书将按页面所示时间自动清理。"
-            : "本机安全证书已更新。"
-          : "本机安全连接已建立，现在可以启动 MCP。",
-    };
-    announceAppStatus(state.mcpControlNotice.message);
-  } catch (error) {
-    const refreshed = await loadMcpControlPanel({ force: true });
-    const failureMessage = mcpCertificateFailureMessage(
-      refreshed?.status?.recoverable_error?.code,
-    );
-    state.mcpControlNotice = {
-      tone: "error",
-      message: failureMessage
-        || text(error?.message).trim()
-        || "本机安全连接操作未完成，请按最新状态重试。",
-    };
-  } finally {
-    state.mcpPendingAction = "";
-    renderSettings();
-  }
-}
-
-async function performMcpControlAction(action, { clientId = "" } = {}) {
+async function performMcpControlAction(action) {
   if (state.mcpPendingAction) return;
-  const dataClient = window.sapdDataClient;
-  const payload = mcpMutationPayload(action);
-  if (!payload) {
-    state.mcpControlNotice = { tone: "error", message: "当前状态版本不可用，请先刷新页面。" };
-    renderSettings();
-    return;
-  }
   const methodByAction = {
     start: "startMcpService",
     stop: "stopMcpService",
     retry: "retryMcpService",
     check: "checkMcpService",
-    revoke: "revokeMcpClient",
-    "clear-audit": "clearMcpAudit",
-    "prepare-reset": "prepareMcpReset",
-    "confirm-web-reset": "confirmMcpWebReset",
   };
+  const dataClient = window.sapdDataClient;
   const method = methodByAction[action];
-  if (!method || !dataClient?.[method]) {
-    state.mcpControlNotice = { tone: "error", message: "当前运行环境未提供该控制动作。" };
+  const payload = mcpMutationPayload(action);
+  if (!payload || !method || typeof dataClient?.[method] !== "function") {
+    state.mcpControlNotice = { tone: "error", message: "当前状态不可用，请先刷新页面。" };
     renderSettings();
     return;
   }
-  state.mcpPendingAction = action === "revoke" ? `revoke:${clientId}` : action;
-  state.mcpControlNotice = { tone: "info", message: "正在请求本地控制服务…" };
-  state.mcpConfirmation = null;
+  state.mcpPendingAction = action;
+  state.mcpControlNotice = { tone: "info", message: "正在更新本地 MCP 服务状态…" };
   renderSettings();
-  announceAppStatus("正在请求本地 AI 集成控制服务。");
   try {
-    const actionEnvelope = await dataClient[method]({
-      ...payload,
-      ...(action === "revoke" ? { clientId } : {}),
-      ...(action === "prepare-reset" ? { clearAudit: false } : {}),
-      ...(action === "confirm-web-reset"
-        ? { resetId: state.mcpResetPreview?.reset_id }
-        : {}),
-    });
-    const resetPreview = action === "prepare-reset" ? actionEnvelope?.data?.reset || null : null;
+    await dataClient[method](payload);
     const refreshed = await loadMcpControlPanel({ force: true });
     if (!refreshed) throw new Error("控制动作已返回，但无法读取最新状态。");
-    state.mcpResetPreview = action === "confirm-web-reset" ? null : resetPreview;
     state.mcpControlNotice = { tone: "success", message: mcpActionSuccessMessage(action) };
     announceAppStatus(state.mcpControlNotice.message);
   } catch (error) {
@@ -12499,125 +12313,7 @@ async function performMcpControlAction(action, { clientId = "" } = {}) {
   } finally {
     state.mcpPendingAction = "";
     if (state.activeView === "settings") renderSettings();
-    if (state.mcpResetPreview) focusMcpDialog();
   }
-}
-
-async function performMcpPortUpdate(configuredPort) {
-  if (!Number.isInteger(configuredPort) || configuredPort < 1024 || configuredPort > 65535 || configuredPort === 5173) {
-    state.mcpControlNotice = { tone: "error", message: "请输入 1024–65535 之间的整数端口；5173 为稳定页面保留端口。" };
-    renderSettings();
-    window.requestAnimationFrame(() => document.getElementById("mcpConfiguredPort")?.focus());
-    return;
-  }
-  if (!["stopped", "error"].includes(state.mcpControlSnapshot?.status?.service_state)) {
-    state.mcpControlNotice = { tone: "error", message: "请先停止 MCP，再修改本地端口。" };
-    renderSettings();
-    return;
-  }
-  const dataClient = window.sapdDataClient;
-  const payload = mcpMutationPayload("update-port");
-  if (!payload || typeof dataClient?.updateMcpPort !== "function") {
-    state.mcpControlNotice = { tone: "error", message: "当前运行环境未提供端口配置能力。" };
-    renderSettings();
-    return;
-  }
-  state.mcpPendingAction = "update-port";
-  state.mcpControlNotice = { tone: "info", message: "正在保存本地端口…" };
-  renderSettings();
-  try {
-    await dataClient.updateMcpPort({ ...payload, configuredPort });
-    const refreshed = await loadMcpControlPanel({ force: true });
-    if (!refreshed) throw new Error("无法读取更新后的端口状态。");
-    state.mcpControlNotice = {
-      tone: "success",
-      message: "本地端口已保存；旧地址的授权已撤销，请使用新地址重新连接。",
-    };
-  } catch (error) {
-    await loadMcpControlPanel({ force: true });
-    state.mcpControlNotice = {
-      tone: "error",
-      message: text(error?.message).trim() || "端口保存失败，请检查端口占用后重试。",
-    };
-  } finally {
-    state.mcpPendingAction = "";
-    renderSettings();
-  }
-}
-
-async function performMcpAuthorizationDecision(authorizationRequestId, decision) {
-  const normalizedRequestId = text(authorizationRequestId).trim();
-  if (!normalizedRequestId || !["allow", "deny"].includes(decision)) return;
-  const dataClient = window.sapdDataClient;
-  const payload = mcpMutationPayload(`authorization-${decision}`);
-  if (!payload || typeof dataClient?.decideMcpAuthorization !== "function") {
-    state.mcpControlNotice = { tone: "error", message: "当前运行环境未提供授权确认能力。" };
-    renderSettings();
-    return;
-  }
-  state.mcpPendingAction = `authorization:${decision}:${normalizedRequestId}`;
-  state.mcpControlNotice = {
-    tone: "info",
-    message: decision === "allow" ? "正在允许客户端连接…" : "正在拒绝客户端连接…",
-  };
-  renderSettings();
-  try {
-    await dataClient.decideMcpAuthorization({
-      ...payload,
-      authorizationRequestId: normalizedRequestId,
-      decision,
-    });
-    const refreshed = await loadMcpControlPanel({ force: true });
-    if (!refreshed) throw new Error("无法读取授权后的最新状态。");
-    state.mcpControlNotice = {
-      tone: "success",
-      message: decision === "allow" ? "已允许本次客户端授权。" : "已拒绝本次客户端授权。",
-    };
-  } catch (error) {
-    await loadMcpControlPanel({ force: true });
-    state.mcpControlNotice = {
-      tone: "error",
-      message: text(error?.message).trim() || "授权处理失败，请刷新后重试。",
-    };
-  } finally {
-    state.mcpPendingAction = "";
-    renderSettings();
-  }
-}
-
-function openMcpConfirmation(action, { clientId = "", label = "" } = {}) {
-  if (!["revoke", "clear-audit"].includes(action)) return;
-  state.mcpConfirmation = { action, clientId, label };
-  renderSettings();
-  focusMcpDialog();
-}
-
-function closeMcpOverlay() {
-  const confirmation = state.mcpConfirmation;
-  const hadResetPreview = Boolean(state.mcpResetPreview);
-  const hadCertificatePreview = Boolean(state.mcpCertificatePreview);
-  const hadWorkbuddyGuide = state.mcpWorkbuddyGuide;
-  state.mcpConfirmation = null;
-  state.mcpResetPreview = null;
-  state.mcpCertificatePreview = null;
-  state.mcpWorkbuddyGuide = false;
-  renderSettings();
-  window.requestAnimationFrame(() => {
-    let target = null;
-    if (confirmation?.action === "revoke" && confirmation.clientId) {
-      target = Array.from(document.querySelectorAll("[data-mcp-client-id]"))
-        .find((element) => element.dataset.mcpClientId === confirmation.clientId);
-    } else if (confirmation?.action === "clear-audit") {
-      target = document.querySelector('[data-mcp-request-confirmation="clear-audit"]');
-    } else if (hadResetPreview) {
-      target = document.querySelector('[data-mcp-action="prepare-reset"]');
-    } else if (hadCertificatePreview) {
-      target = document.querySelector("[data-mcp-certificate-action]");
-    } else if (hadWorkbuddyGuide) {
-      target = document.querySelector("[data-mcp-workbuddy-guide]");
-    }
-    target?.focus({ preventScroll: true });
-  });
 }
 
 function renderPlaceholder() {
@@ -12783,132 +12479,32 @@ function bindEvents() {
     const settingsAction = event.target?.closest?.("[data-mcp-settings-action]");
     if (settingsAction) {
       event.preventDefault();
-      const action = text(settingsAction.dataset.mcpSettingsAction).trim();
-      if (action === "check") {
-        performMcpControlAction("check");
-      } else if (
-        action === "start"
-        && ["not_configured", "expired", "trust_missing", "trust_conflict", "key_unavailable", "clock_invalid", "recovery_required", "error"].includes(
-          text(state.mcpControlSnapshot?.certificate?.state).trim(),
-        )
-      ) {
-        const nextAction = text(state.mcpControlSnapshot?.certificate?.next_action).trim();
-        if (["certificate_provision", "certificate_rotate", "certificate_repair_trust"].includes(nextAction)) {
-          prepareMcpCertificateAction(nextAction);
-        } else {
-          state.mcpControlNotice = { tone: "error", message: "请先处理安全连接证书状态，再启动 MCP。" };
-          renderSettings();
-        }
-      } else {
-        performMcpControlAction(action);
-      }
+      performMcpControlAction(text(settingsAction.dataset.mcpSettingsAction).trim());
       return;
     }
-    const certificateAction = event.target?.closest?.("[data-mcp-certificate-action]");
-    if (certificateAction) {
+    const auditPageButton = event.target?.closest?.("[data-mcp-audit-page]");
+    if (auditPageButton) {
       event.preventDefault();
-      prepareMcpCertificateAction(text(certificateAction.dataset.mcpCertificateAction).trim());
+      if (auditPageButton.disabled) return;
+      const page = Math.max(1, Number.parseInt(auditPageButton.dataset.mcpAuditPage, 10) || 1);
+      if (page === state.mcpAuditPage) return;
+      state.mcpAuditPage = page;
+      loadMcpControlPanel({ force: true, silent: true });
       return;
     }
     const copyUrl = event.target?.closest?.("[data-mcp-copy-url]");
     if (copyUrl) {
       event.preventDefault();
-      copySettingsText(copyUrl.dataset.mcpCopyUrl, "HTTP Stream 地址已复制。");
-      return;
-    }
-    const workbuddyGuide = event.target?.closest?.("[data-mcp-workbuddy-guide]");
-    if (workbuddyGuide) {
-      event.preventDefault();
-      state.mcpWorkbuddyGuide = true;
-      renderSettings();
-      focusMcpDialog();
+      copySettingsText(copyUrl.dataset.mcpCopyUrl, "MCP 连接地址已复制。");
       return;
     }
     const copyWorkbuddy = event.target?.closest?.("[data-mcp-copy-workbuddy]");
     if (copyWorkbuddy) {
       event.preventDefault();
       const configuration = document.querySelector("[data-workbuddy-json]")?.textContent || "";
-      copySettingsText(configuration, "WorkBuddy JSON 模板已复制。", {
-        inlineStatusSelector: "[data-workbuddy-copy-status]",
-      });
+      copySettingsText(configuration, "WorkBuddy JSON 已复制。");
       return;
     }
-    const copyWorkbuddyPrompt = event.target?.closest?.("[data-mcp-copy-workbuddy-prompt]");
-    if (copyWorkbuddyPrompt) {
-      event.preventDefault();
-      const prompt = document.querySelector("[data-workbuddy-prompt]")?.textContent || "";
-      copySettingsText(prompt, "WorkBuddy 配置提示词已复制。", {
-        inlineStatusSelector: "[data-workbuddy-copy-status]",
-      });
-      return;
-    }
-    const auditPage = event.target?.closest?.("[data-mcp-audit-page]");
-    if (auditPage) {
-      event.preventDefault();
-      const nextPage = Number.parseInt(auditPage.dataset.mcpAuditPage, 10);
-      if (!Number.isInteger(nextPage) || nextPage < 1) return;
-      state.mcpAuditPage = nextPage;
-      loadMcpControlPanel({ force: true, silent: true });
-      return;
-    }
-    const revokeClient = event.target?.closest?.("[data-mcp-client-revoke]");
-    if (revokeClient) {
-      event.preventDefault();
-      performMcpControlAction("revoke", { clientId: text(revokeClient.dataset.mcpClientRevoke).trim() });
-      return;
-    }
-    const authorizationAction = event.target?.closest?.("[data-mcp-authorization-action]");
-    if (authorizationAction) {
-      event.preventDefault();
-      performMcpAuthorizationDecision(
-        authorizationAction.dataset.mcpAuthorizationRequestId,
-        authorizationAction.dataset.mcpAuthorizationAction,
-      );
-      return;
-    }
-    const confirmationRequest = event.target?.closest?.("[data-mcp-request-confirmation]");
-    if (confirmationRequest) {
-      event.preventDefault();
-      openMcpConfirmation(confirmationRequest.dataset.mcpRequestConfirmation, {
-        clientId: text(confirmationRequest.dataset.mcpClientId).trim(),
-        label: text(confirmationRequest.dataset.mcpClientLabel).trim(),
-      });
-      return;
-    }
-    const confirmation = event.target?.closest?.("[data-mcp-confirm-action]");
-    if (confirmation) {
-      event.preventDefault();
-      performMcpControlAction(confirmation.dataset.mcpConfirmAction, {
-        clientId: text(confirmation.dataset.mcpClientId).trim(),
-      });
-      return;
-    }
-    const actionButton = event.target?.closest?.("[data-mcp-action]");
-    if (!actionButton) return;
-    event.preventDefault();
-    const action = text(actionButton.dataset.mcpAction).trim();
-    if (action === "reload") {
-      state.mcpControlNotice = null;
-      loadMcpControlPanel({ force: true });
-      loadSettingsRuntimeHealth({ force: true });
-      return;
-    }
-    if (action === "cancel-confirmation" || action === "close-reset-preview" || action === "close-certificate-preview" || action === "close-workbuddy-guide") {
-      closeMcpOverlay();
-      return;
-    }
-    if (action === "confirm-certificate") {
-      confirmMcpCertificateAction();
-      return;
-    }
-    performMcpControlAction(action);
-  });
-  document.addEventListener("submit", (event) => {
-    const portForm = event.target?.closest?.("[data-mcp-port-form]");
-    if (!portForm) return;
-    event.preventDefault();
-    const configuredPort = Number(new FormData(portForm).get("configured_port"));
-    performMcpPortUpdate(configuredPort);
   });
   document.addEventListener("click", (event) => {
     const routeButton = event.target?.closest?.("[data-app-route]");
@@ -12969,28 +12565,7 @@ function bindEvents() {
     });
   });
   document.addEventListener("keydown", (event) => {
-    const mcpDialog = document.querySelector("#settingsWorkspace [data-mcp-dialog] [role='dialog']");
-    if (event.key === "Tab" && mcpDialog) {
-      const focusable = Array.from(mcpDialog.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)"));
-      if (focusable.length) {
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (event.shiftKey && (document.activeElement === first || !mcpDialog.contains(document.activeElement))) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-      return;
-    }
     if (event.key !== "Escape") return;
-    if (state.mcpConfirmation || state.mcpResetPreview || state.mcpCertificatePreview || state.mcpWorkbuddyGuide) {
-      event.preventDefault();
-      closeMcpOverlay();
-      return;
-    }
     const menu = event.target?.closest?.(".dashboard-overflow-menu[open]") || document.querySelector(".dashboard-overflow-menu[open]");
     if (!menu) return;
     event.preventDefault();

@@ -36,16 +36,103 @@ except ModuleNotFoundError:
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUILD_ZIP_BUNDLE = REPO_ROOT / "scripts" / "build_zip_bundle.py"
 DEFAULT_FRONTEND = REPO_ROOT / "frontend" / "capability-browser"
+DEFAULT_GENERATED_FRONTEND_DATA = DEFAULT_FRONTEND / "public" / "data"
 DEFAULT_BASE_DB = REPO_ROOT / "data" / "database" / "sapd_wiki.sqlite3"
 DEFAULT_CONTENT_ASSET_DB = (
     REPO_ROOT / "data" / "database" / "sapd_content_assets.sqlite3"
 )
 DEFAULT_OUTPUT = REPO_ROOT / "apps" / "electron" / ".build" / "runtime-template"
-DEFAULT_APP_VERSION = "0.4.2"
+DEFAULT_APP_VERSION = "0.4.3"
 BACKEND_NAME = "SAPD-Wiki-Backend.exe"
 DELIVERY_MANIFEST_RUNTIME_NAME = "windows-delivery-data-manifest.json"
 MAX_BACKEND_ARCHIVE_FILES = 20_000
 MAX_BACKEND_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+WINDOWS_NO_LICENSE_STATUS = {
+    "state": "open",
+    "display_text": "无限制版",
+    "activated": False,
+    "can_skip": False,
+    "trial_days": 30,
+    "license_mode": "no-license",
+    "enabled": False,
+}
+
+REQUIRED_FRONTEND_DATA_FILES = (
+    "analytics-summary.json",
+    "standards-index.json",
+    "guides/security-architecture-design.json",
+    "guides/data-security-design.json",
+    "guides/light-planning.json",
+    "capability-workbench.json",
+    "content-views.json",
+    "maintenance-knowledge.json",
+    "lifecycle-knowledge.json",
+)
+SOURCE_DATA_ARTIFACTS = {
+    "guides/archimate-poster/archimate-poster-v3.2-zh.pdf",
+}
+
+
+def validate_generated_frontend_data(root: Path, *, output: bool = False) -> Path:
+    """Check the approved generated data root and its required JSON contract."""
+
+    root = root.expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"generated frontend data does not exist: {root}")
+    if output:
+        for path in root.rglob("*"):
+            if path.is_file() and path.relative_to(root).as_posix() in SOURCE_DATA_ARTIFACTS:
+                raise ValueError(f"source document reached packaged frontend data: {path}")
+    missing: list[str] = []
+    invalid: list[str] = []
+    for relative in REQUIRED_FRONTEND_DATA_FILES:
+        path = root / relative
+        if not path.is_file():
+            missing.append(relative)
+            continue
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            invalid.append(relative)
+    if missing or invalid:
+        details = []
+        if missing:
+            details.append("missing=" + ",".join(missing))
+        if invalid:
+            details.append("invalid=" + ",".join(invalid))
+        raise ValueError("generated frontend data snapshot is incomplete: " + "; ".join(details))
+    return root
+
+
+def stage_frontend_dist(
+    frontend_dist: Path,
+    generated_frontend_data: Path,
+    destination: Path,
+) -> Path:
+    """Stage frontend code with the approved generated data tree only."""
+
+    source = frontend_dist.expanduser().resolve()
+    if not source.is_dir():
+        raise FileNotFoundError(f"frontend directory does not exist: {source}")
+    destination = destination.expanduser().resolve()
+    def ignore_frontend_data(current: str, names: list[str]) -> list[str]:
+        if Path(current).resolve() == source / "public":
+            return ["data"]
+        return []
+
+    shutil.copytree(source, destination, ignore=ignore_frontend_data)
+    data_target = destination / "public" / "data"
+    data_source = validate_generated_frontend_data(generated_frontend_data)
+    shutil.copytree(
+        data_source,
+        data_target,
+        ignore=lambda _path, names: [
+            name for name in names
+            if (Path(_path) / name).relative_to(data_source).as_posix() in SOURCE_DATA_ARTIFACTS
+        ],
+    )
+    validate_generated_frontend_data(data_target, output=True)
+    return destination
 
 
 def safe_extract(zip_path: Path, destination: Path) -> None:
@@ -235,33 +322,49 @@ def write_runtime_fingerprint(runtime_root: Path) -> str:
     return fingerprint
 
 
+def write_windows_no_license_config(runtime_root: Path) -> None:
+    config_path = runtime_root / "config" / "app-config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["license"] = dict(WINDOWS_NO_LICENSE_STATUS)
+    config_path.write_text(
+        json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def build_runtime(args: argparse.Namespace, backend: Path, output_dir: Path) -> Path:
     work_dir = output_dir.parent / "bundle-work"
     shutil.rmtree(work_dir, ignore_errors=True)
     work_dir.mkdir(parents=True, exist_ok=True)
-    command = [
-        sys.executable,
-        str(BUILD_ZIP_BUNDLE),
-        "--output-dir",
-        str(work_dir),
-        "--platform",
-        "win-x64",
-        "--bundle-version",
-        args.app_version,
-        "--app-version",
-        args.app_version,
-        "--frontend-dist",
-        str(args.frontend_dist.resolve()),
-        "--backend-binary",
-        str(backend),
-        "--base-db",
-        str(args.base_db.resolve()),
-    ]
-    if args.content_asset_db is not None:
-        command.extend(
-            ["--content-asset-db", str(args.content_asset_db.resolve())]
+    with tempfile.TemporaryDirectory(prefix="sapd-windows-frontend-") as frontend_temp:
+        staged_frontend = stage_frontend_dist(
+            args.frontend_dist,
+            args.generated_frontend_data,
+            Path(frontend_temp) / "frontend-dist",
         )
-    subprocess.run(command, check=True, cwd=REPO_ROOT)
+        command = [
+            sys.executable,
+            str(BUILD_ZIP_BUNDLE),
+            "--output-dir",
+            str(work_dir),
+            "--platform",
+            "win-x64",
+            "--bundle-version",
+            args.app_version,
+            "--app-version",
+            args.app_version,
+            "--frontend-dist",
+            str(staged_frontend),
+            "--backend-binary",
+            str(backend),
+            "--base-db",
+            str(args.base_db.resolve()),
+        ]
+        if args.content_asset_db is not None:
+            command.extend(
+                ["--content-asset-db", str(args.content_asset_db.resolve())]
+            )
+        subprocess.run(command, check=True, cwd=REPO_ROOT)
     bundles = sorted(work_dir.glob(f"SAPD-Wiki-*-win-x64"))
     if len(bundles) != 1:
         raise RuntimeError(f"expected one Windows Runtime bundle, found: {bundles}")
@@ -273,6 +376,7 @@ def build_runtime(args: argparse.Namespace, backend: Path, output_dir: Path) -> 
             delivery_manifest=args.delivery_manifest,
             release_id=args.delivery_release_id,
         )
+    write_windows_no_license_config(output_dir)
     fingerprint = write_runtime_fingerprint(output_dir)
     metadata = {
         "schemaVersion": "sapd-windows-electron-runtime-v2",
@@ -311,6 +415,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare the Windows Runtime used by Electron Builder.")
     parser.add_argument("--backend-artifact", type=Path, required=True, help="Downloaded GitHub Actions ZIP or extracted artifact directory.")
     parser.add_argument("--frontend-dist", type=Path, default=DEFAULT_FRONTEND)
+    parser.add_argument(
+        "--generated-frontend-data",
+        type=Path,
+        default=DEFAULT_GENERATED_FRONTEND_DATA,
+        help="Approved generated public/data snapshot; source documents are filtered before packaging.",
+    )
     parser.add_argument("--base-db", type=Path, default=DEFAULT_BASE_DB)
     parser.add_argument(
         "--content-asset-db",
@@ -324,6 +434,7 @@ def main() -> int:
     args = parser.parse_args()
     if not args.frontend_dist.is_dir():
         raise FileNotFoundError(f"frontend directory does not exist: {args.frontend_dist}")
+    validate_generated_frontend_data(args.generated_frontend_data)
     if not args.base_db.is_file():
         raise FileNotFoundError(f"base database does not exist: {args.base_db}")
     if args.content_asset_db is not None and not args.content_asset_db.is_file():

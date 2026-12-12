@@ -45,6 +45,15 @@ FRONTEND_SOURCE_ARTIFACT_PATHS = {
     "generated/branchOfficeBasemap.drawio",
     "generated/branchOfficeBasemap.svg",
 }
+WINDOWS_NO_LICENSE_STATUS = {
+    "state": "open",
+    "display_text": "无限制版",
+    "activated": False,
+    "can_skip": False,
+    "trial_days": 30,
+    "license_mode": "no-license",
+    "enabled": False,
+}
 
 
 def copy_tree(source: Path, target: Path) -> None:
@@ -815,6 +824,11 @@ def build_bundle(args: argparse.Namespace) -> Path:
                 "backend_binary": backend_name(args.platform),
                 "platform": args.platform,
                 "default_port": 18765,
+                **(
+                    {"license": WINDOWS_NO_LICENSE_STATUS}
+                    if args.platform.startswith("win")
+                    else {}
+                ),
             },
             ensure_ascii=False,
             indent=2,
@@ -870,8 +884,8 @@ def main() -> int:
         help=f"Bundle output directory. Default: {DEFAULT_OUTPUT_DIR}",
     )
     parser.add_argument("--platform", required=True, choices=sorted(SUPPORTED_PLATFORMS))
-    parser.add_argument("--bundle-version", default="0.4.2")
-    parser.add_argument("--app-version", default="0.4.2")
+    parser.add_argument("--bundle-version", default="0.4.3")
+    parser.add_argument("--app-version", default="0.4.3")
     parser.add_argument("--data-version", default="2026.05-alpha")
     parser.add_argument("--base-schema-version", default="base_schema_0.1")
     parser.add_argument(

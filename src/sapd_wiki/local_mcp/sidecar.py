@@ -1,23 +1,25 @@
+"""Composition root for the fixed loopback HTTP MCP sidecar."""
+
 from __future__ import annotations
 
-import ssl
-from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
-from mcp.shared.auth import OAuthClientInformationFull
 from starlette.applications import Starlette
 
-from .audit import AuditLogger
-from .auth import AuthorizationDecider, LocalOAuthProvider, OAuthProviderConfig
-from .control_store import ControlStore
 from .lifecycle import fixed_profile_port, require_fixed_profile_port
 from .mcp_tools import KnowledgeService
 from .transport import build_transport_app
+from .audit import AuditLogger
+from .control_store import ControlStore
+
+
+MCP_PORT = 28775
 
 
 @dataclass(frozen=True)
 class SidecarConfig:
+    """The public sidecar identity and its one supported network endpoint."""
+
     profile: str
     configured_port: int
     instance_id: str
@@ -28,7 +30,7 @@ class SidecarConfig:
     def __post_init__(self) -> None:
         if self.allow_configurable_dev_port:
             if self.profile != "dev" or not 1024 <= self.configured_port <= 65535:
-                raise ValueError("configurable ports are restricted to Web dev")
+                raise ValueError("configurable ports are restricted to isolated tests")
         else:
             require_fixed_profile_port(self.profile, self.configured_port)
 
@@ -54,8 +56,8 @@ class SidecarConfig:
         cls,
         *,
         configured_port: int,
-        instance_id: str,
-        runtime_id: str,
+        instance_id: str = "sapd-web-dev",
+        runtime_id: str = "sapd-web-dev",
         policy_version: str,
     ) -> "SidecarConfig":
         return cls(
@@ -64,7 +66,7 @@ class SidecarConfig:
             instance_id=instance_id,
             runtime_id=runtime_id,
             policy_version=policy_version,
-            allow_configurable_dev_port=True,
+            allow_configurable_dev_port=configured_port != MCP_PORT,
         )
 
     @property
@@ -73,18 +75,20 @@ class SidecarConfig:
 
     @property
     def canonical_origin(self) -> str:
-        return f"https://{self.canonical_host}"
+        return f"http://{self.canonical_host}"
 
     @property
     def resource_url(self) -> str:
         return f"{self.canonical_origin}/mcp"
 
+    @property
+    def auth_mode(self) -> str:
+        return "none"
+
 
 @dataclass
 class Sidecar:
     config: SidecarConfig
-    store: ControlStore
-    oauth: LocalOAuthProvider
     app: Starlette
 
     @classmethod
@@ -93,53 +97,31 @@ class Sidecar:
         *,
         config: SidecarConfig,
         service: KnowledgeService,
-        control_store_path: Path,
-        verifier_key: bytes,
-        audit_period_key: bytes,
-        authorization_decider: AuthorizationDecider | None = None,
-        authorization_decider_factory: Callable[[ControlStore], AuthorizationDecider] | None = None,
-        pre_registered_clients: tuple[OAuthClientInformationFull, ...] = (),
-        enable_dcr: bool = False,
+        audit: AuditLogger | None = None,
+        connection_store: ControlStore | None = None,
+        **_legacy_options: object,
     ) -> "Sidecar":
-        if authorization_decider is not None and authorization_decider_factory is not None:
-            raise ValueError("provide one authorization decider source")
-        store = ControlStore(control_store_path, verifier_key=verifier_key)
-        audit = AuditLogger(store, period_key=audit_period_key)
-        if authorization_decider_factory is not None:
-            authorization_decider = authorization_decider_factory(store)
-        oauth = LocalOAuthProvider(
-            store,
-            OAuthProviderConfig(
-                issuer_url=config.canonical_origin,
-                resource_url=config.resource_url,
-                instance_id=config.instance_id,
-                runtime_id=config.runtime_id,
-                policy_version=config.policy_version,
-            ),
-            authorization_decider=authorization_decider,
+        """Build an SDK-backed Streamable HTTP application.
+
+        The active composition is anonymous loopback HTTP.  The optional
+        control-store objects record only connection/tool metadata; they do not
+        enable registration, tokens, authorization, or certificate handling.
+        """
+
+        app = build_transport_app(
+            service=service,
+            canonical_host=config.canonical_host,
+            canonical_origin=config.canonical_origin,
             audit=audit,
+            connection_store=connection_store,
         )
-        try:
-            for client in pre_registered_clients:
-                oauth.register_pre_registered(client)
-            app = build_transport_app(
-                provider=oauth,
-                service=service,
-                canonical_host=config.canonical_host,
-                canonical_origin=config.canonical_origin,
-                audit=audit,
-                enable_dcr=enable_dcr,
-            )
-        except Exception:
-            store.close()
-            raise
-        return cls(config=config, store=store, oauth=oauth, app=app)
+        return cls(config=config, app=app)
 
     def close(self) -> None:
-        self.store.close()
+        """Keep the lifecycle hook for callers that own the sidecar object."""
 
-    def run(self, *, ssl_context: ssl.SSLContext) -> None:
-        """Run only on the configured fixed port; socket failure never falls back."""
+    def run(self) -> None:
+        """Run plain HTTP on the configured loopback port; never fall back."""
 
         import uvicorn
 
@@ -150,12 +132,11 @@ class Sidecar:
             log_config=None,
             access_log=False,
             proxy_headers=False,
-            ssl_context_factory=lambda _config, _default: ssl_context,
         )
 
 
 def main() -> int:
     raise RuntimeError(
         "SAPD MCP Sidecar requires Supervisor composition with an explicit "
-        "KnowledgeService and platform SecretProvider"
+        "read-only KnowledgeService"
     )

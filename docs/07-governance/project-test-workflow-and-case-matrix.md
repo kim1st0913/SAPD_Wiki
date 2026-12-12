@@ -45,15 +45,19 @@
 | `delivery` | 是 | DMG / 5173 一致性、报告 manifest / 导出鉴权、离线前端包和产物验收行为回归，不构建 DMG |
 | `core-regressions` | 是 | 内容候选、内容发布、导入审批生命周期及 Electron 桌面壳层回归；包含在 `full` / `release-full` |
 | `dmg-build` | 是，但需显式授权 | `SAPD_WIKI_REBUILD_BACKEND=1 apps/macos/SAPDWiki/script/package_dmg.sh` |
-| `artifact-validation` | 是，但需先完成本轮 DMG 构建 | 使用同一 `SAPD_WIKI_BUILD_STAMP` 验证本轮双 DMG、挂载内容、签名、版本 / 平台 / 架构、当前源码 backend、严格空用户库、Runtime 构建标记、关键文件 hash 和 `--check-only` |
+| `artifact-validation` | 是，但需先完成本轮 DMG 构建 | 使用同一 `SAPD_WIKI_BUILD_STAMP` 验证本轮授权的 DMG、挂载内容、签名、版本 / 平台 / 架构、当前源码 backend、严格空用户库、Runtime 构建标记、关键文件 hash 和 `--check-only` |
 
-独立复验已有双变体构建产物时，必须显式复用构建时间戳：
+独立复验已有构建产物时，必须显式复用构建时间戳：
 
 ```bash
+# 双变体（默认）
 node scripts/run_project_test_suite.mjs --suite artifact-validation --include-dmg-build --build-stamp YYYYMMDD-HHMMSSZ
+
+# 仅验证当前发布合同授权的一个变体，示例为 no-license
+node scripts/run_project_test_suite.mjs --suite artifact-validation --variant no-license --include-dmg-build --build-stamp YYYYMMDD-HHMMSSZ
 ```
 
-也可通过 `SAPD_WIKI_BUILD_STAMP` 传入；只有同时包含 `dmg-build` 的链路才自动生成新时间戳。单变体复验按当前打包手册 5.4 逐项验收。现有 `artifact-validation` 和 `verify_mac_dmg_artifacts.py` 主入口固定检查双变体；`--variant=no-license` 仅适用于 staging 一致性审计，不能替代 DMG 实包验收。
+也可通过 `SAPD_WIKI_BUILD_STAMP` 传入。只有同时包含 `dmg-build` 的链路才自动生成新时间戳。单独选择 `artifact-validation` 时，`--include-dmg-build` 只启用实包验收，不会构建。单变体执行同一套逐包检查，双包代码和 Runtime 一致性比较只用于双变体验收。单跑 staging 审计仍不能替代 DMG 实包验收。
 
 查询可用套件：
 

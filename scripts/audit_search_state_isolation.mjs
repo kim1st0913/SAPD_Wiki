@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { hasSearchEntryScripts } from "./search_entry_scripts.mjs";
 import path from "node:path";
 
 const ROOT = process.cwd();
@@ -137,7 +138,7 @@ const checks = [
     id: "cache_version_bumped",
     ok:
       indexHtml.includes("viewModels.js?v=global-search-20260617-9") &&
-      indexHtml.includes("app.js?v=global-search-20260617-9") &&
+      hasSearchEntryScripts(indexHtml) &&
       indexHtml.includes("AppShell.js?v=global-search-20260617-9") &&
       indexHtml.includes("ApplicationSecurityLifecycle.js?v=global-search-20260617-9") &&
       indexHtml.includes("styles.css?v=global-search-20260617-9"),
@@ -433,7 +434,7 @@ const checks = [
       appJs.includes("function globalSearchVisibleDedupeKey") &&
       appJs.includes("function isLifecycleContainerSearchResult") &&
       appJs.includes("mergeGlobalSearchResults(indexedResults, buildGlobalSearchResults(query, resultLimit), query, resultLimit)") &&
-      indexHtml.includes("global-search-result-prune-20260703-1"),
+      hasSearchEntryScripts(indexHtml),
     message: "global search results must prune display duplicates and lifecycle parent fallback hits after API/fallback merge.",
   },
   {

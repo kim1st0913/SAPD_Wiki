@@ -4,7 +4,9 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 import time
+import unicodedata
 
 from typing import Any
 
@@ -23,19 +25,71 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .audit import AuditLogger
+from .audit import AuditEvent, AuditLogger
 from .auth import LocalOAuthProvider, SCOPE
+from .control_store import ControlStore
 from .mcp_tools import KnowledgeService, SERVER_INSTRUCTIONS, register_tools
+from .visual_limits import (
+    MAX_NATIVE_IMAGE_RESPONSE_BYTES,
+    MAX_NATIVE_VISUAL_BYTES,
+    MAX_RESPONSE_BYTES,
+)
 
 
 PROTOCOL_VERSION = "2025-11-25"
 ACCEPTED_PROTOCOL_VERSIONS = frozenset(SUPPORTED_PROTOCOL_VERSIONS)
 MAX_HEADER_BYTES = 8_192
 MAX_REQUEST_BYTES = 32_768
-MAX_RESPONSE_BYTES = 65_536
+_NATIVE_IMAGE_MIME_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/webp"}
+)
 MAX_CONCURRENT_REQUESTS = 4
 REQUEST_TIMEOUT_SECONDS = 30
 _PKCE_VERIFIER = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+
+
+def _is_bounded_native_image_response(response_body: bytes) -> bool:
+    """Allow one small, explicit MCP image block above the text response cap."""
+    if len(response_body) > MAX_NATIVE_IMAGE_RESPONSE_BYTES:
+        return False
+    try:
+        envelope = json.loads(response_body)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    result = envelope.get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return False
+    images = [
+        block
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "image"
+    ]
+    if len(images) != 1:
+        return False
+    image = images[0]
+    image_data = image.get("data")
+    if (
+        not isinstance(image_data, str)
+        or image.get("mimeType") not in _NATIVE_IMAGE_MIME_TYPES
+    ):
+        return False
+    try:
+        decoded = base64.b64decode(image_data, validate=True)
+    except (ValueError, base64.binascii.Error):
+        return False
+    if not 0 < len(decoded) <= MAX_NATIVE_VISUAL_BYTES:
+        return False
+    image.pop("data")
+    text_and_metadata = json.dumps(
+        envelope,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return len(text_and_metadata) <= MAX_RESPONSE_BYTES
 
 
 async def _json_response(
@@ -80,12 +134,16 @@ class TransportContractMiddleware:
         canonical_origin: str,
         concurrent_requests: int = MAX_CONCURRENT_REQUESTS,
         timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        connection_store: ControlStore | None = None,
+        audit: AuditLogger | None = None,
     ) -> None:
         self.app = app
         self.canonical_host = canonical_host
         self.canonical_origin = canonical_origin
         self._semaphore = anyio.Semaphore(concurrent_requests)
         self.timeout_seconds = timeout_seconds
+        self._connection_store = connection_store
+        self._audit = audit
 
     @staticmethod
     def _headers(scope: Scope) -> dict[str, str]:
@@ -93,6 +151,47 @@ class TransportContractMiddleware:
             key.decode("latin-1").lower(): value.decode("latin-1")
             for key, value in scope.get("headers", [])
         }
+
+    def _record_initialize(self, body: bytes, headers: dict[str, str]) -> None:
+        if self._connection_store is None:
+            return
+        try:
+            payload = json.loads(body.decode("utf-8"))
+            if not isinstance(payload, dict) or payload.get("method") != "initialize":
+                return
+            params = payload.get("params")
+            params = params if isinstance(params, dict) else {}
+            client_info = params.get("clientInfo")
+            client_info = client_info if isinstance(client_info, dict) else {}
+
+            def safe_text(value: object) -> str | None:
+                if not isinstance(value, str):
+                    return None
+                normalized = unicodedata.normalize("NFKC", value).strip()
+                if any(unicodedata.category(character) == "Cc" for character in normalized):
+                    return None
+                return normalized[:128] or None
+
+            connection_id = self._connection_store.save_observed_connection(
+                client_name=safe_text(client_info.get("name")),
+                client_version=safe_text(client_info.get("version")),
+                protocol_version=safe_text(
+                    params.get("protocolVersion") or headers.get("mcp-protocol-version")
+                ),
+            )
+            if self._audit is not None:
+                self._audit.record(
+                    AuditEvent(
+                        event_type="CONNECTION_INITIALIZED",
+                        client_id=connection_id,
+                        result_code="OK",
+                        correlation_id=secrets.token_urlsafe(18),
+                        versions={},
+                    )
+                )
+        except Exception:
+            # Connection diagnostics must never change the MCP protocol result.
+            return
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -107,9 +206,9 @@ class TransportContractMiddleware:
                 scope, receive, send, 431, {"error": "REQUEST_HEADERS_TOO_LARGE"}
             )
             return
-        if scope.get("scheme") != "https":
+        if scope.get("scheme") != "http":
             await _json_response(
-                scope, receive, send, 400, {"error": "TLS_REQUIRED"}
+                scope, receive, send, 400, {"error": "LOOPBACK_HTTP_REQUIRED"}
             )
             return
         if headers.get("host") != self.canonical_host:
@@ -180,33 +279,46 @@ class TransportContractMiddleware:
                 return message
             return {"type": "http.disconnect"}
 
+        if path == "/mcp":
+            raw_body = b"".join(
+                message.get("body", b"")
+                for message in body_messages
+                if message.get("type") == "http.request"
+            )
+            self._record_initialize(raw_body, headers)
+
         if path != "/mcp":
             await self.app(scope, replay_receive, send)
-            return
-        if self._semaphore.value == 0:
-            await _json_response(
-                scope, replay_receive, send, 429, {"error": "RATE_LIMITED"}
-            )
             return
         response_start: Message | None = None
         response_body = bytearray()
         response_finished = False
         response_overflow = False
+        response_hard_overflow = False
 
         async def limited_send(message: Message) -> None:
             nonlocal response_start, response_finished, response_overflow
+            nonlocal response_hard_overflow
             if message["type"] == "http.response.start":
                 response_start = message
                 return
             if message["type"] != "http.response.body":
                 return
-            response_body.extend(message.get("body", b""))
-            if len(response_body) > MAX_RESPONSE_BYTES:
-                response_overflow = True
+            chunk = message.get("body", b"")
+            if len(response_body) + len(chunk) > MAX_NATIVE_IMAGE_RESPONSE_BYTES:
+                response_hard_overflow = True
+                response_body.clear()
+            elif not response_hard_overflow:
+                response_body.extend(chunk)
+                if len(response_body) > MAX_RESPONSE_BYTES:
+                    response_overflow = True
             if message.get("more_body", False):
                 return
             response_finished = True
-            if response_overflow:
+            if response_hard_overflow or (
+                response_overflow
+                and not _is_bounded_native_image_response(bytes(response_body))
+            ):
                 await _json_response(
                     scope,
                     replay_receive,
@@ -233,9 +345,9 @@ class TransportContractMiddleware:
                 }
             )
 
-        async with self._semaphore:
-            try:
-                with anyio.fail_after(self.timeout_seconds):
+        try:
+            with anyio.fail_after(self.timeout_seconds):
+                async with self._semaphore:
                     await self.app(scope, replay_receive, limited_send)
                     if not response_finished:
                         await _json_response(
@@ -245,10 +357,10 @@ class TransportContractMiddleware:
                             500,
                             {"error": "TRANSPORT_RESPONSE_INCOMPLETE"},
                         )
-            except TimeoutError:
-                await _json_response(
-                    scope, replay_receive, send, 504, {"error": "REQUEST_TIMEOUT"}
-                )
+        except TimeoutError:
+            await _json_response(
+                scope, replay_receive, send, 504, {"error": "REQUEST_TIMEOUT"}
+            )
 
 
 def _remap_oauth_routes(
@@ -498,48 +610,60 @@ def _remap_oauth_routes(
 
 def build_transport_app(
     *,
-    provider: LocalOAuthProvider,
     service: KnowledgeService,
     canonical_host: str,
     canonical_origin: str,
+    provider: LocalOAuthProvider | None = None,
     audit: AuditLogger | None = None,
+    connection_store: ControlStore | None = None,
     enable_dcr: bool = False,
 ) -> Starlette:
-    auth_settings = AuthSettings(
-        issuer_url=provider.config.issuer_url,
-        resource_server_url=provider.config.resource_url,
-        required_scopes=[SCOPE],
-        client_registration_options=ClientRegistrationOptions(
-            enabled=enable_dcr,
-            valid_scopes=[SCOPE],
-            default_scopes=[SCOPE],
-        ),
-        revocation_options=RevocationOptions(enabled=True),
-    )
-    server = FastMCP(
-        name="SAPD Wiki",
-        instructions=SERVER_INSTRUCTIONS,
-        host="127.0.0.1",
-        port=int(canonical_host.rsplit(":", 1)[1]),
-        streamable_http_path="/mcp",
-        json_response=True,
-        stateless_http=True,
-        auth=auth_settings,
-        auth_server_provider=provider,
-        transport_security=TransportSecuritySettings(
+    """Build the bounded Streamable HTTP app.
+
+    The current v2 composition is anonymous loopback HTTP.  The legacy
+    provider branch remains available only to isolated historical callers; it
+    does not enter the v2 Sidecar composition.
+    """
+    fastmcp_kwargs: dict[str, Any] = {
+        "name": "SAPD Wiki",
+        "instructions": SERVER_INSTRUCTIONS,
+        "host": "127.0.0.1",
+        "port": int(canonical_host.rsplit(":", 1)[1]),
+        "streamable_http_path": "/mcp",
+        "json_response": True,
+        "stateless_http": True,
+        "transport_security": TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=[canonical_host],
             allowed_origins=[canonical_origin],
         ),
-    )
+    }
+    if provider is not None:
+        auth_settings = AuthSettings(
+            issuer_url=provider.config.issuer_url,
+            resource_server_url=provider.config.resource_url,
+            required_scopes=[SCOPE],
+            client_registration_options=ClientRegistrationOptions(
+                enabled=enable_dcr,
+                valid_scopes=[SCOPE],
+                default_scopes=[SCOPE],
+            ),
+            revocation_options=RevocationOptions(enabled=True),
+        )
+        fastmcp_kwargs["auth"] = auth_settings
+        fastmcp_kwargs["auth_server_provider"] = provider
+    server = FastMCP(**fastmcp_kwargs)
     register_tools(server, service, audit=audit)
     app = server.streamable_http_app()
-    _remap_oauth_routes(app, provider, enable_dcr=enable_dcr)
+    if provider is not None:
+        _remap_oauth_routes(app, provider, enable_dcr=enable_dcr)
+        app.state.oauth_provider = provider
     app.state.fastmcp = server
-    app.state.oauth_provider = provider
     app.add_middleware(
         TransportContractMiddleware,
         canonical_host=canonical_host,
         canonical_origin=canonical_origin,
+        connection_store=connection_store,
+        audit=audit,
     )
     return app

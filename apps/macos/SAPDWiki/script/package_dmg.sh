@@ -9,7 +9,7 @@ RELEASES_DIR="${SAPD_WIKI_RELEASES_DIR:-$DIST_DIR/releases}"
 PACKAGE_WORK_DIR="${SAPD_WIKI_PACKAGE_WORK_DIR:-$APP_ROOT/.build/packaging}"
 APP_NAME="SAPD Wiki"
 APP_BUNDLE="$PACKAGE_WORK_DIR/$APP_NAME.app"
-APP_VERSION="${SAPD_WIKI_APP_VERSION:-0.4.2}"
+APP_VERSION="${SAPD_WIKI_APP_VERSION:-0.4.3}"
 export SAPD_WIKI_DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-$APP_VERSION}"
 BUILD_STAMP="${SAPD_WIKI_BUILD_STAMP:-$(date -u +%Y%m%d-%H%M%SZ)}"
 ARCH="$(uname -m)"
@@ -263,28 +263,28 @@ write_readme() {
 
 ## MCP 配置说明
 
+### 当前生效契约（2026-09-20）
+
+SAPD Wiki MCP 只在本机 `127.0.0.1` 提供标准 Streamable HTTP，固定地址为
+`http://127.0.0.1:28775/mcp`，不使用证书、OAuth、Token、客户端注册或额外认证。
+设置页可复制以下 WorkBuddy 配置：
+
+```json
+{"mcpServers":{"sapd-wiki":{"url":"http://127.0.0.1:28775/mcp"}}}
+```
+
 ### 首次启用
 
 1. 保持 SAPD Wiki App 正在运行，打开系统菜单“SAPD Wiki > 系统设置...”，进入“AI功能集成”。
-2. 按页面提示建立本机安全连接。首次建立或轮换证书时，macOS 可能要求确认当前用户证书信任。
-3. 点击“启动 MCP”，等待页面状态变为已就绪。端口只能在 MCP 停止时修改。
-4. 点击“复制连接配置”。客户端配置应为：
-   - 名称：\`SAPD Wiki\`
-   - 类型：\`流式 HTTP\`（Streamable HTTP）
-   - URL：使用设置页显示的完整 \`https://127.0.0.1:<端口>/mcp\`
-   - Bearer Token：留空
-   - Headers：留空
-5. 在支持远程 MCP / Streamable HTTP 的客户端中添加该配置，并发起 OAuth 登录。不要手工生成或粘贴 Token。
-6. 客户端发起授权后，返回 SAPD Wiki 的“AI功能集成”页面，核对客户端名称、回调地址和只读范围，然后点击允许。
-7. 授权完成后，客户端应能看到五个只读工具：\`search_knowledge\`、\`get_knowledge_object\`、\`get_related_knowledge\`、\`get_evidence\`、\`get_knowledge_version\`。
+2. 点击“启动 MCP”，等待页面状态变为已就绪；端口固定为 28775，发生冲突时页面会明确提示。
+3. 点击“复制连接地址”或“复制 WorkBuddy 配置”，将地址交给客户端。客户端字段兼容性未在此环境实测，请以客户端自身的导入结果为准。
+4. 服务提供五个只读工具：\`search_knowledge\`、\`get_knowledge_object\`、\`get_related_knowledge\`、\`get_source_evidence\`、\`get_knowledge_version\`。
 
 ### MCP 数据与排障
 
 - MCP 地址只监听本机 \`127.0.0.1\`，SAPD Wiki App 退出后 MCP 服务也会停止。
-- MCP 控制库位于 \`<所选父级保存位置>/SAPDWiki/Runtime/data/mcp/runtime/control/control.sqlite3\`，与用户数据库分离；不要手工修改或发送该目录。
-- 本机证书材料位于 \`Runtime/data/mcp/certificates\`，私密材料由当前用户 Keychain 保护，不应复制到其他电脑。
-- 如果连接失败，先确认 App 与 MCP 均在运行，再在设置页执行连接检查；修改端口、修复证书或撤销客户端后，重启对应 MCP 客户端。
-- Access Token 默认有效 1 小时；Refresh Token 默认有效 30 天并执行轮换与复用检测。客户端应通过 OAuth 自动刷新，不应保存明文 Token。
+- MCP 控制状态位于 \`<所选父级保存位置>/SAPDWiki/Runtime/data/mcp/runtime\`，与用户数据库分离；不要手工修改或发送该目录。
+- 如果连接失败，先确认 App 与 MCP 均在运行，再在设置页执行检查；端口冲突不会静默换端口。
 
 README
 
@@ -431,12 +431,13 @@ write_runtime_readme() {
 
 ## MCP 配置说明
 
-1. 在 App 的“系统设置 > AI功能集成”中建立本机安全连接并启动 MCP。
-2. 使用设置页“复制连接配置”得到实际地址；客户端类型选择 Streamable HTTP，URL 为 \`https://127.0.0.1:<端口>/mcp\`，Bearer Token 与 Headers 均留空。
-3. 客户端发起 OAuth 后，返回 App 设置页确认只读授权。授权完成后应出现 \`search_knowledge\`、\`get_knowledge_object\`、\`get_related_knowledge\`、\`get_evidence\`、\`get_knowledge_version\` 五个工具。
-4. MCP 控制状态位于 \`data/mcp/runtime\`，证书材料位于 \`data/mcp/certificates\`；它们与 \`data/user/sapd_wiki_user.sqlite3\` 分离，升级 Runtime 时保留。
-5. MCP 仅监听本机 \`127.0.0.1\`。连接失败时，先确认 App 与 MCP 正在运行，再检查证书、端口和客户端授权状态。
-6. 不要手工配置 Bearer Token，不要发送 \`data/mcp\` 目录。Access Token 默认 1 小时，Refresh Token 默认 30 天并自动轮换。
+1. 在 App 的“系统设置 > AI功能集成”中启动 MCP；地址固定为 \`http://127.0.0.1:28775/mcp\`。
+2. 使用设置页“复制连接地址”或“复制 WorkBuddy 配置”。配置内容为：
+
+   \`{"mcpServers":{"sapd-wiki":{"url":"http://127.0.0.1:28775/mcp"}}}\`
+
+3. MCP 仅监听本机 \`127.0.0.1\`，不使用证书、OAuth、Token、客户端注册或额外认证。
+4. MCP 控制状态位于 \`data/mcp/runtime\`，与 \`data/user/sapd_wiki_user.sqlite3\` 分离；连接失败时先检查 App、MCP 服务和端口冲突。
 
 README
 

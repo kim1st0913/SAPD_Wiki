@@ -987,6 +987,7 @@ def insert_document(
             "ocr_policy",
             "logical_file_name",
             "sha256",
+            "method_units",
         }
     }
     if document["format"] == "drawio":
@@ -1158,6 +1159,167 @@ def insert_document(
         )
 
 
+def method_unit_fragment(
+    document: dict[str, Any], unit: dict[str, Any],
+    source_fragments: dict[str, Fragment], ordinal: int,
+) -> Fragment:
+    """Compile version-bound source structure, never a consulting answer.
+
+    Candidate creation is not semantic approval. The publisher separately
+    requires a content-owner attestation bound to this exact structure.
+    """
+    structure = unit["structure"]
+    if structure.get("schema_version") != "method-unit-v1":
+        raise ValueError("METHOD_UNIT_SCHEMA")
+    if structure.get("source_sha256") != document["sha256"]:
+        raise ValueError("METHOD_UNIT_SOURCE_VERSION")
+    for key in ("method_id", "unit_key"):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", structure.get(key, "")):
+            raise ValueError(f"METHOD_UNIT_ID:{key}")
+    for key in ("title", "method_version"):
+        if not isinstance(structure.get(key), str) or not structure[key].strip():
+            raise ValueError(f"METHOD_UNIT_REQUIRED:{key}")
+    coverage = structure["coverage"]
+    if not isinstance(coverage.get("complete_method"), bool) or not coverage.get("scope"):
+        raise ValueError("METHOD_UNIT_COVERAGE")
+    parent = structure["parent"]
+    if not parent.get("key") or not parent.get("title"):
+        raise ValueError("METHOD_UNIT_PARENT")
+    sources = structure["sources"]
+    if not sources or len({s["ref"] for s in sources}) != len(sources):
+        raise ValueError("METHOD_UNIT_SOURCE_SET")
+    source_refs = {s["ref"] for s in sources}
+    for source in sources:
+        original = source_fragments.get(source["ref"])
+        if (original is None or original.extraction_status == "method_structure_v1"
+                or original.source_locator != source["locator"] or not source.get("label")):
+            raise ValueError("METHOD_UNIT_SOURCE_LOCATION")
+    steps = structure["steps"]
+    step_keys = {s["key"] for s in steps}
+    if not steps or len(step_keys) != len(steps) or set(coverage["included_steps"]) != step_keys:
+        raise ValueError("METHOD_UNIT_STEP_COVERAGE")
+    lines = [structure["title"], f"所属：{parent['title']}",
+             f"方法版本：{structure['method_version']}",
+             "来源性质：受控派生方法结构；不替代原文。",
+             f"覆盖范围：{coverage['scope']}",
+             "整方法覆盖：" + ("完整" if coverage["complete_method"] else "部分")]
+    overview = structure.get("overview", {})
+    if overview:
+        if overview.get("source_ref") not in source_refs:
+            raise ValueError("METHOD_UNIT_OVERVIEW_SOURCE")
+        lines.extend([f"目的：{overview['purpose']}",
+                      f"阶段产出：{'；'.join(overview['outputs'])}",
+                      f"周期：{overview['period']}"])
+    for step in steps:
+        if step.get("parent_key") != parent["key"] or not step.get("title") or not step.get("views"):
+            raise ValueError("METHOD_UNIT_STEP_PARENT")
+        lines.append(f"\n{step['key']} {step['title']}（所属：{parent['title']}）")
+        for view in step["views"]:
+            if view.get("source_ref") not in source_refs or not view.get("fields"):
+                raise ValueError("METHOD_UNIT_VIEW_SOURCE")
+            lines.append(f"来源表达：{view['label']} [{view['source_ref']}]")
+            names = set()
+            for field in view["fields"]:
+                values = field.get("values")
+                if (not field.get("name") or field["name"] in names
+                        or not isinstance(values, list) or not values
+                        or any(not isinstance(v, str) or not v.strip() for v in values)):
+                    raise ValueError("METHOD_UNIT_FIELD")
+                names.add(field["name"])
+                lines.append(f"{field['name']}：{'；'.join(values)}")
+    for dep in structure.get("dependencies", []):
+        if (dep["from_step"] not in step_keys or dep["to_step"] not in step_keys
+                or not dep.get("source_refs") or not set(dep["source_refs"]) <= source_refs):
+            raise ValueError("METHOD_UNIT_DEPENDENCY")
+        lines.append(f"步骤衔接：{dep['from_step']} → {dep['to_step']}：{dep['artifact']}")
+    for external in structure.get("external_inputs", []):
+        if not external.get("source_refs") or not set(external["source_refs"]) <= source_refs:
+            raise ValueError("METHOD_UNIT_EXTERNAL_SOURCE")
+        lines.append(f"外部输入（不展开上游方法）：{external['name']}")
+    lines.extend(f"限制：{value}" for value in structure.get("limitations", []))
+    lines.extend(f"来源：{s['label']} [{s['ref']}] ({s['locator']})" for s in sources)
+    revision = sha256_bytes(json_text(structure).encode("utf-8"))
+    approval = unit.get("approval", {"status": "pending"})
+    if approval.get("status") not in {"pending", "approved"}:
+        raise ValueError("METHOD_UNIT_APPROVAL_STATUS")
+    if approval["status"] == "approved":
+        if (approval.get("structure_sha256") != revision
+                or approval.get("source_sha256") != document["sha256"]
+                or set(approval.get("source_refs", [])) != source_refs
+                or approval.get("reviewer_role") != "content_owner"
+                or not approval.get("reviewer") or not approval.get("approved_at")):
+            raise ValueError("METHOD_UNIT_APPROVAL_BINDING")
+    summary = {
+        "method_id": structure["method_id"], "method_version": structure["method_version"],
+        "unit_key": structure["unit_key"], "revision": revision,
+        "authority": "source_bound_derivative", "approval_status": approval["status"],
+        "coverage": coverage,
+    }
+    fragment = Fragment(
+        stable_ref=f"{document['stable_ref']}:method:{revision}:unit:{structure['unit_key']}",
+        fragment_type="markdown_section", ordinal=ordinal, title=structure["title"],
+        body="\n".join(lines), notes="各来源表达分别保留，不自动合并输入或推断未知事实。",
+        source_locator=";".join(s["locator"] for s in sources),
+        extraction_status="method_structure_v1",
+        metadata={"method_unit": summary, "method_structure": structure, "approval": approval},
+    )
+    # Leave room for the existing Detail envelope and original-asset links.
+    # Both representations count; neither is silently truncated.
+    payload = json_text({
+        "description": fragment.body, "notes": fragment.notes,
+        "business_metadata": fragment.metadata, "method_unit": summary,
+        "canonical_ref": fragment.stable_ref, "display_name": fragment.title,
+        "parent_ref": document["stable_ref"], "parent_name": document["business_title"],
+    })
+    if len(payload) > 12000 or len(payload.encode("utf-8")) > 48000:
+        raise ValueError("METHOD_UNIT_BUDGET")
+    return fragment
+
+
+def insert_method_units(
+    connection: sqlite3.Connection, document: dict[str, Any], timestamp: str,
+) -> None:
+    """Append bounded derived units to existing content tables only."""
+    units = document.get("method_units", [])
+    if not units:
+        return
+    rows = connection.execute(
+        "SELECT * FROM content_fragments WHERE document_id=? ORDER BY ordinal",
+        (stable_id(document["stable_ref"]),),
+    ).fetchall()
+    sources = {row["stable_ref"]: Fragment(**{
+        key: row[key] for key in ("stable_ref", "fragment_type", "ordinal", "title", "body",
+                                 "notes", "source_locator", "extraction_status")
+    }) for row in rows}
+    ordinal = max((f.ordinal for f in sources.values()), default=0)
+    keys = [u["structure"]["unit_key"] for u in units]
+    if len(set(keys)) != len(keys):
+        raise ValueError("METHOD_UNIT_DUPLICATE_CURRENT_UNIT")
+    for offset, unit in enumerate(units, 1):
+        fragment = method_unit_fragment(document, unit, sources, ordinal + offset)
+        connection.execute(
+            """INSERT INTO content_fragments
+            (id,stable_ref,document_id,fragment_type,ordinal,title,body,notes,source_locator,
+             extraction_status,content_hash,metadata_json,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (stable_id(fragment.stable_ref), fragment.stable_ref, stable_id(document["stable_ref"]),
+             fragment.fragment_type, fragment.ordinal, fragment.title, fragment.body, fragment.notes,
+             fragment.source_locator, fragment.extraction_status, content_hash(fragment),
+             json_text(fragment.metadata), timestamp, timestamp),
+        )
+        # No new contains rows: preserve the original document directory contract.
+        for source in unit["structure"]["sources"]:
+            connection.execute(
+                """INSERT INTO content_source_evidence
+                (id,target_ref,source_asset_hash,source_locator,extraction_method,evidence_hash,
+                 metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?)""",
+                (stable_id(f"method-evidence:{fragment.stable_ref}:{source['ref']}"),
+                 fragment.stable_ref, document["sha256"], source["locator"],
+                 "method_structure_v1", fragment.metadata["method_unit"]["revision"],
+                 json_text({"source_ref": source["ref"], "label": source["label"]}), timestamp),
+            )
+
+
 def reset_and_import_query_content(
     connection: sqlite3.Connection,
     manifest: dict[str, Any],
@@ -1192,6 +1354,7 @@ def reset_and_import_query_content(
                 review_manifest,
                 timestamp,
             )
+            insert_method_units(connection, document, timestamp)
         for binding in manual_bindings:
             columns = list(binding)
             connection.execute(

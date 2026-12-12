@@ -1311,6 +1311,71 @@
         .shell {
           min-width: 980px;
         }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .shell {
+          width: 100%;
+          min-width: 0;
+          padding: 10px;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .glass-window,
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .topbar,
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .canvas-shell,
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-panel,
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-iframe-frame {
+          min-width: 0;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .topbar {
+          grid-template-columns: minmax(0, 1fr);
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .topbar > div,
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .stats {
+          min-width: 0;
+          width: 100%;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .stats {
+          max-width: none;
+          justify-content: flex-start;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-tabbar {
+          display: flex;
+          width: 100%;
+          max-width: 100%;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-iframe-frame {
+          width: 100%;
+          max-width: 100%;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .shell {
+          height: auto;
+          min-height: 100vh;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .glass-window {
+          height: auto;
+          min-height: calc(100vh - 20px);
+          grid-template-rows: auto auto;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .canvas-shell {
+          height: auto;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-panel[data-demo-panel="dashboard-home"].is-active {
+          height: 640px;
+          min-height: 640px;
+        }
+
+        body:has(.demo-panel[data-demo-panel="dashboard-home"].is-active) .demo-panel[data-demo-panel="dashboard-home"].is-active .demo-iframe-frame {
+          height: 100%;
+          min-height: 640px;
+        }
       }
 
       .vertical-demo-frame,
@@ -5356,6 +5421,7 @@
             <button class="demo-tab" type="button" data-demo-tab="capability-hierarchy">能力层级总览</button>
             <button class="demo-tab" type="button" data-demo-tab="workbench-module">工作台设计</button>
             <button class="demo-tab" type="button" data-demo-tab="vertical">纵向流试验</button>
+            <button class="demo-tab" type="button" data-demo-tab="dashboard-home">首页 Dashboard</button>
           </nav>
 
           <section class="demo-panel is-active" data-demo-panel="color-system">
@@ -6456,6 +6522,16 @@
               title="信息化对象安全技术纵向流 demo"
             ></iframe>
           </section>
+
+          <section class="demo-panel" data-demo-panel="dashboard-home" aria-hidden="true">
+            <iframe
+              class="demo-iframe-frame"
+              src="about:blank"
+              data-dashboard-home-src="./dashboard-home-demo.html"
+              title="SAPD Wiki 首页 Dashboard 独立 UI Demo"
+              loading="lazy"
+            ></iframe>
+          </section>
         </main>
       </div>
     </div>
@@ -6693,6 +6769,7 @@
       const tabButtons = Array.from(document.querySelectorAll("[data-demo-tab]"));
       const demoPanels = Array.from(document.querySelectorAll("[data-demo-panel]"));
       const demoPanelIds = new Set(demoPanels.map((panel) => panel.dataset.demoPanel).filter(Boolean));
+      const dashboardHomeFrame = document.querySelector("[data-dashboard-home-src]");
       const funnelBoard = document.getElementById("funnelBoard");
       const funnelViewport = document.getElementById("funnelViewport");
       const funnelEdgeLayer = document.getElementById("funnelEdgeLayer");
@@ -8321,6 +8398,12 @@
           hideNodeFulltext();
         } else if (tabName === "environment-stats" || tabName === "subcategory-stats") {
           hideNodeFulltext();
+        } else if (tabName === "dashboard-home") {
+          hideNodeFulltext();
+          if (dashboardHomeFrame && dashboardHomeFrame.dataset.dashboardHomeLoaded !== "true") {
+            dashboardHomeFrame.src = dashboardHomeFrame.dataset.dashboardHomeSrc;
+            dashboardHomeFrame.dataset.dashboardHomeLoaded = "true";
+          }
         } else {
           scheduleDrawEdges();
         }

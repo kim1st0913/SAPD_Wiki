@@ -1816,6 +1816,77 @@ class BundleRuntime:
         return path
 
 
+def runtime_frontend_data_root(runtime: BundleRuntime) -> Path:
+    """Resolve the bundle's configured frontend data root once."""
+
+    return (runtime.frontend_dir / "public" / "data").resolve()
+
+
+def lifecycle_projection_paths(runtime: BundleRuntime) -> tuple[Path, Path]:
+    frontend_data_root = runtime_frontend_data_root(runtime)
+    return (
+        frontend_data_root / "lifecycle-knowledge.json",
+        frontend_data_root / "lifecycle-workbench.json",
+    )
+
+
+def content_supplemental_path(runtime: BundleRuntime) -> Path:
+    return runtime_frontend_data_root(runtime) / "content-supplemental-projection.v1.json"
+
+
+def content_supplemental_content_roots(runtime: BundleRuntime) -> dict[str, Path]:
+    """Expose only existing, named source roots to the read-only overlay."""
+
+    candidates = {
+        "frontend_data": (
+            runtime.frontend_dir / "public" / "data",
+            runtime.root / "frontend" / "capability-browser" / "public" / "data",
+        ),
+        "frontend_assets": (
+            runtime.frontend_dir / "assets",
+            runtime.root / "frontend" / "capability-browser" / "assets",
+        ),
+        "raw_samples": (runtime.root / "data" / "raw-samples",),
+    }
+    roots: dict[str, Path] = {}
+    for name, options in candidates.items():
+        for candidate in options:
+            if candidate.is_dir() and not candidate.is_symlink():
+                roots[name] = candidate.resolve(strict=True)
+                break
+    return roots
+
+
+def create_mcp_supervisor(
+    runtime: BundleRuntime,
+    *,
+    mcp_runtime_root: Path,
+    certificate_identity_root: Path,
+    certificate_profile: str,
+) -> Any:
+    lifecycle_projection_path, lifecycle_workbench_path = lifecycle_projection_paths(runtime)
+    return projection_api.DevSidecarSupervisor(
+        configured_port=28775,
+        runtime_root=mcp_runtime_root,
+        cleanup_on_close=False,
+        python_executable=Path(sys.executable),
+        base_database=runtime.base_db.resolve(),
+        content_asset_db=(
+            runtime.content_asset_db.resolve()
+            if runtime.content_asset_db is not None
+            else None
+        ),
+        lifecycle_projection_path=lifecycle_projection_path,
+        lifecycle_workbench_path=lifecycle_workbench_path,
+        content_supplemental_path=content_supplemental_path(runtime),
+        content_supplemental_content_roots=content_supplemental_content_roots(runtime),
+        certificate_identity_root=certificate_identity_root,
+        platform_integration_enabled=True,
+        auto_restore_enabled=True,
+        certificate_profile=certificate_profile,
+    )
+
+
 def configure_projection_api(runtime: BundleRuntime) -> None:
     if projection_api is None:
         runtime.logger.write("warning", "projection api module unavailable", error=projection_api_import_error)
@@ -1836,7 +1907,7 @@ def configure_projection_api(runtime: BundleRuntime) -> None:
 
     projection_api.PROJECT_ROOT = runtime.root.resolve()
     projection_api.resolve_project_path = resolve_runtime_project_path
-    frontend_data_root = (runtime.frontend_dir / "public" / "data").resolve()
+    frontend_data_root = runtime_frontend_data_root(runtime)
     if hasattr(projection_api, "configure_runtime_paths"):
         projection_api.configure_runtime_paths(
             base_db=runtime.base_db.resolve(),
@@ -1851,7 +1922,7 @@ def configure_projection_api(runtime: BundleRuntime) -> None:
             export_dir=runtime.export_dir.resolve(),
             import_dir=runtime.import_dir.resolve(),
             app_data_root=runtime.root.parent.resolve(),
-            app_version=str(runtime.manifest.get("app_version") or "0.4.2"),
+            app_version=str(runtime.manifest.get("app_version") or "0.4.3"),
             runtime_label="bundle",
         )
     else:
@@ -2073,7 +2144,7 @@ def build_handler(
                 self.send_json(
                     503,
                     {
-                        "contract_version": "sapd-mcp-control-v1",
+                        "contract_version": "sapd-mcp-control-v2",
                         "error": {
                             "code": "SUPERVISOR_UNAVAILABLE",
                             "message": "The MCP supervisor is unavailable.",
@@ -2094,7 +2165,7 @@ def build_handler(
                 self.send_json(
                     413 if length > body_limit else 400,
                     {
-                        "contract_version": "sapd-mcp-control-v1",
+                        "contract_version": "sapd-mcp-control-v2",
                         "error": {
                             "code": "INVALID_REQUEST",
                             "message": (
@@ -2659,25 +2730,26 @@ def run_server(
             )
             return 2
         if os.name == "nt":
-            mcp_runtime_root, certificate_identity_root = (
-                windows_packaged_mcp_roots()
-            )
+            mcp_runtime_root, certificate_identity_root = windows_packaged_mcp_roots()
             certificate_profile = "app"
         else:
             mcp_root = runtime.root / "data" / "mcp"
             mcp_runtime_root = mcp_root / "runtime"
             certificate_identity_root = mcp_root / "certificates"
             certificate_profile = "dev"
-        mcp_port = int(runtime.config.get("mcp_port", 28775))
-        mcp_supervisor = projection_api.DevSidecarSupervisor(
-            configured_port=mcp_port,
-            runtime_root=mcp_runtime_root,
-            cleanup_on_close=False,
-            python_executable=Path(sys.executable),
-            base_database=runtime.base_db.resolve(),
+        configured_mcp_port = int(runtime.config.get("mcp_port", 28775))
+        if configured_mcp_port != 28775:
+            logger.write(
+                "error",
+                "MCP product port is fixed",
+                configured_port=configured_mcp_port,
+                required_port=28775,
+            )
+            return 2
+        mcp_supervisor = create_mcp_supervisor(
+            runtime,
+            mcp_runtime_root=mcp_runtime_root,
             certificate_identity_root=certificate_identity_root,
-            platform_integration_enabled=True,
-            auto_restore_enabled=True,
             certificate_profile=certificate_profile,
         )
         mcp_control_api = projection_api.build_dev_control_api(

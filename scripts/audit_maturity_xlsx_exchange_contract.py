@@ -47,10 +47,10 @@ def scored_entries(template: dict) -> list[dict]:
         {
             "scoreItemId": item["id"],
             "isApplicable": True,
-            "elements": {"organization": "L2", "process": "L2", "tool": "L2", "data": "L2"},
+            "elements": {key: (list(item.get("allowedLevels") or ("L1", "L2", "L3", "L4", "L5"))[1] if len(list(item.get("allowedLevels") or ("L1", "L2", "L3", "L4", "L5"))) > 2 else list(item.get("allowedLevels") or ("L1", "L2", "L3", "L4", "L5"))[0]) for key in ("organization", "process", "tool", "data")},
             "dimensionNotes": {"organization": "当前组织说明", "process": "当前流程说明", "tool": "当前工具说明", "data": "当前数据说明"},
             "reviewElements": {},
-            "targetElements": {"organization": "L3", "process": "L4", "tool": "L3", "data": "L4"},
+            "targetElements": {key: list(item.get("allowedLevels") or ("L1", "L2", "L3", "L4", "L5"))[-1] for key in ("organization", "process", "tool", "data")},
             "targetDimensionNotes": {"organization": "目标组织说明", "process": "目标流程说明", "tool": "目标工具说明", "data": "目标数据说明"},
             "status": "scored",
         }
@@ -109,7 +109,9 @@ def main() -> int:
     score_import = import_maturity_score_exchange({"project": project, "template": template, "scoreEntries": [], "exchange": score_export["package"]})
     require(score_import["ok"] and score_import["batch"]["status"] == "success" and score_import["batch"]["successCount"] == template["stats"]["scoreItems"], "complete score XLSX must import every assessment point")
     first_round_trip = next(item for item in score_import["scoreEntries"] if item["scoreItemId"] == template["scoreItems"][0]["id"])
-    require(first_round_trip["targetElements"] == {"organization": "L3", "process": "L4", "tool": "L3", "data": "L4"} and first_round_trip["targetDimensionNotes"]["data"] == "目标数据说明" and first_round_trip["dimensionNotes"]["organization"] == "当前组织说明", "score XLSX must round-trip four current/target dimensions and their explanations")
+    first_allowed_levels = list(template["scoreItems"][0].get("allowedLevels") or ("L1", "L2", "L3", "L4", "L5"))
+    expected_first_target = {key: first_allowed_levels[-1] for key in ("organization", "process", "tool", "data")}
+    require(first_round_trip["targetElements"] == expected_first_target and first_round_trip["targetDimensionNotes"]["data"] == "目标数据说明" and first_round_trip["dimensionNotes"]["organization"] == "当前组织说明", "score XLSX must round-trip four current/target dimensions and their explanations")
     def make_first_target_equal_current(value):
         sheet = value["评估模板"]
         for current_column, target_column in zip(("I", "J", "K", "L"), ("Q", "R", "S", "T"), strict=True):

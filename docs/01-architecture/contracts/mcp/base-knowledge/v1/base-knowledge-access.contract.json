@@ -9,6 +9,7 @@
     "table": "knowledge_items",
     "row_eligibility": "all_rows_with_stable_ref",
     "search_fields": [
+      "stable_ref",
       "title",
       "code",
       "description",
@@ -21,10 +22,31 @@
       "code",
       "title",
       "description",
+      "definition",
       "category",
       "status",
-      "business_metadata"
-    ]
+      "business_metadata",
+      "hierarchy"
+    ],
+    "supplemental_projection": {
+      "object_type": "lifecycle_policy_row",
+      "canonical_ref_namespace": "base:derived_lifecycle_policy:",
+      "source": "existing_page_projection",
+      "primary_package": "lifecycle-knowledge.json",
+      "consistency_package": "lifecycle-workbench.json",
+      "approval_status": "not_asserted",
+      "payload_field": "business_metadata.lifecycle_projection",
+      "base_identity_authority": "knowledge_items.lifecycle_process",
+      "fallback": "base_only_with_reason_when_missing_invalid_or_identity_mismatch"
+    },
+    "derived_activity_projection": {
+      "object_type": "lifecycle_activity",
+      "canonical_ref_namespace": "base:derived_lifecycle_activity:",
+      "source": "base_lifecycle_process_original_business_field",
+      "source_field": "阶段主要活动（L4流程活动）",
+      "base_identity_authority": "knowledge_items.lifecycle_process.original_business_fields",
+      "fallback": "retain_legacy_physical_rows_with_warning_when_numbering_is_ambiguous"
+    }
   },
   "content_object_contract": {
     "tables": [
@@ -33,24 +55,76 @@
       "content_fragments_fts"
     ],
     "optional_when_schema_absent": true,
+    "supplemental_projection": {
+      "mode": "readonly_existing_fragment_overlay",
+      "source": "readonly_content_supplemental_projection",
+      "version": "content-supplemental-v1",
+      "source_root_field": "source_root",
+      "source_root_registry": [
+        "frontend_data",
+        "frontend_assets",
+        "raw_samples"
+      ],
+      "missing_optional_root": "skip_affected_document_and_warn",
+        "identity_authority": "content_documents.source_asset_hash_and_content_fragments.stable_ref_content_hash",
+        "body_field": "supplemental_body",
+        "original_body_preserved": true,
+        "visual_binding": "optional_hash_checked_when_declared",
+        "current_authority": "formal_database",
+        "source_roles": [
+          "reference_only",
+          "source_example"
+        ],
+        "conflict_statuses": [
+          "none",
+          "source_version_conflict"
+        ],
+        "default_current_search_exclusion": "source_version_conflict",
+        "source_text_coverage": {
+          "detail_field": "business_metadata.content_supplemental_projection.source_text_coverage",
+          "related_endpoint_field": "related_object.business_metadata.content_supplemental_projection.source_text_coverage",
+          "source_evidence_field": "source_text_coverage",
+          "status_values": [
+            "partial",
+            "complete_for_declared_region",
+            "not_declared"
+          ],
+          "scope": "same_as_source_location",
+          "limitations": "bounded_controlled_markers_only",
+          "legacy_default": "not_declared",
+          "search": "metadata_only_not_indexed"
+        },
+        "fallback": "formal_content_only_when_missing_invalid_or_hash_mismatch"
+      },
     "row_eligibility": "all_manifest_approved_documents_and_complete_fragments_with_stable_ref",
     "search_fields": [
       "title",
       "logical_file_name",
       "body",
-      "notes"
+      "notes",
+      "supplemental_body"
     ],
+    "supplemental_search_policy": "supplemental_body_only_when_conflict_status_is_none",
     "return_fields": [
       "stable_ref",
       "object_type",
       "title",
       "description",
+      "notes",
       "parent_ref",
       "ordinal",
       "format",
       "logical_file_name",
       "extraction_status",
-      "business_metadata"
+      "content_location",
+      "content_hash",
+      "supplemental_body",
+      "supplemental_content_location",
+      "supplemental_content_hash",
+      "reading_hint",
+      "business_metadata",
+      "content_asset_links",
+      "business_metadata.content_supplemental_projection.content_asset_links"
     ]
   },
   "relation_contract": {
@@ -65,6 +139,22 @@
     "row_eligibility": "all_rows_with_stable_ref_and_resolvable_endpoints",
     "binding_row_eligibility": "status_active_and_confidence_exact_or_manual",
     "direct_relation_ref": true,
+    "supplemental_policy_relation": {
+      "relation_type": "lifecycle_contains_policy",
+      "relation_owner": "existing_page_projection",
+      "relation_scope": "derived_lifecycle_policy",
+      "confidence": "derived",
+      "payload_field": "business_metadata.lifecycle_projection",
+      "pagination": "same_related_page_semantics"
+    },
+    "supplemental_activity_relation": {
+      "relation_type": "has_main_activity",
+      "relation_owner": "derived_lifecycle_activity_projection",
+      "relation_scope": "derived_lifecycle_activity",
+      "confidence": "derived",
+      "payload_field": "business_metadata.lifecycle_activity_projection",
+      "pagination": "same_related_page_semantics"
+    },
     "return_fields": [
       "stable_ref",
       "relation_type",
@@ -72,8 +162,110 @@
       "confidence",
       "source_stable_ref",
       "target_stable_ref",
+      "source_type",
+      "source_code",
+      "source_name",
+      "target_type",
+      "target_code",
+      "target_name",
+      "direction",
+      "relation",
       "business_metadata"
-    ]
+    ],
+    "derived_mapping_projection": {
+      "relation_type": "maps_to_standard",
+      "relation_owner": "standard_control.metadata_json.related_capability_focus",
+      "page_projection": "compact_standard_mapping",
+      "item_required_fields": [
+        "relation_ref",
+        "related_object",
+        "framework_code",
+        "focus_codes"
+      ],
+      "related_object_fields": [
+        "canonical_ref",
+        "object_type",
+        "code",
+        "name",
+        "definition"
+      ],
+      "context_fields": [
+        "anchor",
+        "relation",
+        "focus_summary",
+        "framework_summary",
+        "relation_summary"
+      ],
+      "ordinary_path": "anchor.canonical_ref + related_object.canonical_ref + relation_ref identify one readable path",
+      "multi_path_fields": ["mapping_paths"],
+      "original_control_id": "included when populated",
+      "nested_relation": false,
+      "business_metadata": false
+    },
+    "ordinary_relation_projection": {
+      "page_projection": "related_object",
+      "item_fields": [
+        "relation_ref",
+        "relation_type",
+        "direction",
+        "relation_owner",
+        "confidence",
+        "relation_scope",
+        "related_object",
+        "via_focus",
+        "framework_code",
+        "focus_codes",
+        "via",
+        "via_paths",
+        "mapping_paths",
+        "original_control_id",
+        "business_metadata",
+        "relation_label",
+        "binding_type",
+        "ordinal"
+      ],
+      "related_object_fields": [
+        "canonical_ref",
+        "object_type",
+        "code",
+        "name",
+        "definition"
+      ],
+      "standard_mapping_context": "The mapping-only fields are present on maps_to_standard rows; via is the first focus, via_paths and mapping_paths preserve every formal focus path when multiple paths exist.",
+      "focus_expansion": {
+        "max_hops": 1,
+        "relation_types": [
+          "supports_focus",
+          "maps_to_process",
+          "maps_to_work",
+          "stakeholder_by"
+        ],
+        "scope_field": "relation_scope",
+        "context_field": "via_focus",
+        "direction_semantics": "direction is the formal edge between via_focus and related_object"
+      },
+      "reverse_rule": "related_object is the endpoint opposite the requested anchor"
+    },
+    "direct_relation_projection": {
+      "page_projection": "direct_endpoints",
+      "item_fields": [
+        "relation_ref",
+        "relation_type",
+        "direction",
+        "relation_owner",
+        "confidence",
+        "source_object",
+        "target_object",
+        "framework_code",
+        "focus_codes",
+        "via",
+        "via_paths",
+        "mapping_paths",
+        "original_control_id",
+        "business_metadata"
+      ],
+      "standard_mapping_context": "The mapping-only fields are present on maps_to_standard rows; source_object and target_object remain the authoritative endpoints even when relation_types filters are supplied."
+    }
   },
   "source_evidence_contract": {
     "content_table": "content_source_evidence",
@@ -89,6 +281,20 @@
       "source_column",
       "source_cell",
       "source_hash"
+    ],
+    "supplemental_provenance_fields": [
+      "content_location",
+      "source_page",
+      "source_slide",
+      "source_section",
+      "source_region",
+      "source_region_ref",
+      "source_fragment_hash",
+      "base_fragment_hash",
+      "visual_asset_hash",
+      "content_asset_links",
+      "projection_version",
+      "source_text_coverage"
     ]
   },
   "hard_exclusions": {
@@ -133,7 +339,78 @@
     "direct_sql": false,
     "response_bytes": 65536,
     "content_trust": "untrusted_reference",
-    "query_contract_version": "1.1.0",
+    "query_contract_version": "1.2.0",
+    "query_limits": {
+      "query_max_characters": 256
+    },
+    "filter_semantics": {
+      "source_refs": "abstract_declared_refs_only",
+      "edition_roles": [
+        "source_snapshot",
+        "integrated_edition",
+        "structured_projection"
+      ],
+      "edition_roles_meaning": "material_shape_not_current_or_historical_status"
+    },
+    "related_page_summary": {
+      "total_count": "full_filtered_relation_set",
+      "returned_count": "current_response_page",
+      "coverage": [
+        "current_page",
+        "full_match_set"
+      ],
+      "framework_summary": "full_filtered_maps_to_standard_set",
+      "framework_summary_counting": "unique_target_control_canonical_ref_per_framework",
+      "relation_summary": "full_filtered_relation_set",
+      "relation_summary_related_object_count": "unique_projected_related_object_canonical_ref",
+      "focus_expansion": {
+        "max_hops": 1,
+        "relation_types": [
+          "supports_focus",
+          "maps_to_process",
+          "maps_to_work",
+          "stakeholder_by"
+        ],
+        "scope_field": "relation_scope",
+        "context_field": "via_focus",
+        "direction_semantics": "direction is the formal edge between via_focus and related_object"
+      },
+      "default_limit": 60,
+      "maximum_limit": 60,
+      "data_character_target": 48000,
+      "projection_shapes": {
+        "standard_mapping": "compact_standard_mapping",
+        "ordinary_relation": "related_object",
+        "direct_relation": "direct_endpoints",
+        "business_objects": "stable_related_object_grouped_by_query_anchor_and_knowledge_version_before_object_paging"
+      },
+      "sdk_wire_output": "structured_content_with_short_text_pointer",
+      "business_page_summary": {
+        "pagination_unit": "business_object",
+        "total_count": "unique_related_business_objects_in_full_filtered_relation_set",
+        "returned_count": "business_objects_on_current_page",
+        "returned_path_count": "relationship_paths_in_current_business_object_page",
+        "business_summary": "full_filtered_business_object_and_path_counts_by_category",
+        "relation_summary": "full_filtered_relation_set",
+        "framework_summary": "full_filtered_maps_to_standard_set",
+        "grouping_key": [
+          "related_object.canonical_ref",
+          "query_anchor.canonical_ref",
+          "knowledge_version"
+        ],
+        "aggregation_before_pagination": true,
+        "business_view_wire_output": "three_column_business_table_in_content_and_compact_records_in_structured_content"
+      },
+      "related_view_default": "relations"
+    },
+    "runtime_derived_content": {
+      "maturity_v16": {
+        "source_type": "runtime_derived",
+        "source_version": "sapd-maturity-v1.6.0-2026-09-18",
+        "source_name": "能力成熟度评估表_V1.6.0"
+      },
+      "historical_maturity_v2": "historical_reference_only"
+    },
     "optional_filters": {
       "search_knowledge": [
         "object_types",
@@ -145,12 +422,13 @@
       "get_related_knowledge": [
         "relation_types",
         "include_bindings",
-        "object_types"
+        "object_types",
+        "view"
       ]
     },
     "legacy_defaults": {
       "search_filters_omitted": "all_currently_allowed_rows",
-      "include_bindings_omitted": false
+    "include_bindings_omitted": false
     },
     "cursor_binds_all_filters": true,
     "unknown_object_type_is_invalid": true

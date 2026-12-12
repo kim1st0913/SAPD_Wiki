@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
+import { hasSearchEntryScripts } from "./search_entry_scripts.mjs";
 import { join } from "node:path";
 import vm from "node:vm";
 
@@ -260,10 +261,9 @@ function validateLocalPackages() {
   const technicalServiceOrderVisibilityVersion = "technical-service-order-visibility-20260615-2-oi166-reverse-env-20260704-1";
   const searchStateIsolationVersion = "global-search-20260617-9";
   const globalSearchVersion = "global-search-20260617-9";
-  assert(indexHtml.includes(`dataClient.js?v=${cacheVersion}`), "index.html does not cache-bust dataClient.js for P0 capability work recovery");
+  assert(hasSearchEntryScripts(indexHtml), "index.html must load the current dataClient.js and app.js cache versions");
   assert(indexHtml.includes(`viewModels.js?v=${searchStateIsolationVersion}`), "index.html does not cache-bust viewModels.js for search state isolation fix");
   assert(indexHtml.includes(`StandardRoleReferenceTable.js?v=${cacheVersion}`), "index.html does not cache-bust security work table component for P0 capability work recovery");
-  assert(indexHtml.includes(`app.js?v=${globalSearchVersion}`), "index.html does not cache-bust app.js for global search implementation");
   assert(indexHtml.includes(`AppShell.js?v=${globalSearchVersion}`), "index.html does not cache-bust AppShell.js for global search implementation");
   assert(indexHtml.includes(`styles.css?v=${globalSearchVersion}`), "index.html does not cache-bust styles.css for global search implementation");
   assert(indexHtml.includes(`ApplicationSecurityLifecycle.js?v=${globalSearchVersion}`), "index.html does not cache-bust ApplicationSecurityLifecycle.js for lifecycle search implementation");
@@ -308,7 +308,7 @@ function validateLocalPackages() {
       appSource.includes("function globalSearchVisibleDedupeKey") &&
       appSource.includes("function isLifecycleContainerSearchResult") &&
       appSource.includes("mergeGlobalSearchResults(indexedResults, buildGlobalSearchResults(query, resultLimit), query, resultLimit)") &&
-      indexHtml.includes("global-search-result-prune-20260703-1"),
+      hasSearchEntryScripts(indexHtml),
     "global search must prune display duplicates and lifecycle parent-container fallback hits after merging indexed and loaded fallback results",
   );
   assert(appSource.includes("function queuePageSearchReveal") && appSource.includes("function revealPageSearchTarget"), "page search boxes must queue content-level reveal after rendering");

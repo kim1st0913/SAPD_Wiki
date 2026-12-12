@@ -2,28 +2,41 @@
 
 > 状态：`active / current source of truth`
 >
-> 更新日期：2026-09-06
+> 更新日期：2026-12-12
 >
-> 适用产物：macOS ARM64 DMG、Windows x64 NSIS `Setup.exe`
+> 适用产物：macOS ARM64 DMG、Windows x64 no-license ZIP
+
+## 当前版本与冻结记录
+
+Web、macOS 和 Windows 的开发版本为 `0.4.3`。2026-12-12 冻结 `0.4.2`，保留已有源码检查点 `6a46064fb7c2ea66d0f4f2abbf3e8b87401f3aea` 及下列本地制品。检查点用于追溯源码，两个包按各自的文件指纹识别。未重新构建，也未把 9 月 20 日的成熟度修改追记为旧版交付内容。
+
+| 0.4.2 本地制品 | SHA-256 |
+|---|---|
+| `apps/macos/SAPDWiki/dist/releases/0.4.2/no-license/SAPD-Wiki-0.4.2-no-license-20260917-083758Z-mac-arm64.dmg` | `026827d3789d8740c725d85a630a7e88d5ec64fdc057e8e23ba53d86d1faf184` |
+| `apps/electron/releases/0.4.2/SAPD-Wiki-0.4.2-no-license-win-x64-20260918-180800.zip` | `d8539217402db90275ed03a3ef4a62d19d0d68cc8b6fea356e35556caa2512ec` |
 
 ## 1. 最简单的使用方式
 
 ### Windows
 
-在 Windows 打包任务 `019f18c8-7065-70a1-9ad6-2b54862f0913` 中说：
+只有用户在当前任务中明确要求打包时，才运行仓库根目录的唯一入口：
 
-> 我要打最新的包
+```bash
+python3 scripts/package_windows_local.py
+```
 
-这句话默认表示：
+这次调用按以下顺序执行：
 
-1. 使用公开仓 `main` 的最新已推送代码；
-2. 检查正式基础库和内容资产库是否比当前私有 Delivery Data 更新；
-3. 数据有变化时，先核对本轮是否已授权创建并上传新的不可变私有 Delivery Data Release；未授权时完成只读检查并报告差异，等待该写入范围明确后继续；
-4. 数据没有变化时复用当前已批准的数据 Release；
-5. 在 GitHub Windows Runner 上生成完整 `Setup.exe`；
-6. 上传到私有仓 `SAPD_Wiki_Delivery_Private` 的 Internal Prerelease；
-7. 返回唯一正确的安装包文件名、下载链接和 SHA-256；
-8. 停在 Windows 10 / 11 人工 UAT，不自动晋级正式版。
+1. 读取当前源码版本和工作树，不要求用户手填 SHA、版本或 backend 路径；
+2. 先解析并准备 backend：优先复用 backend 输入匹配的本地缓存或同一源码的云 Artifact / 在途
+   Run；确实缺失时，当前调用最多前台触发一次兼容的代码构建，失败、超时或身份不明即停止；
+3. 再从当前源码和正式本地只读数据重新组装 Runtime，并创建空用户库模板；
+4. 生成一个 Windows x64 `no-license` 扁平 ZIP，脚本只执行必要的数据和 ZIP 完整性检查；
+5. 将最终 ZIP 留在本地。本次成品验收另从隔离解压副本做 HTTP health 检查，然后等待 Windows
+   10 / 11 实机 UAT；入口不自动启动隔离 HTTP，不自动晋级或上传。
+
+旧 NSIS、私有整包 Runner、Delivery Data Release 和旧任务编排只作历史记录。当前入口不创建
+schedule / watcher，不自动失败重试，也不把独立 hash、SHA 或签名作为本地 ZIP 的额外门槛。
 
 ### macOS
 
@@ -38,18 +51,18 @@ macOS 不迁移到 GitHub Runner。DMG 继续在正式 Mac 主工作区本地构
 
 | 项目 | Windows | macOS |
 |---|---|---|
-| 代码来源 | 公开仓 `main` 的精确 40 位 SHA | 当前 Mac 主工作区中已确认的源码状态 |
-| 正式数据来源 | 私有、不可变的 Delivery Data Release | Mac 主工作区正式基础库和内容资产库 |
-| 构建位置 | GitHub `windows-2022` Runner | 当前 Mac 本机 |
+| 代码来源 | 当前源码；backend 按实际输入匹配本地缓存或同源云产物 | 当前 Mac 主工作区中已确认的源码状态 |
+| 正式数据来源 | 本地正式基础库、内容资产库和生成前端数据 | Mac 主工作区正式基础库和内容资产库 |
+| 构建位置 | 本地隔离目录；缺 backend 时最多一次前台代码构建 | 当前 Mac 本机 |
 | 桌面外壳 | Electron | Swift / SwiftUI + WKWebView |
-| 最终格式 | NSIS `Setup.exe` | `.dmg` |
-| 产物位置 | 私有 GitHub Release | `apps/macos/SAPDWiki/dist/` |
-| 用户数据库 | 不包含真实用户库；Runner 创建空模板 | 不包含真实用户库；构建时创建空模板 |
+| 最终格式 | no-license `.zip` | `.dmg` |
+| 产物位置 | `apps/electron/releases/<version>/SAPD-Wiki-<version>-no-license-win-x64-<YYYYMMDD-HHMMSS>.zip` | `apps/macos/SAPDWiki/dist/` |
+| 用户数据库 | 不包含真实用户库；本地创建空模板 | 不包含真实用户库；构建时创建空模板 |
 | 正式发布前 | Windows 10 / 11 实机 UAT | DMG 挂载、App Runtime、证书和目标客户端 UAT |
 
 目录、脚本、GitHub workflow 和本地产物的 owner 统一见
-`docs/09-delivery/packaging-directory-map.md`。本地 `.build/` 和 `dist/releases/`
-以及归档 workflow 都不是当前发布入口。
+`docs/09-delivery/packaging-directory-map.md`。Windows 最终 ZIP 只进入 `apps/electron/releases/`；
+`.build/` 仅保存缓存和中间 staging，历史 workflow 不属于当前入口。
 
 ## 3. 共同数据规则
 
@@ -57,7 +70,7 @@ macOS 不迁移到 GitHub Runner。DMG 继续在正式 Mac 主工作区本地构
 
 - 基础知识库；
 - 内容资产库；
-- 与数据库匹配的 manifest、版本和 SHA-256；
+- 与数据库匹配的 manifest、版本和数据完整性；Windows 不以独立 SHA 作为 ZIP 通过门槛；
 - 空用户库模板。
 
 任何平台都不得把以下内容打进安装包或上传到公开 GitHub：
@@ -91,77 +104,77 @@ macOS 不迁移到 GitHub Runner。DMG 继续在正式 Mac 主工作区本地构
 
 ## 4. Windows 打包流程
 
-### 4.1 手工入口
+### 4.1 手工入口与一次性决策
 
-Windows Runner 只允许在用户明确下令打包后手工触发一次。私有仓已删除
-`watch-public-main.yml`；不得恢复 schedule、watcher、自动 dispatch 或失败自动重试。
-生产构建入口为手工 `windows-installer.yml`，并须显式传入精确版本、公开源码 SHA 和
-已批准的不可变 Delivery Data Release。构建失败后先报告证据和恢复选项，未经新指令不再次触发。
+用户明确说“打包最新版”后，由当前任务运行 `python3 scripts/package_windows_local.py`。脚本
+自动读取当前版本和源码，不要求用户输入 SHA。每次调用都重新合入当前正式本地数据；只有
+backend 在输入未变化时才可复用缓存或同源云产物。
 
-打包前先只读检查数据新鲜度。发现现有 Delivery Data 陈旧只形成结论，不自动授权创建、
-覆盖或上传新的数据 Release；当前打包请求明确包含最新数据写入范围时，才执行 4.3。
+### 4.2 Backend 复用或单次构建
 
-### 4.2 数据没有变化
+backend 处理按以下顺序执行：
 
-继续使用当前已批准的私有 Delivery Data Release。构建记录必须写入：
+1. 优先使用当前源码对应的本地缓存；当前源码只改前端、Electron 或文档时，可按实际 backend
+   输入路径与缓存 `sourceRevision` 判断是否仍匹配；
+2. 本地没有匹配缓存时，查询同一源码的成功云 Artifact 或在途 Run；
+3. 仍然缺失时，只在这次明确的打包调用内前台触发一次兼容的
+   `.github/workflows/windows-code-bundle.yml`，等待结果后继续或停止；失败、超时和响应不明确
+   都停止，不再次 dispatch，不回退旧 backend。
 
-- 公开源码 SHA；
-- Delivery Data release ID；
-- 基础库 SHA-256；
-- 内容资产库 SHA-256。
+工作树中的 workflow 已收窄为单 Windows backend job、20 分钟上限、Artifact 保留 1 天；这项
+简化尚未 push，远端当前仍是旧的 Windows 60 分钟 + Ubuntu attest 10 分钟配置。近期成功的
+Windows job 用时约 159—181 秒，公开标准 Runner 本身免费；账户存储和账单额度当前无权限确认，
+不作猜测。无论云端形状如何，完整正式数据和最终 ZIP 只在本地合包。
 
-### 4.3 数据发生变化
+### 4.3 本地数据合包
 
-先执行以下步骤，再打安装包：
-
-1. 只读定位正式基础库和内容资产库；
-2. 记录构包前 SHA-256；
-3. 验证 SQLite 完整性、外键、版本和必要业务计数；
-4. 明确确认真实用户库状态为 `not_included`；
-5. 生成新的 Delivery Data release ID；
-6. 创建 manifest 和分片校验清单；
-7. 上传到私有交付仓的不可变 Release；
-8. 再次确认正式输入库 SHA-256 未被打包过程改变。
-
-不得覆盖旧数据 Release，也不得使用含义漂移的 `latest` 文件。
-
-### 4.4 GitHub Runner 自动完成
-
-私有 workflow 使用精确源码 SHA 和精确数据 release ID：
-
-1. 下载并校验私有 Delivery Data；
-2. checkout 公开 `main` 的精确提交；
-3. 安装锁定版本的 Python、Node.js 和构建依赖；
-4. 运行 Windows、MCP、DPAPI、CurrentUser、Electron 和数据边界门禁；
-5. 用 PyInstaller 生成 Windows backend；
-6. 组装 Electron Runtime；
-7. 用 Electron Builder / NSIS 生成 `Setup.exe`；
-8. 校验 Runtime、数据库、空用户库、卸载器和安装器；
-9. 发布不可变的私有 Internal Prerelease。
-
-当前生产链路不使用 `codex/windows-electron` 分支。该分支已经删除，也不再在 Mac 上下载 backend 后手工组装 Windows 安装器。
-
-### 4.5 用户需要下载什么
-
-打开本轮成功构建记录对应的私有仓 `SAPD_Wiki_Delivery_Private` 的 `internal-windows-*` Release，核对精确源码 SHA、数据 Release 和安装包 SHA-256 后，只下载：
+正式输入只有：
 
 ```text
-SAPD-Wiki-Setup-<version>-win-x64.exe
+data/database/sapd_wiki.sqlite3
+data/database/sapd_content_assets.sqlite3
+frontend/capability-browser/public/data/
 ```
 
-以下文件通常不需要手工下载：
+每次入口调用都在本地隔离 staging 中复制这三类输入，并由 Runtime 准备脚本创建空用户库模板。
+只检查必需 JSON 可解析、数据库可读、运行文件齐全和本次源数据集合完整；缺失即停止。明确排除
+真实用户库、用户笔记、收藏、历史、导入导出、恢复包、源文档和缓存，不从旧成品静默回填。
 
-- `SHA256SUMS.txt`
-- `windows-installer-build-info.json`
-- `windows-runner-uat.json`
+### 4.4 本地 Electron / ZIP 组装
 
-它们用于校验、审计和正式晋级。
+`package_windows_local.py` 负责调用 Runtime 准备脚本、合入当前 Electron 源码并生成一个最终 ZIP：
+
+```text
+apps/electron/releases/<version>/SAPD-Wiki-<version>-no-license-win-x64-<YYYYMMDD-HHMMSS>.zip
+```
+
+时间戳使用本地时区，并写入 ZIP 内说明。ZIP 根目录保持扁平，直接包含 `SAPD Wiki.exe`、
+`resources/` 和 `使用说明.txt`。建议用户完全退出后把全部文件覆盖到 `D:\SAPDWiki-App`；既有
+`D:\SAPD WIKI\SAPDWiki\Runtime` 和用户已选数据路径必须保留，不能卸载或删除。入口不创建
+`latest` 别名、多个成品、新安装器或独立 hash / SHA / 签名门禁。
+
+### 4.5 结果检查与交付边界
+
+本地完成后报告文件名、路径、版本、大小、生成时区、数据完整性和用户库未写入结果。至少检查：
+
+- ZIP 可解压，根目录扁平且中文说明可读；
+- 9 个必需 JSON 可解析，两个正式数据库和空用户模板可读，包内没有真实用户库；
+- 当前 `main` / no-license 配置、Runtime 文件和 backend 来源符合本次输入；
+- 本次成品验收另从隔离解压副本启动 sidecar 并取得 HTTP health，再停止进程；这不是入口每次
+  自动附加的检查，也不是独立 hash / SHA / 签名门禁；
+- 最终 Windows PE 启动、写入、退出、升级和 Defender / SmartScreen 仍由 Windows 10 / 11 实机验证。
+
+0.4.2 已验证 `apps/electron/releases/0.4.2/SAPD-Wiki-0.4.2-no-license-win-x64-20260918-180800.zip`，
+大小 `455722240` bytes；531 个正式 data 文件、9 个必需 JSON、三 DB、空 user 业务表、中文说明、
+当前 no-license `app.asar` 和 ZIP 完整性均通过。本次成品另在独立临时副本取得 Python HTTP health
+`200 / data.status=ok` 后停止 server，未新增 GitHub Run。Windows PE 真机 UAT 仍待完成；Mac、5173
+或静态检查不能替代它。Windows 本地结果不上传 GitHub，也不因缺少签名而自动失败。
 
 ### 4.6 Windows 人工 UAT
 
-Internal Prerelease 不是正式版。必须在真实 Windows 10 和 Windows 11 上分别检查：
+本地候选 ZIP 可作为本地交付候选；Windows 10 和 Windows 11 实机项目仍需在目标环境分别检查：
 
-- 安装和首次启动；
+- 完全退出后覆盖 `D:\SAPDWiki-App` 并首次启动；
 - 首页、导航和搜索；
 - 导入与导出；
 - MCP 五工具；
@@ -170,12 +183,12 @@ Internal Prerelease 不是正式版。必须在真实 Windows 10 和 Windows 11 
 - 原生确认、TLS / OAuth 和目标 Codex 客户端；
 - 覆盖升级；
 - 退出后的进程清理；
-- 卸载后保留用户数据；
+- 移除程序目录后仍保留用户已选数据路径和 `D:\SAPD WIKI\SAPDWiki\Runtime`；
 - Defender 和 SmartScreen 实际状态。
 
-当前安装包未配置 Windows 代码签名，出现“未知发布者”或 SmartScreen 提示不等于包损坏，但必须记录。
+当前 ZIP 未配置 Windows 代码签名；SmartScreen 状态应在实机记录，但签名不是本地 ZIP 的独立通过门槛。
 
-Windows 10 / 11 证据通过后，才允许把已测试的同一个 `Setup.exe` 晋级为私有 `windows-v*` 正式 Release。晋级不得重新打包。
+Windows 10 / 11 实机证据仍待在目标环境完成，本轮不把它设为本地候选 ZIP 的额外生成或交付门槛。交付时使用已测试的同一个 ZIP，不得重新打包，也不得自动创建私有正式 Release。
 
 ## 5. macOS 打包流程
 
@@ -234,9 +247,8 @@ apps/macos/SAPDWiki/dist/releases/<version>/license/
 apps/macos/SAPDWiki/dist/releases/<version>/no-license/
 ```
 
-`0.4.1` 本次正式打包只生成 `no-license` 变体。Windows 安装器以私有不可变
-GitHub Release 为发布权威；需要保留本地副本时下载到
-`apps/electron/releases/<version>/`，不得放回 Electron Builder 会清理的 `dist/`。
+`0.4.1` 和 `0.4.2` 的 macOS 包只保留 `no-license` 变体。当前 Windows 入口是本地合入正式只读数据后的
+no-license ZIP；旧 NSIS 安装器和私有不可变 GitHub Release 流程仅保留为历史记录，本轮不启用。
 
 本次只生成单一 macOS 变体时，严格 staging 审计使用：
 
@@ -258,7 +270,15 @@ export 或用户数据库的位置。
 
 ### 5.4 macOS 实包校验
 
-当前 `verify_mac_dmg_artifacts.py` 主入口和 runner 的 `artifact-validation` 固定验证双变体，尚无单变体 CLI。单变体须按下列实包清单逐项取得证据；`--strict-current-source --variant=no-license` 只验证 staging，不代表镜像内容或 Runtime 已通过。缺少的实包证据须报告为未验证，不得为满足脚本而额外构建未授权变体。
+按当前发布合同选择要验收的变体。验收已有单变体产物时，复用原构建时间戳，示例为 `no-license`：
+
+```bash
+node scripts/run_project_test_suite.mjs --suite artifact-validation --variant no-license --include-dmg-build --build-stamp YYYYMMDD-HHMMSSZ
+```
+
+这里只运行验收，不会执行 DMG 构建。`--variant` 同时传给实包校验器与 staging 审计。也可用 `SAPD_WIKI_BUILD_STAMP=YYYYMMDD-HHMMSSZ python3 scripts/verify_mac_dmg_artifacts.py --variant no-license` 单独检查实包。省略 `--variant` 时默认检查双变体，并比较两包的稳定 App 代码和核心 Runtime。
+
+单跑 `--strict-current-source --variant=no-license` 的 staging 审计仍只提供暂存区证据。下列清单中的人工安装、启动和退出检查仍须单独记录。
 
 打包完成后至少确认：
 
@@ -307,18 +327,17 @@ OAuth、五工具和 `TOOL_CALL` 审计。现有 0.3.0 安装包或 Web `28775` 
 每次打包完成后向用户报告：
 
 - 平台、版本和变体；
-- 源码 SHA 及 dirty 状态；
-- 数据 release ID 或正式数据输入 SHA-256；
-- 安装包文件名、位置或私有 Release 链接；
-- 安装包大小和 SHA-256；
-- 签名 / notarization 状态；
-- 自动门禁结果；
+- 源码状态和正式数据输入路径；
+- Windows ZIP 的文件名、绝对路径、大小、生成时本地时区和完整性结果；
+- macOS DMG 的文件名、位置、大小、SHA-256 和签名 / notarization 状态；
 - 尚需人工完成的 Windows 10 / 11 或 macOS 实包 UAT；
 - 真实用户库是否保持不变。
 
+Windows 不要求独立 hash、SHA 或签名门禁，也不上传完整 ZIP 或正式数据。
+
 ## 8. 相关入口
 
-- Windows 迁移与安全边界：`windows-github-installer-migration-plan-2026-07-27.md`
+- Windows 旧 NSIS / 私有 Runner 迁移记录（历史）：`windows-github-installer-migration-plan-2026-07-27.md`
 - macOS App 具体命令：`../../apps/macos/SAPDWiki/README.md`
 - macOS DMG / Web 一致性：`mac-dmg-browser-parity-contract.md`
 - 发布验收矩阵：`release-acceptance-matrix-0.1.md`

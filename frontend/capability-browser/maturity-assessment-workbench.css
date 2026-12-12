@@ -7021,6 +7021,16 @@
   align-items: stretch;
 }
 
+/* FOCUS batch settings continue the head card at the same width; do not
+   reintroduce the legacy inset panel and duplicate top corners. */
+.maturity-v23-score-context > .maturity-v33-focus-batch {
+  margin: -1px 0 10px;
+  border: 1px solid #d7e1e9;
+  border-top: 0;
+  border-radius: 0 0 7px 7px;
+  background: rgba(243, 248, 253, 0.72);
+}
+
 .maturity-v18-focus-copy {
   min-width: 0;
   display: grid;
@@ -13024,6 +13034,37 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
   box-shadow: 0 8px 24px rgba(45, 61, 78, 0.12);
 }
 
+/* Validation errors stay in the viewport until the user dismisses them;
+   success/info feedback keeps the existing short-lived page placement. */
+.maturity-v1-project-page > .maturity-v24-feedback.is-error {
+  position: fixed;
+  z-index: 1000;
+  top: 72px;
+  left: 50%;
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(180px, calc(100vh - 96px));
+  overflow: auto;
+  padding: 11px 14px;
+  transform: translateX(-50%);
+  box-shadow: 0 10px 30px rgba(45, 61, 78, 0.18);
+}
+
+.maturity-v1-project-page > .maturity-v24-feedback.is-error span {
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.maturity-v1-project-page > .maturity-v24-feedback.is-error button {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 820px) {
+  .maturity-v1-project-page > .maturity-v24-feedback.is-error {
+    top: 60px;
+    width: calc(100vw - 20px);
+  }
+}
+
 .maturity-v1-project-page.is-template-workspace {
   height: 100%;
   max-height: 100%;
@@ -13597,19 +13638,175 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
   gap: 12px;
 }
 
+/* V1.6 L2 basis preview: the compact four-dimension current/target matrix and
+   the existing batch actions remain the only write path to applicable children. */
+.maturity-v34-l2-score-basis {
+  min-width: 0;
+  display: grid;
+  gap: 0;
+  grid-column: 1 / -1;
+  border: 1px solid rgba(117, 143, 168, 0.24);
+  border-radius: 10px;
+  background: rgba(248, 251, 253, 0.88);
+  overflow: hidden;
+}
+
+.maturity-v34-l2-score-basis > header {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.6fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 7px 14px;
+  padding: 8px 11px;
+  border-bottom: 1px solid rgba(117, 143, 168, 0.2);
+  background: rgba(241, 247, 251, 0.72);
+}
+
+.maturity-v34-l2-score-basis > header > div { display: grid; gap: 3px; }
+.maturity-v34-l2-score-basis > header > div > span { color: #5c7891; font-size: 10px; font-weight: 800; }
+.maturity-v34-l2-score-basis > header > div > strong { color: #294a67; font-size: 13px; }
+.maturity-v34-l2-score-basis > header > p { margin: 0; color: #687a8f; font-size: 11px; line-height: 1.45; }
+
+/* L2 keeps the established evaluation-point matrix: one compact row per
+   dimension, with current and target drafts side by side. */
+.maturity-v34-l2-dimension-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-auto-flow: row;
+  gap: 0;
+  background: rgba(255, 255, 255, 0.56);
+}
+.maturity-v34-l2-dimension-grid > header,
+.maturity-v34-l2-dimension-grid > section {
+  grid-column: 1 / -1;
+}
+.maturity-v34-l2-dimension-grid > header {
+  display: grid;
+  grid-template-columns: minmax(96px, 112px) minmax(0, 1fr) minmax(0, 1fr) !important;
+  grid-template-rows: auto auto;
+  column-gap: 8px !important;
+  align-items: center;
+  min-height: 29px;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(117, 143, 168, 0.16);
+  background: rgba(241, 247, 251, 0.56);
+}
+.maturity-v34-l2-dimension-grid > header > strong { grid-column: 1; grid-row: 1; align-self: center; color: #5c7185; font-size: 10px; text-align: left; }
+.maturity-v34-l2-side-header {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 8px;
+  padding: 2px 0;
+}
+.maturity-v34-l2-side-header.is-current { grid-column: 2; grid-row: 1; }
+.maturity-v34-l2-side-header.is-target { grid-column: 3; grid-row: 1; }
+.maturity-v34-l2-side-header > strong { color: #687a8f; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.maturity-v34-l2-side-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; }
+.maturity-v34-l2-side-actions label { display: inline-flex; align-items: center; gap: 3px; color: #5f7489; font-size: 9px; font-weight: 760; white-space: nowrap; cursor: pointer; }
+.maturity-v34-l2-side-actions input { margin: 0; accent-color: var(--maturity-blue); }
+.maturity-v34-l2-clear-button { min-height: 24px; padding: 0 7px; border-radius: 5px; font-size: 9px; font-weight: 780; }
+.maturity-v34-l2-side-note { grid-row: 2; color: #728498; font-size: 8px; line-height: 1.35; }
+.maturity-v34-l2-side-note.is-current { grid-column: 2; }
+.maturity-v34-l2-side-note.is-target { grid-column: 3; }
+.maturity-v34-l2-side-header.is-locked { background: rgba(226, 234, 241, 0.46); }
+.maturity-v34-l2-side-note.is-locked { color: #8b5b4d; }
+.maturity-v34-l2-validation {
+  display: grid;
+  gap: 3px;
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  border: 1px solid #e0b6b0;
+  border-left: 3px solid #b8544f;
+  border-radius: 6px;
+  background: #fff4f1;
+  color: #7c4843;
+}
+.maturity-v34-l2-validation strong { color: #93453f; font-size: 11px; }
+.maturity-v34-l2-validation span { font-size: 11px; line-height: 1.45; }
+.maturity-v34-l2-validation small { color: #8a5e58; font-size: 10px; line-height: 1.35; }
+.maturity-v34-l2-dimension-grid > section {
+  min-height: 0 !important;
+  padding: 6px 10px !important;
+  border-bottom: 1px solid rgba(117, 143, 168, 0.14);
+  row-gap: 4px;
+}
+.maturity-v34-l2-dimension-grid > section:last-child { border-bottom: 0; }
+.maturity-v34-l2-dimension-grid > section > strong { padding-top: 9px; color: #314c65; font-size: 10px; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-state-grid { gap: 8px; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane { gap: 4px; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane + .maturity-v33-score-lane { padding-left: 8px; }
+.maturity-v34-l2-dimension-grid .maturity-v15-score-matrix > button { min-height: 32px; padding: 4px 3px; }
+.maturity-v34-l2-dimension-grid .maturity-v15-score-feedback { min-height: 34px; padding: 5px 7px; }
+.maturity-v34-l2-dimension-grid .maturity-v15-score-feedback > strong { font-size: 8px; }
+.maturity-v34-l2-dimension-grid .maturity-v15-score-feedback > span { font-size: 8px; line-height: 1.3; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane > input { min-height: 28px; padding: 0 7px; font-size: 10px; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane.is-locked > span { color: #8b5b4d; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane.is-locked .maturity-v15-score-matrix { opacity: 0.62; }
+.maturity-v34-l2-dimension-grid .maturity-v33-score-lane.is-locked .maturity-v15-score-feedback { background: rgba(248, 240, 237, 0.76); }
+
+@media (max-width: 1366px) {
+  .maturity-v34-l2-dimension-grid > header { display: grid; grid-template-columns: minmax(86px, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+  .maturity-v34-l2-dimension-grid > header { align-items: start; }
+  .maturity-v34-l2-dimension-grid > header > strong { align-self: start; padding-top: 2px; }
+  .maturity-v34-l2-side-header { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .maturity-v34-l2-side-header > strong { text-align: left; }
+  .maturity-v34-l2-side-actions { justify-content: flex-start; }
+  .maturity-v34-l2-dimension-grid .maturity-v33-score-lane > span {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    color: #5c7185;
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1.2;
+    white-space: normal;
+  }
+}
+
+.maturity-v34-l2-batch-row { grid-template-columns: minmax(190px, 0.7fr) minmax(0, 1.3fr) !important; }
+.maturity-v34-l2-batch-actions { min-width: 0; display: grid; align-items: center; }
+.maturity-v34-l2-batch-actions > .maturity-v10-focus-batch-actions { min-width: 0; }
+
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch > header { grid-column: 1 / -1; }
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch .maturity-v34-l2-batch-row { grid-template-columns: minmax(0, 1fr) !important; }
+
+@container maturity-score-workbench (max-width: 900px) {
+  .maturity-v18-l2-content-grid > .maturity-v33-focus-batch { grid-template-columns: minmax(0, 1fr) !important; }
+  .maturity-v18-l2-content-grid > .maturity-v33-focus-batch > header { grid-column: auto; }
+}
+
+@container maturity-score-workbench (max-width: 680px) {
+  .maturity-v34-l2-score-basis > header { grid-template-columns: minmax(0, 1fr); }
+  .maturity-v34-l2-batch-row { grid-template-columns: minmax(0, 1fr) !important; }
+}
+
 .maturity-v18-l2-analysis {
   min-width: 0;
   grid-template-columns: minmax(180px, 0.76fr) minmax(220px, 1fr) minmax(240px, 1.14fr);
-  grid-template-rows: auto auto auto;
+  grid-template-rows: auto auto auto auto;
   grid-template-areas:
     "description description description"
+    "batch batch batch"
     "insight visual child-radar"
     "comparison comparison comparison";
   align-items: start;
   gap: 0;
 }
 
-.maturity-v18-l2-analysis > .maturity-v18-l2-capability-description { grid-area: description; }
+.maturity-v18-l2-analysis > .maturity-v18-l2-capability-context,
+.maturity-v18-l2-analysis > .maturity-v4-focus-context { grid-area: description; }
+.maturity-v18-l2-analysis > .maturity-v4-focus-context {
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+.maturity-v18-l2-analysis > .maturity-v33-focus-batch {
+  grid-area: batch;
+}
 .maturity-v18-l2-analysis > .maturity-v14-hierarchy-insight { grid-area: insight; }
 .maturity-v18-l2-analysis > .maturity-v14-hierarchy-visual { grid-area: visual; }
 .maturity-v18-l2-analysis > .maturity-v15-child-radar-panel { grid-area: child-radar; }
@@ -13694,7 +13891,8 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
   white-space: nowrap;
 }
 
-.maturity-v18-l2-content-grid > .maturity-v33-focus-batch {
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch,
+.maturity-v18-l2-analysis > .maturity-v33-focus-batch {
   grid-column: 1 / -1;
   margin: 0;
   border: 1px solid rgba(117, 143, 168, 0.24);
@@ -13702,16 +13900,32 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
   background: rgba(243, 248, 253, 0.72);
 }
 
-.maturity-v18-l2-content-grid > .maturity-v33-focus-batch > header {
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch > header,
+.maturity-v18-l2-analysis > .maturity-v33-focus-batch > header {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
   gap: 4px 12px;
   padding: 9px 12px;
 }
 
-.maturity-v18-l2-content-grid > .maturity-v33-focus-batch .maturity-v33-focus-batch-row {
+.maturity-v18-l2-content-grid > .maturity-v33-focus-batch .maturity-v33-focus-batch-row,
+.maturity-v18-l2-analysis > .maturity-v33-focus-batch .maturity-v33-focus-batch-row {
   gap: 10px;
   padding: 9px 12px;
+}
+
+/* Keep the L2 aggregate footer on the same compact edge as an evaluation-point footer. */
+.maturity-v17-l2-workbench > .maturity-v34-l2-score-footer {
+  margin-top: 10px;
+  border: 1px solid #d7e1e9;
+  border-radius: 7px;
+}
+
+/* The L2 disclosure is a continuation of the head card, not a second inset card. */
+.maturity-v18-l2-analysis > .maturity-v33-focus-batch {
+  border: 0;
+  border-bottom: 1px solid rgba(107, 135, 161, 0.18);
+  border-radius: 0;
 }
 
 .maturity-v18-l2-capability-description {
@@ -13746,7 +13960,7 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
     grid-column: 1 / -1;
   }
   .maturity-v18-l2-content-grid { grid-template-columns: minmax(0, 1fr); }
-  .maturity-v18-l2-analysis { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "description description" "insight insight" "visual child-radar" "comparison comparison"; }
+  .maturity-v18-l2-analysis { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "description description" "batch batch" "insight insight" "visual child-radar" "comparison comparison"; }
   .maturity-v18-l2-analysis > .maturity-v14-hierarchy-insight { border-right: 0; border-bottom: 1px solid rgba(107, 135, 161, 0.18); }
   .maturity-v18-l2-analysis > .maturity-v14-hierarchy-visual { border-bottom: 0; }
   .maturity-v18-l2-analysis > .maturity-v15-child-radar-panel { border-bottom: 0; }
@@ -13763,7 +13977,7 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
   .maturity-v23-score-context > .maturity-v3-l2-summary > .maturity-v22-maturity-summary > div:last-child { border-bottom: 0; }
   .maturity-v17-l2-workbench > .maturity-v3-l2-summary > .maturity-v19-dimension-summary,
   .maturity-v23-score-context > .maturity-v3-l2-summary > .maturity-v19-dimension-summary { border-right: 0; border-bottom: 1px solid #e7edf2; }
-  .maturity-v18-l2-analysis { grid-template-columns: minmax(0, 1fr); grid-template-areas: "description" "insight" "visual" "child-radar" "comparison"; }
+  .maturity-v18-l2-analysis { grid-template-columns: minmax(0, 1fr); grid-template-areas: "description" "batch" "insight" "visual" "child-radar" "comparison"; }
   .maturity-v18-l2-analysis > .maturity-v14-hierarchy-insight,
   .maturity-v18-l2-analysis > .maturity-v14-hierarchy-visual,
   .maturity-v18-l2-analysis > .maturity-v15-child-radar-panel { border-right: 0; border-bottom: 1px solid rgba(107, 135, 161, 0.18); }

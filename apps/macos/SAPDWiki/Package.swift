@@ -9,23 +9,11 @@ let package = Package(
     ],
     products: [
         .executable(name: "SAPDWiki", targets: ["SAPDWiki"]),
-        .executable(
-            name: "SAPDWikiKeychainRepair",
-            targets: ["SAPDWikiKeychainRepair"]
-        )
     ],
     targets: [
         .executableTarget(
             name: "SAPDWiki",
             path: "Sources/SAPDWiki"
-        ),
-        .executableTarget(
-            name: "SAPDWikiKeychainRepair",
-            path: "Sources/SAPDWikiKeychainRepair",
-            linkerSettings: [
-                .linkedFramework("Foundation"),
-                .linkedFramework("Security")
-            ]
         )
     ]
 )

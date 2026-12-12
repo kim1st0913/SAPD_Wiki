@@ -11,6 +11,7 @@ import secrets
 import signal
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 import uuid
@@ -104,6 +105,9 @@ DEFAULT_USER_EXPORT_DIR = (PROJECT_ROOT / "data" / "exports").resolve()
 DEFAULT_USER_IMPORT_DIR = (PROJECT_ROOT / "data" / "import").resolve()
 DEFAULT_APP_DATA_ROOT = PROJECT_ROOT.resolve()
 RESERVED_STABLE_PREVIEW_PORT = 5173
+DEFAULT_STABLE_MCP_RUNTIME_ROOT = (
+    PROJECT_ROOT / "data" / "mcp" / "web-stable"
+).resolve()
 MCP_CONTROL_BODY_LIMIT = 8192
 DATA_PACKAGE_ROOT = DEFAULT_FRONTEND_PUBLIC_DATA_ROOT
 BASE_DB_PATH = DEFAULT_DB_PATH.resolve()
@@ -113,7 +117,7 @@ USER_DB_PATH = DEFAULT_USER_DB_PATH
 USER_EXPORT_DIR = DEFAULT_USER_EXPORT_DIR
 USER_IMPORT_DIR = DEFAULT_USER_IMPORT_DIR
 APP_DATA_ROOT = DEFAULT_APP_DATA_ROOT
-APP_DISPLAY_VERSION = "0.4.2"
+APP_DISPLAY_VERSION = "0.4.3"
 USER_STATE_EPHEMERAL = False
 _EPHEMERAL_USER_DB_URI = ""
 _EPHEMERAL_USER_DB_KEEPER: sqlite3.Connection | None = None
@@ -476,6 +480,31 @@ def _data_package_path(name: str) -> Path:
     if relative is not None:
         return (DATA_PACKAGE_ROOT / relative).resolve()
     return resolve_project_path(DATA_PACKAGES[name])
+
+
+def _content_supplemental_path() -> Path:
+    """Resolve the optional read-only content overlay beside the data package."""
+
+    return (DATA_PACKAGE_ROOT / "content-supplemental-projection.v1.json").resolve()
+
+
+def _content_supplemental_content_roots() -> dict[str, Path]:
+    """Expose only existing named roots to the read-only content overlay."""
+
+    candidates = {
+        "frontend_data": (DATA_PACKAGE_ROOT,),
+        "frontend_assets": (
+            PROJECT_ROOT / "frontend" / "capability-browser" / "assets",
+        ),
+        "raw_samples": (PROJECT_ROOT / "data" / "raw-samples",),
+    }
+    roots: dict[str, Path] = {}
+    for name, options in candidates.items():
+        for candidate in options:
+            if candidate.is_dir() and not candidate.is_symlink():
+                roots[name] = candidate.resolve(strict=True)
+                break
+    return roots
 
 
 def read_data_package(name: str) -> dict[str, Any]:
@@ -4471,6 +4500,11 @@ def content_knowledge_response(
     with BaseKnowledgeQueryService.create(
         base_database=CONTENT_QUERY_DB_PATH,
         cursor_key=_CONTENT_CURSOR_KEY,
+        lifecycle_projection_path=_data_package_path("lifecycle"),
+        lifecycle_workbench_path=_data_package_path("lifecycle-workbench"),
+        content_supplemental_path=_content_supplemental_path(),
+        content_supplemental_content_roots=_content_supplemental_content_roots(),
+        content_asset_db=CONTENT_ASSET_DB_PATH,
     ) as service:
         if path == "/api/v1/knowledge/search":
             return service.search_knowledge(
@@ -4888,7 +4922,7 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
         if control_api is None:
             self._send_json(
                 {
-                    "contract_version": "sapd-mcp-control-v1",
+                    "contract_version": "sapd-mcp-control-v2",
                     "error": {
                         "code": "SUPERVISOR_UNAVAILABLE",
                         "message": "The MCP supervisor is unavailable.",
@@ -4906,7 +4940,7 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
         if length < 0 or length > MCP_CONTROL_BODY_LIMIT:
             self._send_json(
                 {
-                    "contract_version": "sapd-mcp-control-v1",
+                    "contract_version": "sapd-mcp-control-v2",
                     "error": {
                         "code": "INVALID_REQUEST",
                         "message": "The MCP control request body is invalid or too large.",
@@ -5155,8 +5189,17 @@ def reserved_preview_port_blockers(args: argparse.Namespace) -> list[str]:
     for name, value, expected in path_contracts:
         if value and resolve_project_path(value).resolve() != expected:
             blockers.append(f"{name} must use the stable default path")
-    if getattr(args, "mcp_runtime_root", None):
-        blockers.append("explicit MCP runtime roots are test-only")
+    configured_mcp_root = getattr(args, "mcp_runtime_root", None)
+    if configured_mcp_root:
+        configured_root = resolve_project_path(configured_mcp_root).resolve()
+        if configured_root != DEFAULT_STABLE_MCP_RUNTIME_ROOT:
+            blockers.append(
+                "mcp_runtime_root must use the project stable Web runtime root"
+            )
+    if int(getattr(args, "port", 0)) == RESERVED_STABLE_PREVIEW_PORT and int(
+        getattr(args, "mcp_port", 28775) or 28775
+    ) != 28775:
+        blockers.append("the product MCP endpoint is fixed at 28775")
     return blockers
 
 
@@ -5179,15 +5222,13 @@ def resolve_mcp_python_executable(value: str | Path | None = None) -> Path:
         (
             PROJECT_ROOT / ".venv-local-mcp-web" / "bin" / "python",
             PROJECT_ROOT / ".venv-local-mcp-web" / "Scripts" / "python.exe",
+            Path(sys.executable),
         )
     )
     for candidate in candidates:
         if candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    raise ValueError(
-        "isolated MCP Python runtime is unavailable; "
-        "create .venv-local-mcp-web with the local-mcp optional dependencies"
-    )
+    raise ValueError("a Python runtime for the local MCP dependencies is unavailable")
 
 
 def default_mcp_certificate_identity_root() -> Path:
@@ -5216,7 +5257,7 @@ def default_mcp_certificate_identity_root() -> Path:
 
 
 def default_mcp_runtime_root() -> Path:
-    """Persistent current-user Runtime root for MCP lifecycle and authorization."""
+    """Persistent current-user runtime root for the App-owned MCP process."""
 
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
@@ -5232,6 +5273,12 @@ def default_mcp_runtime_root() -> Path:
         / "Runtime"
         / "dev"
     )
+
+
+def default_stable_web_mcp_runtime_root() -> Path:
+    """Return the project-owned persistent root for the stable Web preview."""
+
+    return DEFAULT_STABLE_MCP_RUNTIME_ROOT
 
 
 def serve(args: argparse.Namespace) -> None:
@@ -5258,28 +5305,35 @@ def serve(args: argparse.Namespace) -> None:
     actual_port = int(server.server_address[1])
     expected_host = f"{args.host}:{actual_port}"
     mcp_runtime_root = getattr(args, "mcp_runtime_root", None)
+    stable_preview = int(args.port) == RESERVED_STABLE_PREVIEW_PORT
     platform_integration_enabled = bool(
         getattr(args, "mcp_platform_integration", False)
-    )
+    ) or stable_preview
     resolved_mcp_runtime_root = (
-        Path(mcp_runtime_root)
+        default_stable_web_mcp_runtime_root()
+        if stable_preview
+        else Path(mcp_runtime_root)
         if mcp_runtime_root
         else default_mcp_runtime_root()
         if platform_integration_enabled
         else None
     )
+    requested_mcp_port = int(getattr(args, "mcp_port", 28775) or 28775)
+    if int(args.port) == RESERVED_STABLE_PREVIEW_PORT and requested_mcp_port != 28775:
+        raise ValueError("the stable Web preview uses MCP port 28775")
     server.sapd_mcp_supervisor = DevSidecarSupervisor(
-        configured_port=int(getattr(args, "mcp_port", 28775)),
+        configured_port=28775 if int(args.port) == RESERVED_STABLE_PREVIEW_PORT else requested_mcp_port,
         runtime_root=resolved_mcp_runtime_root,
         cleanup_on_close=resolved_mcp_runtime_root is None,
         python_executable=resolve_mcp_python_executable(getattr(args, "mcp_python", None)),
         base_database=CONTENT_QUERY_DB_PATH,
-        certificate_identity_root=(
-            default_mcp_certificate_identity_root()
-            if platform_integration_enabled
-            else None
-        ),
+        lifecycle_projection_path=_data_package_path("lifecycle"),
+        lifecycle_workbench_path=_data_package_path("lifecycle-workbench"),
+        content_supplemental_path=_content_supplemental_path(),
+        content_supplemental_content_roots=_content_supplemental_content_roots(),
+        content_asset_db=CONTENT_ASSET_DB_PATH,
         platform_integration_enabled=platform_integration_enabled,
+        anonymous_http=True,
         auto_restore_enabled=platform_integration_enabled,
     )
     server.sapd_mcp_control_api = build_dev_control_api(
@@ -5291,6 +5345,7 @@ def serve(args: argparse.Namespace) -> None:
     url = f"http://{args.host}:{args.port}"
     print(f"SAPD Wiki local API: {url}/api/v1/health")
     print(f"SAPD Wiki frontend:  {url}/")
+    print(f"SAPD Wiki MCP:       {server.sapd_mcp_supervisor.canonical_url}")
     print(f"static_dir: {static_dir.relative_to(PROJECT_ROOT) if static_dir.is_relative_to(PROJECT_ROOT) else static_dir}")
     print(f"runtime_label: {RUNTIME_LABEL}")
     print(f"base_db: {_display_runtime_path(BASE_DB_PATH)}")

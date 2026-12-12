@@ -227,7 +227,7 @@ function fullReport(id, detail) {
     html: `<p>${id}</p>`,
     markdown: id,
     reportModel: {
-      schemaVersion: "sapd-maturity-report-model-v2",
+      schemaVersion: "sapd-maturity-report-model-v3",
       project: { id: detail.project.id },
       resultSnapshot: { calculationRun: { ...detail.result.calculationRun } },
       resultVersion: { resultHash: detail.result.calculationRun.resultHash, templateSnapshotId: detail.template.snapshotId },
@@ -849,7 +849,10 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
   const project = assessmentDetail("project-report-generation-race");
   const response = deferred();
   harness.model.details = { [project.project.id]: project };
-  harness.window.sapdDataClient = { createMaturityReport: () => response.promise };
+  harness.window.sapdDataClient = {
+    calculateMaturityAssessment: async ({ project: requestProject }) => ({ data: readyCalculation(requestProject.status === "completed" ? "final" : "validation") }),
+    createMaturityReport: () => response.promise,
+  };
   const generating = harness.generateReport(project);
   project.reportNarrative.executiveSummary = "newer narrative";
   project.reportNarrativeDirty = true;
@@ -865,7 +868,10 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
   const project = assessmentDetail("project-report-unlock-race");
   const response = deferred();
   harness.model.details = { [project.project.id]: project };
-  harness.window.sapdDataClient = { createMaturityReport: () => response.promise };
+  harness.window.sapdDataClient = {
+    calculateMaturityAssessment: async ({ project: requestProject }) => ({ data: readyCalculation(requestProject.status === "completed" ? "final" : "validation") }),
+    createMaturityReport: () => response.promise,
+  };
   const generating = harness.generateReport(project);
   harness.unlockAssessmentForEditing(project);
   response.resolve({ data: fullReport("stale-after-unlock", project) });
@@ -882,6 +888,7 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
   harness.model.details = { [project.project.id]: project };
   let createCalls = 0;
   harness.window.sapdDataClient = {
+    calculateMaturityAssessment: async ({ project: requestProject }) => ({ data: readyCalculation(requestProject.status === "completed" ? "final" : "validation") }),
     createMaturityReport: async () => {
       createCalls += 1;
       return { data: fullReport("unsaved-generated", project) };
@@ -967,6 +974,41 @@ function detail(id, updatedAt = "2026-08-04 12:00") {
   harness.runTimers();
   assert.equal(first.localSaveState, "saved", "successful retry did not clear stale save failure");
   assert.equal(JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1")).projects["project-a"].localSaveState, "saved");
+}
+
+{
+  const harness = maturityHarness();
+  const project = detail("project-derived-result-compact");
+  project.project.changeHistory = [{ action: "EDIT", label: "保留历史", description: "保留" }];
+  project.scoreEntries = [{ scoreItemId: "item-1", elements: { organization: "L3" }, evidenceSummary: "保留证据" }];
+  project.result = { ok: true, capabilityResults: [{ id: "cap-1", rubricEntries: Array.from({ length: 120 }, (_, index) => ({ criteria: `重复依据 ${index}` })) }] };
+  project.report = { id: "historic-report", ok: true, html: "历史报告正文", markdown: "历史报告 Markdown", reportModel: { schemaVersion: "test" }, persistence: { projectId: project.project.id, artifactId: "historic-artifact" } };
+  harness.failNextWrites(1, new DOMException("full", "QuotaExceededError"));
+  assert.equal(harness.persistDetail(project), true, "quota retry did not recover after the derived result was compacted");
+  assert.equal(project.localSaveState, "saved");
+  assert.equal(harness.localStoreFailureSnapshot(), null, "successful quota retry left a stale global failure state");
+  const stored = JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1"));
+  assert.equal(stored.projects[project.project.id].result, null, "rebuildable calculation result was retained in the durable payload");
+  assert.equal(stored.projects[project.project.id].resultStale, true, "compacted result did not request a refresh");
+  assert.deepEqual(stored.projects[project.project.id].scoreEntries, project.scoreEntries, "score entries were lost during compact persistence");
+  assert.deepEqual(stored.projects[project.project.id].project.changeHistory, project.project.changeHistory, "project history was lost during compact persistence");
+  assert.equal(stored.projects[project.project.id].report.html, project.report.html, "historical report body was lost when derived result was compacted");
+  assert.equal(stored.projects[project.project.id].report.markdown, project.report.markdown, "historical report Markdown was lost when derived result was compacted");
+
+  harness.hydrateWorkspace({ template: {}, projectDetails: {} });
+  const restored = harness.model.details[project.project.id];
+  assert(restored, "compacted project was not restored after refresh");
+  assert.equal(restored.scoreEntries[0].scoreItemId, project.scoreEntries[0].scoreItemId, "score entry identity did not survive hydration");
+  assert.deepEqual(restored.scoreEntries[0].elements, project.scoreEntries[0].elements, "score entry values did not survive hydration");
+  assert.equal(restored.scoreEntries[0].evidenceSummary, project.scoreEntries[0].evidenceSummary, "score entry evidence did not survive hydration");
+  assert.deepEqual(restored.project.changeHistory, project.project.changeHistory, "project history did not survive hydration");
+  assert.equal(restored.resultStale, true, "hydration did not schedule the rebuildable result refresh");
+  harness.window.sapdDataClient = { calculateMaturityAssessment: async () => ({ data: readyCalculation("rehydrated") }) };
+  await harness.refreshHydratedAssessments();
+  assert.equal(restored.resultStale, false, "hydrated project remained stale after the background calculation");
+  assert.equal(restored.result.marker, "rehydrated", "background calculation did not restore the in-memory result");
+  const refreshedStore = JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1"));
+  assert.equal(refreshedStore.projects[project.project.id].report.html, project.report.html, "background result refresh replaced the historical report body");
 }
 
 {

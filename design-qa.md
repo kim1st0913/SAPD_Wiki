@@ -1,3 +1,52 @@
+# Dashboard Demo V5 Design QA（2026-10-10）
+
+## 视觉依据与证据
+
+- source visual truth：用户参考 `/var/folders/81/8nwy3h2n00s1dw1g5bnvj7j40000gn/T/codex-clipboard-566f2409-b05e-4aa4-9a30-533974d00545.jpg`，原图 1278×2778px。图中的 Dashboard 是视频内的桌面页面，源 CSS 尺寸/设备密度未知；手机状态栏、抖音和黑底不属于复刻目标。用户明确要求白色 Apple Shell、角色配色和五个 SAPD 面板。
+- implementation：`http://127.0.0.1:5173/dashboard-home-demo.html`；Hub 为 `http://127.0.0.1:5173/environment-object-apple-shell-demo.html#dashboard-home`。既有 gpt-6-luna/max 会话开发/测试，主控独立验收。
+- browser-rendered screenshot：`artifacts/dashboard-ui-demo-20261010/v5/main-review-1440.jpg`、`main-review-1440-selected-hero.jpg`、`main-review-1440-selected-issue.jpg` 均 1440×900px / CSS 1440×900，1:1 密度比较。主控还检查 CSS 1280×720、390×844；Hub 最终实际 CSS 381×735、原生截图 366×707px，几何以 DOM 实测为准，未强行等像素拉伸。
+- state：明确标注“测试样例 · 仅内存”的正常样例、无选择/Hero 选择/ISSUE 选择/MCP 选择；真实页面导航单独验证。交付已恢复实时数据、无选择和正常视口。
+- full-view comparison：参考图与最终 `main-review-1440-selected-hero.jpg` 在同一视觉输入中比较。保留左上主面板、紧凑邻接、辅助等尺寸和唯一视觉重心；刻意不复刻黑底、焦点小时数据或视频界面。仅四个辅助面板，右下留空，不杜撰第六面板。
+- focused regions：主控另看 Hero 柱图/底部五组统计、四辅完整文字与不同图形、手机 MCP 选中/入口及 Hub 嵌入截图，结合面板边界、原生 44px 控件和内部滚动尺寸核对。不是只以全景缩略图判定细节。
+
+## Findings / 比较历史
+
+本轮 Dashboard 可观察目标无剩余 actionable P0/P1/P2 视觉差异。以下失败已保留并复验，不用早期 V4 通过覆盖新需求：
+
+1. [P1] 原辅助面板高低不一，缺少选中缩放，图形类型不足。修为三列共用网格、Hero 2×2、单 ID 选择/CSS 过渡和五类表达。
+2. [P1] 第一轮共用 376px 单元导致 Hero 780px 高，下方不可见，间距过松。证据 `v5/first-look-1440.jpg`；改为桌面 236px 行 / 14px 间距和保留三条记录的局部滚动。
+3. [P1] 第二轮把列宽也固定为 236px，网格仅 736px，浪费宽度。证据 `v5/first-look-1440-narrow-grid.jpg`；改为全宽等分列。最终 1440×900 下 Hero 752×486、四辅各 369×236，五面板底沿 y=886；`main-review-1440.jpg` 复验通过。
+4. [P1] Hero 选择沿左边放大可能裁切。改为居中缩放，最终左边 x=249.32 在 Canvas x=246 内；`main-review-1440-selected-hero.jpg` 复验通过。
+5. [P1] Hub 窄屏沿用 980px 最小宽度、随后内容高度仅约 72px。只补 Dashboard 激活态 CSS；宽度无横向溢出，640px iframe + 外层内容增高。`first-look-hub-short-frame.jpg` 失败留存，`main-review-hub-selected-mcp.jpg` 最终复验 MCP 及入口完整可达。
+
+上述 `v5/` 证据的共同完整目录是 `artifacts/dashboard-ui-demo-20261010/v5/`。
+
+## Required fidelity surfaces
+
+- Fonts / typography：沿用 Apple Shell 系统字体和标题/主数值/辅助读数层级；未引入展示字体。主数值属于唯一主面板，辅助不竞争同一字号。
+- Spacing / layout rhythm：桌面 14px 节奏、主 2×2 / 辅 1×1；宽度流动而非固定方形。窄屏回流单列、辅等高，长列表用明确局部滚动，不删除 ID。
+- Colors / tokens：白 Shell + 暖陶土/砂色 Hero、鼠尾草绿 ISSUE、蓝灰生命周期、淡紫成熟度、中性 MCP；保留已有角色色，不重定义共享 token。黑底参考仅取布局和聚焦效果。
+- Image quality / assets：无业务摄影、视频外框或栅格假 Dashboard。类别柱形、阶段双轨、状态环、状态条、步骤节点由现有字段/说明绘制；数字标签独立可读，零值/未知/不可用不伪装真实统计。
+- Copy / content：五个面板和业务口径按用户确认；不补造趋势、评分、当前完成率、在线状态。最近 ISSUE 与活跃成熟度项目各保留三条原生 ID 入口。测试样例标识保留且不写用户库。
+
+## 交互、错误与剩余测试缺口
+
+- 真实点击 Hero / ISSUE / MCP、再次还原、Escape、键盘到达链接通过；单选状态和 220ms 过渡可观察。桌面 1.055 / 0.965，手机 1.02 / 0.98，网格不重排。
+- 手机和 Hub MCP 卡片、步骤说明及设置入口可滚动至完整显示。实际原生 MCP 链接到达“系统设置 / AI 功能集成”；没有点击任何授权、服务控制或数据写操作。
+- 独立 Dashboard 当前浏览器 error 日志为空。Hub 存在 `MutationObserver.observe` 参数错误，来源未定位，本轮 CSS 差异及 Hub 唯一页面内脚本没有该观察器；不将本轮视觉通过外推为整个 Hub 无错。未为此增加防御兜底。
+- 减少动态效果的取消缩放/过渡规则已静态核对，未运行实际系统条件模拟；没有 60fps 或实机性能声明。实际 macOS WKWebView / Windows/Electron / 安装包 UAT 未运行。
+- JavaScript 语法和定向状态/口径检查由执行者完成，主控当前源补查桌面、手机、导航和 Hub；没有声称全状态/全平台回归。16 项源/基线/保护文件哈希通过。Finesse 检测 P0=0，HTML/JS 的非视觉 stamp 提示不影响此次固定参考的验收。
+
+## Open Questions / Implementation Checklist / Follow-up Polish
+
+本轮没有尚需执行的视觉修正。用户视觉确认仍是正式迁移门禁，不是已得到的批准。条件迁移估算 Web 24–44 小时；实际客户端 UAT 另计。剩余测试缺口和 Hub 告警如上，不擅自扩展到整个工作区修复或防御性开发。
+
+详细范围、实测和边界：`artifacts/dashboard-ui-demo-20261010/v5/main-acceptance.md`；工作量：同目录 `migration-estimate.md`。
+
+final result: passed
+
+---
+
 # AI 功能集成授权流程与客户端状态 Design QA（2026-07-26）
 
 - source visual truth：用户提供的待确认授权截图 `/var/folders/81/8nwy3h2n00s1dw1g5bnvj7j40000gn/T/codex-clipboard-bb0ab489-dea1-4eca-aead-ec5e37827d68.png`（`2660×804`）和客户端授权截图 `/var/folders/81/8nwy3h2n00s1dw1g5bnvj7j40000gn/T/codex-clipboard-b4564628-31c3-4c1e-b3df-c311131bd02c.png`（`1474×554`）。

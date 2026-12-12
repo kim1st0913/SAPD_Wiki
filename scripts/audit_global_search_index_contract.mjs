@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { hasSearchEntryScripts } from "./search_entry_scripts.mjs";
 import path from "node:path";
 
 const ROOT = process.cwd();
@@ -351,7 +352,7 @@ const checks = [
       appJs.includes("exactLifecycleRoutes.has(route)") &&
       appJs.includes("isLifecycleNonContextResult(result)") &&
       appJs.includes("mergeGlobalSearchResults(indexedResults, buildGlobalSearchResults(query, resultLimit), query, resultLimit)") &&
-      indexHtml.includes("global-search-result-prune-20260703-1") &&
+      hasSearchEntryScripts(indexHtml) &&
       indexHtml.includes("oi154-page-search-nav-20260703-1"),
     message: "frontend search result merge must prune display duplicates and lifecycle parent-container hits after API/fallback merge.",
   },
@@ -685,17 +686,9 @@ const checks = [
   {
     id: "cache_busted",
     ok:
-      indexHtml.includes("dataClient.js?v=") &&
-      indexHtml.includes("search-index-20260630-1") &&
+      hasSearchEntryScripts(indexHtml) &&
       indexHtml.includes("global-search-scroll-20260703-1") &&
-      indexHtml.includes("global-search-row-only-20260703-1") &&
-      indexHtml.includes("global-search-local-isolation-20260703-1") &&
-      indexHtml.includes("global-search-result-prune-20260703-1") &&
-      indexHtml.includes("oi175-standards-detail-search-20260705-1") &&
-      indexHtml.includes("oi176-global-search-counts-20260705-1") &&
-      indexHtml.includes("oi182-search-history-pagination-20260705-1") &&
-      indexHtml.includes("oi184-search-index-quality-20260705-1") &&
-      indexHtml.includes("app.js?v="),
+      indexHtml.includes("global-search-row-only-20260703-1"),
     message: "index.html must cache-bust dataClient.js and app.js for search-index changes.",
   },
 ];

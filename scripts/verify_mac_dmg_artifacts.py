@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Verify the two DMG artifacts produced by one explicit release build."""
+"""Verify the selected DMG artifacts produced by one explicit release build."""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -537,20 +538,6 @@ def _verify_mounted_app(
         raise RuntimeError(f"{variant} mounted frontend is not the current source projection")
 
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-    keychain_helper = app / "Contents" / "Helpers" / "SAPDWikiKeychainRepair"
-    if (
-        keychain_helper.is_symlink()
-        or not keychain_helper.is_file()
-        or not os.access(keychain_helper, os.X_OK)
-    ):
-        raise RuntimeError(
-            f"{variant} Keychain access repair helper is missing, unsafe, or not executable"
-        )
-    if architecture not in _macho_architectures(keychain_helper):
-        raise RuntimeError(
-            f"{variant} Keychain access repair helper does not support {architecture}"
-        )
-    keychain_helper_identity = stable_macho_code_identity(keychain_helper)
     if not current_backend.is_file() or sha256_file(backend) != sha256_file(current_backend):
         raise RuntimeError(f"{variant} backend is not the current-source release binary")
     _verify_user_database(runtime / "data" / "user" / "sapd_wiki_user.sqlite3")
@@ -576,9 +563,6 @@ def _verify_mounted_app(
         "app_stable_code_sha256": str(code_identity["sha256"]),
         "app_code_signature_offset": int(code_identity["signature_offset"]),
         "app_code_signature_size": int(code_identity["signature_size"]),
-        "keychain_helper_stable_code_sha256": str(
-            keychain_helper_identity["sha256"]
-        ),
         "app_icon_sha256": sha256_file(icon),
         "runtime_core_sha256": _runtime_core_digest(runtime),
         "content_asset_database_sha256": content_asset_sha256,
@@ -620,29 +604,28 @@ def verify_variant(version: str, build_stamp: str, architecture: str, variant: s
     }
 
 
-def main() -> None:
+def main(variant: str | None = None) -> None:
     version = current_app_version()
     build_stamp = current_build_stamp()
     architecture = current_architecture()
-    verified = [verify_variant(version, build_stamp, architecture, variant) for variant in VARIANTS]
-    if len({item["app_stable_code_sha256"] for item in verified}) != 1:
-        raise RuntimeError("license variants contain different stable App code identities")
-    if len({item["keychain_helper_stable_code_sha256"] for item in verified}) != 1:
-        raise RuntimeError(
-            "license variants contain different Keychain helper code identities"
-        )
-    if len({item["runtime_core_sha256"] for item in verified}) != 1:
-        raise RuntimeError("license variants contain different core Runtime payloads")
+    variants = (variant,) if variant is not None else VARIANTS
+    verified = [verify_variant(version, build_stamp, architecture, selected) for selected in variants]
+    if len(verified) == 2:
+        if len({item["app_stable_code_sha256"] for item in verified}) != 1:
+            raise RuntimeError("license variants contain different stable App code identities")
+        if len({item["runtime_core_sha256"] for item in verified}) != 1:
+            raise RuntimeError("license variants contain different core Runtime payloads")
     print(f"result=pass version={version} build_stamp={build_stamp} artifacts={len(verified)}")
     for item in verified:
         print(
             f"variant={item['variant']} sha256={item['dmg_sha256']} "
             f"app_binary_sha256={item['app_binary_sha256']} "
             f"app_stable_code_sha256={item['app_stable_code_sha256']} "
-            f"keychain_helper_stable_code_sha256={item['keychain_helper_stable_code_sha256']} "
             f"path={item['path'].relative_to(ROOT)}"
         )
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--variant", choices=VARIANTS, help="verify only this variant (default: verify both)")
+    main(parser.parse_args().variant)

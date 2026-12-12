@@ -1,5 +1,5 @@
 {
-  "version": "2026-07-16.p1-6-guide-reading-v5",
+  "version": "2026-09-19.p1-6-guide-reading-v6",
   "route": "/guides/maturity-model-usage",
   "navigationLabel": "成熟度模型使用指南",
   "documentPath": "/assets/guides/maturity-model-usage.html?embed=1",
@@ -11,7 +11,7 @@
     "owner": "AppShell page header",
     "label": "下载指南",
     "asset": "/assets/guides/maturity-model-usage.html",
-    "filename": "SAPD-成熟度模型使用指南-v1.3.html",
+    "filename": "SAPD-成熟度模型使用指南-v1.6.html",
     "format": "self-contained HTML"
   },
   "excludedScopes": [

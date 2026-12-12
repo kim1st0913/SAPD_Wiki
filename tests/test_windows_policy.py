@@ -157,8 +157,15 @@ class WindowsPolicyTests(unittest.TestCase):
         workflow = (
             Path(__file__).resolve().parents[1] / ".github/workflows/windows-code-bundle.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("scripts\\windows_policy.py verify", workflow)
-        self.assertIn("--root $env:ORCHESTRATION_ROOT", workflow)
+        policy_check = (
+            r"python scripts\windows_policy.py verify"
+            r" --manifest .github\windows-build-policy.json --root ."
+        )
+        self.assertIn(policy_check, workflow)
+        policy_step = workflow.split(policy_check, 1)[1].split("      - name:", 1)[0]
+        self.assertIn('if ($LASTEXITCODE -ne 0)', policy_step)
+        self.assertIn('throw "Windows build policy verification failed"', policy_step)
+        self.assertLess(workflow.index(policy_check), workflow.index("python -m pip install"))
         self.assertIn("--require-hashes", workflow)
         self.assertIn("--only-binary=:all:", workflow)
         self.assertIn("windows-build-py311-x64.lock", workflow)
@@ -166,34 +173,16 @@ class WindowsPolicyTests(unittest.TestCase):
 
         dispatch_header = workflow.split("permissions:", 1)[0]
         self.assertNotIn("app_version:", dispatch_header)
-        self.assertIn('"APP_VERSION=$($package.version)"', workflow)
 
-    def test_workflow_reads_package_lock_empty_root_with_hashtable_contract(self) -> None:
+    def test_local_electron_package_lock_matches_current_release(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        workflow = (root / ".github/workflows/windows-code-bundle.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("ConvertFrom-Json -AsHashtable", workflow)
-        self.assertIn("$rootLockPackage = $packageLock['packages']['']", workflow)
-        self.assertIn("$packageLock['version']", workflow)
-        self.assertIn("$rootLockPackage['version']", workflow)
-        self.assertIn("$packageLock -isnot [System.Collections.IDictionary]", workflow)
-        self.assertIn("$packageLock['packages'] -isnot [System.Collections.IDictionary]", workflow)
-        self.assertIn("$packageLock['packages'][''] -isnot [System.Collections.IDictionary]", workflow)
-        self.assertIn("$packageLock.Contains('packages')", workflow)
-        self.assertIn("$packageLock['packages'].Contains('')", workflow)
-        self.assertIn("$packageLock.Contains('version')", workflow)
-        self.assertIn("$rootLockPackage.Contains('version')", workflow)
-        self.assertNotIn("$packageLock.version", workflow)
-        self.assertNotIn("$rootLockPackage.version", workflow)
-
         package = json.loads((root / "apps/electron/package.json").read_text(encoding="utf-8"))
         package_lock = json.loads(
             (root / "apps/electron/package-lock.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(package["version"], "0.4.2")
-        self.assertEqual(package_lock["version"], "0.4.2")
-        self.assertEqual(package_lock["packages"][""]["version"], "0.4.2")
+        self.assertEqual(package["version"], "0.4.3")
+        self.assertEqual(package_lock["version"], "0.4.3")
+        self.assertEqual(package_lock["packages"][""]["version"], "0.4.3")
 
     def test_stable_policy_excludes_product_identity_and_payload(self) -> None:
         with tempfile.TemporaryDirectory() as name:

@@ -11,6 +11,8 @@
 
 > 本文冻结本地 MCP 的证书产品体验、生命周期、状态合同和双平台所有权。它取代 PRD v0.5 第 9.2 节“仍需选择正式 TLS 方案”的未决状态，但不扩大当前代码和系统写入授权。v1.1 补齐安装身份、受限信任、秘密传递、并发互斥、事务恢复、升级/迁移/卸载和应用签名边界。
 
+> **2026-09-20 退役声明：** 本文及其证书、TLS、系统信任、Keychain、DPAPI、OAuth 和客户端注册合同不再属于当前产品运行时。当前唯一生效的 MCP 合同为 [`docs/01-architecture/contracts/mcp/loopback-http-v2/README.md`](contracts/mcp/loopback-http-v2/README.md)，使用 `http://127.0.0.1:28775/mcp` 匿名 Streamable HTTP；本文仅保留为历史设计记录，不能据此恢复旧设置入口或运行依赖。
+
 ---
 
 ## 1. 决策摘要

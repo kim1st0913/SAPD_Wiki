@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -691,6 +692,10 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
             "sha256": sha256_file(approval_path),
         }
     blockers: list[str] = []
+    try:
+        require_method_publication(Path(state["paths"]["content_manifest"]), candidate_query)
+    except (ValueError, KeyError, TypeError) as exc:
+        blockers.append(str(exc))
     if query_integrity != {
         "integrity_check": "ok",
         "foreign_key_violations": 0,
@@ -752,6 +757,68 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         "gated",
         verification={**report, "report": str(report_path)},
     )
+
+
+def require_method_publication(manifest_path: Path, query_path: Path) -> None:
+    """Fail closed on unapproved, stale or changed method candidates.
+
+    Uses the same compiler already bound by the release's importer digest.
+    Approval is an attributable content-owner attestation, not an OCR gate
+    or a claim that a hash proves the PDF's semantic interpretation.
+    """
+    manifest = read_json(manifest_path)
+    spec = importlib.util.spec_from_file_location("_method_release_builder", BUILDER)
+    assert spec and spec.loader
+    builder = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = builder
+    try:
+        spec.loader.exec_module(builder)
+        with closing(sqlite3.connect(f"{query_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            documents = [d for d in manifest.get("documents", []) if d.get("method_units")]
+            if "content_fragments" not in tables:
+                if documents:
+                    raise ValueError("METHOD_UNIT_CONTENT_TABLE_MISSING")
+                return
+            expected_refs = set()
+            for document in documents:
+                row = conn.execute("SELECT id,source_asset_hash FROM content_documents WHERE stable_ref=?",
+                                   (document["stable_ref"],)).fetchone()
+                if row is None or row["source_asset_hash"] != document["sha256"]:
+                    raise ValueError("METHOD_UNIT_PUBLISHED_SOURCE_MISMATCH")
+                originals = conn.execute("SELECT * FROM content_fragments WHERE document_id=? AND extraction_status!='method_structure_v1'",
+                                         (row["id"],)).fetchall()
+                sources = {r["stable_ref"]: builder.Fragment(**{
+                    k: r[k] for k in ("stable_ref", "fragment_type", "ordinal", "title", "body", "notes", "source_locator", "extraction_status")
+                }) for r in originals}
+                for unit in document["method_units"]:
+                    if unit.get("approval", {}).get("status") != "approved":
+                        raise ValueError("METHOD_UNIT_CONTENT_APPROVAL_REQUIRED")
+                    fragment = builder.method_unit_fragment(document, unit, sources, 0)
+                    expected_refs.add(fragment.stable_ref)
+                    actual = conn.execute("SELECT * FROM content_fragments WHERE stable_ref=?", (fragment.stable_ref,)).fetchone()
+                    if (actual is None or actual["document_id"] != row["id"]
+                            or actual["body"] != fragment.body or actual["notes"] != fragment.notes
+                            or actual["title"] != fragment.title
+                            or actual["fragment_type"] != fragment.fragment_type
+                            or actual["extraction_status"] != fragment.extraction_status
+                            or actual["source_locator"] != fragment.source_locator
+                            or actual["content_hash"] != builder.content_hash(fragment)
+                            or json.loads(actual["metadata_json"]) != fragment.metadata):
+                        raise ValueError("METHOD_UNIT_PUBLISHED_STRUCTURE_MISMATCH")
+                    evidence = {(r[0], r[1], r[2]) for r in conn.execute(
+                        "SELECT source_asset_hash,source_locator,evidence_hash FROM content_source_evidence WHERE target_ref=?",
+                        (fragment.stable_ref,))}
+                    expected_evidence = {(document["sha256"], s["locator"], fragment.metadata["method_unit"]["revision"])
+                                         for s in unit["structure"]["sources"]}
+                    if evidence != expected_evidence:
+                        raise ValueError("METHOD_UNIT_PUBLISHED_EVIDENCE_MISMATCH")
+            actual_refs = {r[0] for r in conn.execute("SELECT stable_ref FROM content_fragments WHERE extraction_status='method_structure_v1'")}
+            if actual_refs != expected_refs:
+                raise ValueError("METHOD_UNIT_UNDECLARED_CONTENT")
+    finally:
+        sys.modules.pop(spec.name, None)
 
 
 def port_is_open(port: int) -> bool:
@@ -932,6 +999,7 @@ def apply_release(args: argparse.Namespace) -> dict[str, Any]:
 
     ensure_inputs_unchanged(state)
     recovery = run_dir / "recovery"
+    require_method_publication(Path(state["paths"]["content_manifest"]), candidate_query)
     recovery.mkdir(parents=True, exist_ok=True)
     query_backup = recovery / "sapd_wiki.before-release.sqlite3"
     asset_backup = recovery / "sapd_content_assets.before-release.sqlite3"

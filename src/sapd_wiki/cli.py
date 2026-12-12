@@ -1289,8 +1289,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_cmd.add_argument(
         "--app-version",
-        default="0.4.2",
-        help="Display version shown in system settings. Defaults to 0.4.2.",
+        default="0.4.3",
+        help="Display version shown in system settings. Defaults to 0.4.3.",
     )
     serve_cmd.add_argument(
         "--runtime-label",
@@ -1301,12 +1301,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--mcp-port",
         type=int,
         default=28775,
-        help="Initial Web-dev MCP loopback port. Defaults to 28775.",
+        help="MCP loopback port for isolated non-5173 runs; the stable Web endpoint is fixed at 28775.",
     )
     serve_cmd.add_argument(
         "--mcp-runtime-root",
         default=None,
-        help="Optional explicit isolated MCP dev runtime directory. Defaults to a temporary directory.",
+        help=(
+            "Optional isolated MCP dev runtime directory; stable Web uses the "
+            "project data/mcp/web-stable root."
+        ),
     )
     serve_cmd.add_argument(
         "--mcp-python",
@@ -1317,8 +1320,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--mcp-platform-integration",
         action="store_true",
         help=(
-            "Enable the separately authorized persistent Web-dev Keychain and "
-            "CurrentUser trust adapters. Disabled by default."
+            "Enable the persistent MCP runtime; stable 5173 enables the "
+            "project-owned runtime automatically."
         ),
     )
     serve_cmd.set_defaults(func=cmd_serve)

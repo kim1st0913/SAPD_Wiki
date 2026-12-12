@@ -61,12 +61,11 @@ apps/macos/SAPDWiki/script/package_dmg.sh
 
 ```bash
 SAPD_WIKI_DMG_VARIANT=no-license \
-SAPD_WIKI_APP_VERSION=0.4.2 \
+SAPD_WIKI_APP_VERSION=0.4.3 \
 apps/macos/SAPDWiki/script/package_dmg.sh
 ```
 
-`0.4.2` 本轮发布只允许使用上述 `no-license` 单变体命令，不执行无参数双变体打包，
-也不生成 `license` 变体。
+历史版本 `0.4.2` 的发布范围仅包含 `no-license` 单变体。
 
 产物：
 
@@ -106,7 +105,7 @@ SAPDWiki/
 - `export` 是用户交付文件目录；报告、评分表、模板、Issue 和诊断包按类别保存。
 - `Runtime` 是系统内部目录，用于数据库、报告历史和日志；正常操作不要求用户进入该目录。
 - “系统设置”可分别查看或更改本地工作目录、默认导入文件夹和导出文件夹，并可在 Finder 中打开对应位置。
-- “系统设置 > AI功能集成”管理本机 MCP Sidecar、HTTPS 证书、客户端只读授权与审计。MCP 控制状态保存在 `Runtime/data/mcp`，不写入用户 SQLite。
+- “系统设置 > AI功能集成”管理本机 MCP Sidecar、固定连接地址和只读工具状态。MCP 控制状态保存在 `Runtime/data/mcp`，不写入用户 SQLite。
 
 为避免内置后端 `SAPD-Wiki-Backend` 在该目录下被 Gatekeeper 再次单独拦截，wrapper 会在启动后端前递归清理复制后 Runtime 的 `com.apple.quarantine` 属性。打包脚本也会显式签名 Runtime 内的 Mach-O 文件，再签外层 `.app`。
 

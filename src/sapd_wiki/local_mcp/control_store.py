@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ class ControlStore:
         audit_retention_days: int = DEFAULT_AUDIT_RETENTION_DAYS,
         audit_max_events: int = DEFAULT_AUDIT_MAX_EVENTS,
         audit_max_bytes: int = DEFAULT_AUDIT_MAX_BYTES,
+        auto_prune_audit: bool = True,
     ) -> None:
         if len(verifier_key) < 32:
             raise ValueError("verifier_key must contain at least 256 bits")
@@ -63,6 +65,7 @@ class ControlStore:
         self.audit_retention_days = int(audit_retention_days)
         self.audit_max_events = int(audit_max_events)
         self.audit_max_bytes = int(audit_max_bytes)
+        self.auto_prune_audit = bool(auto_prune_audit)
         self._lock = threading.RLock()
         try:
             ensure_secure_directory(self.path.parent)
@@ -90,7 +93,8 @@ class ControlStore:
         except Exception:
             self._connection.close()
             raise
-        self.prune_audit()
+        if self.auto_prune_audit:
+            self.prune_audit()
 
     def _initialize(self) -> None:
         with self._lock:
@@ -294,7 +298,7 @@ class ControlStore:
         *,
         registration_mode: str = "pre_registered",
     ) -> None:
-        if registration_mode not in {"pre_registered", "CIMD", "DCR"}:
+        if registration_mode not in {"pre_registered", "CIMD", "DCR", "observed"}:
             raise ValueError("registration_mode is not supported")
         payload = self._json(dict(metadata))
         with self._lock:
@@ -311,6 +315,53 @@ class ControlStore:
                 """,
                 (client_id, payload, registration_mode, self._clock()),
             )
+
+    def save_observed_connection(
+        self,
+        *,
+        client_name: str | None,
+        client_version: str | None,
+        protocol_version: str | None,
+        connection_id: str | None = None,
+    ) -> str:
+        """Record self-reported MCP connection metadata without creating identity.
+
+        The existing control database is intentionally reused for this local
+        record.  ``connection_id`` is an opaque local record key, not a client
+        identity, credential, registration, or authorization grant.
+        """
+
+        def safe_text(value: str | None) -> str | None:
+            if not isinstance(value, str):
+                return None
+            normalized = unicodedata.normalize("NFKC", value).strip()
+            normalized = "".join(
+                character
+                for character in normalized
+                if unicodedata.category(character) != "Cc"
+            )
+            return normalized[:128] or None
+
+        observed_id = str(connection_id or f"observed:{secrets.token_urlsafe(18)}")
+        now = float(self._clock())
+        metadata = {
+            "client_name": safe_text(client_name),
+            "client_version": safe_text(client_version),
+            "protocol_version": safe_text(protocol_version),
+            "last_connected_at": now,
+            "self_reported": True,
+        }
+        with self._lock:
+            self._connection.execute(
+                """
+                INSERT INTO oauth_clients(
+                    client_id, metadata_json, registration_mode, created_at, revoked_at
+                )
+                VALUES(?, ?, 'observed', ?, NULL)
+                """,
+                (observed_id, self._json(metadata), now),
+            )
+        return observed_id
 
     def load_client(self, client_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -859,6 +910,36 @@ class ControlStore:
             ).fetchall()
             result: list[dict[str, Any]] = []
             for client in clients:
+                metadata = json.loads(client["metadata_json"])
+                if client["registration_mode"] == "observed":
+                    last_tool_call = self._connection.execute(
+                        """
+                        SELECT MAX(occurred_at) AS occurred_at
+                        FROM audit_events
+                        WHERE client_id=? AND event_type='TOOL_CALL'
+                        """,
+                        (client["client_id"],),
+                    ).fetchone()
+                    result.append(
+                        {
+                            "client_id": client["client_id"],
+                            "display_name": metadata.get("client_name") or "未命名客户端",
+                            "client_version": metadata.get("client_version"),
+                            "protocol_version": metadata.get("protocol_version"),
+                            "first_connected_at": client["created_at"],
+                            "last_connected_at": metadata.get(
+                                "last_connected_at", client["created_at"]
+                            ),
+                            "last_tool_call_at": (
+                                last_tool_call["occurred_at"]
+                                if last_tool_call is not None
+                                else None
+                            ),
+                            "status": "observed",
+                            "self_reported": True,
+                        }
+                    )
+                    continue
                 family = self._connection.execute(
                     """
                     SELECT scopes_json, policy_version, created_at, revoked_at
@@ -879,11 +960,12 @@ class ControlStore:
                     """,
                     (client["client_id"],),
                 ).fetchone()
-                metadata = json.loads(client["metadata_json"])
                 result.append(
                     {
                         "client_id": client["client_id"],
                         "display_name": metadata.get("client_name") or client["client_id"],
+                        "client_version": metadata.get("client_version"),
+                        "protocol_version": metadata.get("protocol_version"),
                         "trust_state": (
                             "unverified"
                             if client["registration_mode"] == "DCR"
@@ -892,8 +974,11 @@ class ControlStore:
                         "scopes": json.loads(family["scopes_json"]),
                         "authorized_at": family["created_at"],
                         "last_used_at": last_used["occurred_at"] if last_used is not None else None,
+                        "first_connected_at": family["created_at"],
+                        "last_connected_at": last_used["occurred_at"] if last_used is not None else family["created_at"],
+                        "last_tool_call_at": last_used["occurred_at"] if last_used is not None else None,
                         "policy_version": family["policy_version"],
-                        "status": "revoked" if family["revoked_at"] is not None else "authorized",
+                        "status": "historical",
                     }
                 )
         return result
@@ -931,14 +1016,15 @@ class ControlStore:
                         self._json(event.get("versions", {})),
                     ),
                 )
-                self._prune_audit_locked()
+                if self.auto_prune_audit:
+                    self._prune_audit_locked()
                 self._connection.execute("COMMIT")
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
 
     def prune_audit(self) -> None:
-        """Apply all retention limits to existing audit data."""
+        """Explicitly apply all retention limits to existing audit data."""
 
         with self._lock:
             self._connection.execute("BEGIN IMMEDIATE")

@@ -13,6 +13,7 @@ function createHarness() {
   const timers = new Map();
   let nextTimer = 1;
   const storage = new Map();
+  let failStorageWrites = false;
   const listeners = new Map();
   const window = {
     sapdComponents: {
@@ -29,7 +30,14 @@ function createHarness() {
     },
     localStorage: {
       getItem(key) { return storage.get(key) ?? null; },
-      setItem(key, value) { storage.set(key, String(value)); },
+      setItem(key, value) {
+        if (failStorageWrites) {
+          const error = new Error("simulated quota");
+          error.name = "QuotaExceededError";
+          throw error;
+        }
+        storage.set(key, String(value));
+      },
       removeItem(key) { storage.delete(key); },
     },
     sessionStorage: {
@@ -62,7 +70,7 @@ function createHarness() {
   };
   const marker = "  components.MaturityAssessmentWorkbench = {";
   assert(component.includes(marker), "component registration marker is required for the runtime harness");
-  const instrumented = component.replace(marker, `  window.__maturityTest = { model, bindRoot, handleClick, handleChange, handleInput, scoringSelection, capabilityScoreItems, capabilityApplicabilityState, capabilityBatchState, renderHierarchyStatistics, renderL2Summary, renderScoringTab, renderLevelScore, setScoringHierarchy, setScoringFocus, setScoringItem, persistDetail, hydrateWorkspace };
+  const instrumented = component.replace(marker, `  window.__maturityTest = { model, bindRoot, handleClick, handleChange, handleInput, showToast, scoringSelection, capabilityScoreItems, capabilityApplicabilityState, capabilityBatchState, renderHierarchyStatistics, renderL2Summary, renderL2ScoreBasis, renderL2ScoreFooter, commitScoreLevel, renderScoringTab, renderLevelScore, setScoringHierarchy, setScoringFocus, setScoringItem, saveAndAdvanceL2Capability, persistDetail, hydrateWorkspace, refreshCustomTemplateRubrics, moveTemplateNode, renderCapabilityHeatTable, renderHierarchyChildRow };
 ${marker}`);
   vm.runInNewContext(instrumented, {
     window,
@@ -95,6 +103,8 @@ ${marker}`);
     ...test,
     rootElement,
     storage,
+    setStorageWriteFailure(value) { failStorageWrites = Boolean(value); },
+    pendingTimerCount() { return timers.size; },
     runEvent(type, target) { rootElement.dispatchEvent({ type, target, preventDefault() {}, stopPropagation() {} }); },
   };
 }
@@ -112,20 +122,50 @@ function eventTarget(action, data = {}) {
   };
 }
 
-function sliderTarget(kind, value) {
+function l2DimensionTarget(capabilityId, dimension, mode, level) {
+  return {
+    disabled: false,
+    dataset: {
+      maturityL2DimensionLevel: "",
+      scoreMode: mode,
+      capabilityId,
+      element: dimension,
+      scoreLevel: level,
+    },
+  };
+}
+
+function l2UniformTarget(capabilityId, mode, checked) {
+  return {
+    checked,
+    dataset: { maturityL2UniformMode: "", capabilityId, scoreMode: mode },
+    matches(selector) { return selector === "[data-maturity-l2-uniform-mode]"; },
+  };
+}
+
+function l2ClearTarget(capabilityId, mode, checked = true) {
+  return {
+    dataset: { maturityL2ClearSide: "", capabilityId, scoreMode: mode },
+    disabled: !checked,
+    matches(selector) { return selector === "[data-maturity-l2-clear-side]"; },
+    closest(selector) { return selector === "[data-maturity-l2-clear-side]" ? this : null; },
+  };
+}
+
+function sliderTarget(kind, value, ownerType = "capability") {
   const label = { textContent: "" };
   const control = {
     style: { setProperty() {} },
     querySelector() { return label; },
   };
   return {
+    value: String(value),
     dataset: {
       maturityFocusBatchSlider: kind,
-      maturityBatchOwner: "capability",
+      maturityBatchOwner: ownerType,
       maturityMinLevel: "1",
       maturityMaxLevel: "5",
     },
-    value: String(value),
     matches(selector) { return selector === "[data-maturity-focus-batch-slider]"; },
     closest(selector) { return selector === ".maturity-v9-score-slider" ? control : null; },
     setAttribute() {},
@@ -219,6 +259,42 @@ function makeDetail(id = "l2-batch-project") {
   return detail;
 }
 
+function makeDirectoryOrderDetail() {
+  const detail = makeDetail("l2-directory-order");
+  const template = detail.template;
+  template.categories = [
+    { id: "cat-root", code: "AS", name: "攻击与安全", parentId: null, capabilityLevel: "L0", included: true, sortOrder: 0 },
+    { id: "cat-as", code: "AS", name: "攻击安全", parentId: "cat-root", capabilityLevel: "L1", included: true, sortOrder: 0 },
+    { id: "cat-in", code: "IN", name: "输入输出", parentId: "cat-root", capabilityLevel: "L1", included: true, sortOrder: 1 },
+  ];
+  const capAd = { ...template.capabilities[0], id: "cap-ad", code: "T-AS.AD", name: "攻击防御", categoryId: "cat-as", sortOrder: 0 };
+  const capIo = { ...template.capabilities[1], id: "cap-io", code: "T-IN.IO", name: "输入输出", categoryId: "cat-in", sortOrder: 1 };
+  const capAm = { ...capAd, id: "cap-am", code: "T-AS.AM", name: "攻击管理", categoryId: "cat-as", sortOrder: 2 };
+  template.capabilities = [capAd, capIo, capAm];
+  template.focuses = template.focuses.map((focus) => ({
+    ...focus,
+    capabilityId: focus.capabilityId === "cap-A" ? "cap-ad" : "cap-io",
+  }));
+  template.focuses.push({ id: "focus-AM", code: "AM.F1", name: "攻击管理关注点", capabilityId: "cap-am", included: true, sortOrder: 0 });
+  template.scoreItems = template.scoreItems.map((item) => ({
+    ...item,
+    capabilityId: item.capabilityId === "cap-A" ? "cap-ad" : "cap-io",
+  }));
+  template.scoreItems.push({ id: "item-AM-service", itemType: "SERVICE", capabilityId: "cap-am", focusId: "focus-AM", included: true, sortOrder: 0, weight: 1 });
+  detail.scoreEntries.push(baseEntry("item-AM-service"));
+  return detail;
+}
+
+function addCompleteL2Rubric(detail, capabilityId = "cap-A") {
+  const capability = detail.template.capabilities.find((item) => item.id === capabilityId);
+  capability.rubricEntries = dimensions.flatMap((dimension) => ["L1", "L2", "L3", "L4", "L5"].map((level) => ({
+    level,
+    dimensionCode: dimension,
+    criteria: `${level}-${dimension}`,
+  })));
+  return detail;
+}
+
 function useCapability(harness, detail, capabilityId = "cap-A") {
   harness.model.details = { [detail.project.id]: detail };
   harness.model.route = `/workbench/maturity/${detail.project.id}`;
@@ -247,6 +323,31 @@ function fire(harness, action, capabilityId = "cap-A") {
   harness.runEvent("click", eventTarget(action, { capabilityId }));
 }
 
+function setL2Draft(harness, detail, capabilityId, current, target, currentNotes = {}, targetNotes = {}, options = {}) {
+  const currentDirty = options.current !== false;
+  const targetDirty = options.target !== false;
+  const currentNoteKeys = Object.keys(currentNotes);
+  const targetNoteKeys = Object.keys(targetNotes);
+  const dirty = {
+    current: currentDirty,
+    target: targetDirty,
+    currentNotes: currentNoteKeys.length > 0,
+    targetNotes: targetNoteKeys.length > 0,
+    currentDimensions: currentDirty ? Object.fromEntries(dimensions.map((key) => [key, true])) : {},
+    targetDimensions: targetDirty ? Object.fromEntries(dimensions.map((key) => [key, true])) : {},
+    currentNoteDimensions: Object.fromEntries(currentNoteKeys.map((key) => [key, true])),
+    targetNoteDimensions: Object.fromEntries(targetNoteKeys.map((key) => [key, true])),
+  };
+  harness.model.capabilityL2BatchDrafts = {
+    ...(harness.model.capabilityL2BatchDrafts || {}),
+    [`${detail.project.id}:${capabilityId}`]: { current, target, currentNotes, targetNotes },
+  };
+  harness.model.capabilityL2BatchDraftDirty = {
+    ...(harness.model.capabilityL2BatchDraftDirty || {}),
+    [`${detail.project.id}:${capabilityId}`]: dirty,
+  };
+}
+
 function currentSnapshot(item) {
   return JSON.stringify({
     elements: item.elements,
@@ -269,7 +370,17 @@ function assertJsonEqual(actual, expected, message) {
   assert.equal(JSON.stringify(actual), JSON.stringify(expected), message);
 }
 
+function renderedL2LevelButton(rendered, mode, dimension, level) {
+  return rendered.match(new RegExp(`<button[^>]+data-score-mode="${mode}"[^>]+data-element="${dimension}"[^>]+data-score-level="${level}"[^>]*>`))?.[0] || "";
+}
+
 const harness = createHarness();
+const errorTimerCount = harness.pendingTimerCount();
+harness.showToast("L2 组织维度存在冲突", "error");
+assert.equal(harness.pendingTimerCount(), errorTimerCount, "error feedback must remain until dismissed instead of scheduling the short success timeout");
+assert.equal(harness.model.toast, "L2 组织维度存在冲突", "error feedback must remain available for the visible alert");
+harness.runEvent("click", eventTarget("dismiss-feedback"));
+assert.equal(harness.model.toast, "", "error feedback must be dismissible");
 const detail = useCapability(harness, makeDetail());
 const capabilityItems = harness.capabilityScoreItems(detail, "cap-A");
 assertJsonEqual(capabilityItems.map((item) => item.id), ["item-A-direct", "item-A-service", "item-A-na"], "L2 batch must include FOCUS and SERVICE items but exclude sibling L2");
@@ -282,111 +393,362 @@ const initialNaMetadata = {
 };
 
 const rendered = harness.renderHierarchyStatistics(detail, harness.scoringSelection(detail), false);
-assert.doesNotMatch(rendered, /toggle-capability-batch/, "L2 hierarchy must not require an expand toggle for unified settings");
-assert.equal("capabilityBatchOpen" in harness.model, false, "L2 unified settings must not retain an unused open state");
+assert.doesNotMatch(rendered, /data-maturity-action="toggle-capability-batch"/, "L2 hierarchy must remove the legacy head-card unified-settings toggle");
+assert.equal(harness.model.capabilityBatchOpen, false, "L2 unified settings must start collapsed");
 assert.match(rendered, /maturity-v3-l2-summary/, "L2 hierarchy must reuse the resident capability summary strip");
 assert.match(rendered, /maturity-v18-l2-content-grid/, "L2 hierarchy must keep the full-width statistics surface");
-assert.match(rendered, /maturity-v18-l2-capability-description/, "L2 statistics must render the selected capability description");
+assert.match(rendered, /maturity-v4-focus-context/, "L2 statistics must reuse the FOCUS head-card shell");
+assert.match(rendered, /maturity-v18-focus-heading/, "L2 head card must render the selected capability identity");
 assert.match(rendered, /能力说明 A/, "L2 statistics must render the selected capability description text");
-assert.doesNotMatch(rendered, /maturity-v18-l2-capability-context|maturity-v18-l2-capability-facts|maturity-v18-l2-capability-status/, "L2 hierarchy must not render a duplicate capability context rail");
-assert.doesNotMatch(rendered, /maturity-v34-l2-batch-disclosure|<details\b/, "L2 unified settings must stay resident rather than use a disclosure");
+assert.equal((rendered.match(/data-capability-applicability-toggle/g) || []).length, 1, "L2 hierarchy must expose one applicability control in the head card");
+assert.doesNotMatch(rendered, /maturity-v34-l2-batch-disclosure|<details\b/, "L2 basis must not render a legacy disclosure panel");
 const analysisPosition = rendered.indexOf("maturity-v18-l2-analysis");
+const basisPosition = rendered.indexOf("maturity-v34-l2-score-basis");
 const batchPosition = rendered.indexOf("maturity-v33-focus-batch");
-assert.ok(analysisPosition >= 0 && batchPosition > analysisPosition, "L2 unified settings must render below the complete statistics surface");
+assert.ok(analysisPosition >= 0 && basisPosition > analysisPosition && batchPosition < 0, "L2 statistics and score basis must render while unified settings remain collapsed");
+assert.doesNotMatch(rendered, /V1\.6 L2 四维评分依据|现状 \/ 目标逐维带入草稿|当前四维输入只作草稿/, "L2 hierarchy must remove implementation-oriented basis guidance headers");
+assert.match(rendered, /maturity-v34-l2-dimension-grid/, "L2 hierarchy must render the compact four-dimension basis grid");
+assert.match(rendered, /不适用项不会进入评分、聚合或完成率分母。/, "L2 hierarchy must reuse the resident score-footer applicability rule");
+assert.match(rendered, /data-maturity-action="next-l2-capability"/, "L2 hierarchy must expose the resident save-and-next action");
+assert.match(rendered, /保存并转到下一项/, "L2 hierarchy must label the save-and-next action consistently with evaluation points");
+assert.equal((rendered.match(/role="radiogroup"/g) || []).length, 8, "L2 hierarchy must render current and target groups for all four dimensions");
+assert.equal((rendered.match(/data-maturity-l2-dimension-level/g) || []).length, 40, "L2 hierarchy must render five levels for each current/target dimension group");
+assert.match(rendered, /data-maturity-l2-dimension-note="current"/, "L2 hierarchy must render per-dimension current explanation inputs");
+assert.match(rendered, /data-maturity-l2-dimension-note="target"/, "L2 hierarchy must render per-dimension target explanation inputs");
+assert.match(rendered, /maturity-v15-score-feedback/, "L2 hierarchy must render the selected dimension's V1.6 basis inline");
+assert.doesNotMatch(rendered, /该等级完整评分依据（原文）/, "L2 basis must not render a redundant original-text label");
+assert.doesNotMatch(rendered, /data-maturity-l2-score-level|data-maturity-l2-batch-note|maturity-v34-l2-score-panel|maturity-v34-l2-rubric-text/, "L2 basis must not retain the old single-level draft UI");
+assert.doesNotMatch(rendered, /data-maturity-focus-batch-slider=/, "L2 hierarchy must not duplicate the legacy sliders");
+assert.equal((rendered.match(/data-maturity-l2-uniform-mode/g) || []).length, 2, "L2 basis must expose independent current and target uniform-setting checkboxes");
+assert.equal((rendered.match(/data-maturity-l2-clear-side/g) || []).length, 2, "L2 basis must expose independent current and target clear buttons");
+assert.equal((rendered.match(/<button[^>]+data-maturity-l2-clear-side/g) || []).length, 2, "L2 basis clear controls must use the resident button treatment");
+assert.doesNotMatch(rendered, /data-maturity-action="toggle-focus-batch"|下级评估设置/, "FOCUS must not expose a child unified-settings entry");
 assert.match(harness.renderLevelScore("L2", null), /<b>—<\/b>/, "an unscored maturity index must render as an em dash");
 assert.match(harness.renderLevelScore("L2", 0), /<b>0\.00<\/b>/, "a valid zero maturity index must remain numeric");
-assert.match(rendered, /maturity-v33-focus-batch/, "L2 hierarchy must render the unified-setting surface");
-assert.match(rendered, /data-maturity-focus-batch-slider="current"/, "L2 hierarchy must render the current-state control directly");
-assert.match(rendered, /data-maturity-focus-batch-slider="target"/, "L2 hierarchy must render the target-state control directly");
-assert.match(rendered, /data-maturity-action="apply-capability-batch-level"/, "L2 hierarchy must retain the current apply action");
-assert.match(rendered, /data-maturity-action="apply-capability-target-batch-level"/, "L2 hierarchy must retain the target apply action");
+const draftBeforeDimensionClick = currentSnapshot(entry(detail, "item-A-service"));
+harness.commitScoreLevel(detail, l2DimensionTarget("cap-A", "process", "current", "L4"));
+assert.equal(harness.model.capabilityL2BatchDrafts[`${detail.project.id}:cap-A`].current.process, "L4", "L2 dimension click must update only the current draft");
+assert.equal(currentSnapshot(entry(detail, "item-A-service")), draftBeforeDimensionClick, "L2 dimension draft click must not write child scoreEntries");
+const pendingFooter = harness.renderL2ScoreFooter(detail, detail.template.capabilities[0]);
+assert.match(pendingFooter, /未应用到下级/, "an edited L2 draft must show the unapplied state until save or uniform apply");
 
-fire(harness, "apply-capability-batch-level");
-assert.equal(entry(detail, "item-A-service").elements.organization, "L2", "partial current score must lock unified current setting");
-assert.equal(entry(detail, "item-A-na").elements.organization, "L1", "inapplicable draft must participate in the current lock scan");
+const completeSideDetail = makeDetail("l2-complete-side");
+useCapability(harness, completeSideDetail, "cap-A");
+setL2Draft(harness, completeSideDetail, "cap-A", allAt("L3"), allAt("L4"));
+harness.commitScoreLevel(completeSideDetail, l2DimensionTarget("cap-A", "process", "current", "L4"));
+const completeSideDraft = JSON.parse(JSON.stringify(harness.model.capabilityL2BatchDrafts[`${completeSideDetail.project.id}:cap-A`]));
+assert.notEqual(completeSideDraft.current.organization, entry(completeSideDetail, "item-A-service").elements.organization, "the unclicked current dimension must differ from the child baseline for this regression");
+harness.saveAndAdvanceL2Capability(completeSideDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "editing one current dimension must still save and advance");
+assertJsonEqual(entry(completeSideDetail, "item-A-service").elements, completeSideDraft.current, "editing one current dimension must inherit the complete current four-dimension side");
 
-const siblingBefore = currentSnapshot(entry(detail, "item-B-service"));
-fire(harness, "apply-capability-batch-level", "cap-B");
-assert.equal(currentSnapshot(entry(detail, "item-B-service")), siblingBefore, "a stale sibling action target must not write another L2");
+const uniformDetail = makeDetail("l2-uniform");
+const uniformNaBefore = currentSnapshot(entry(uniformDetail, "item-A-na"));
+uniformDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = {};
+  item.reviewElements = {};
+  item.targetElements = {};
+  item.targetDimensionNotes = {};
+  item.targetLevel = "";
+  item.targetReason = "";
+  item.targetConfirmed = false;
+});
+useCapability(harness, uniformDetail, "cap-A");
+harness.runEvent("change", l2UniformTarget("cap-A", "current", true));
+harness.commitScoreLevel(uniformDetail, l2DimensionTarget("cap-A", "organization", "current", "L3"));
+harness.runEvent("change", l2UniformTarget("cap-A", "target", true));
+harness.commitScoreLevel(uniformDetail, l2DimensionTarget("cap-A", "organization", "target", "L3"));
+harness.saveAndAdvanceL2Capability(uniformDetail, "cap-A");
+assertJsonEqual(entry(uniformDetail, "item-A-direct").elements, allAt("L3"), "uniform current setting must apply L3 to every applicable child dimension");
+assertJsonEqual(entry(uniformDetail, "item-A-service").elements, allAt("L3"), "uniform current setting must include direct and service children");
+assert.equal(currentSnapshot(entry(uniformDetail, "item-A-na")), uniformNaBefore, "uniform current apply must preserve N/A entry data");
+assertJsonEqual(entry(uniformDetail, "item-A-direct").targetElements, allAt("L3"), "uniform target setting must apply L3 to every applicable child dimension");
+assertJsonEqual(entry(uniformDetail, "item-A-service").targetElements, allAt("L3"), "uniform target setting must include direct and service children");
+assert.equal(currentSnapshot(entry(uniformDetail, "item-A-na")), uniformNaBefore, "uniform target apply must preserve N/A entry data");
 
-fire(harness, "request-clear-capability-scores");
-assert.equal(harness.model.capabilityBatchClearConfirmId, "cap-A", "current clear must require confirmation");
-const beforeCancel = currentSnapshot(entry(detail, "item-A-service"));
-fire(harness, "cancel-clear-capability-scores");
-assert.equal(harness.model.capabilityBatchClearConfirmId, "", "cancel must close the current clear confirmation");
-assert.equal(currentSnapshot(entry(detail, "item-A-service")), beforeCancel, "cancel must preserve scores");
+const pendingCurrentDetail = addCompleteL2Rubric(makeDetail("l2-pending-current-overrides-old"));
+pendingCurrentDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L4");
+  item.reviewElements = {};
+  item.targetElements = allAt("L5");
+  item.targetLevel = "L5";
+  item.targetConfirmed = true;
+});
+useCapability(harness, pendingCurrentDetail, "cap-A");
+setL2Draft(harness, pendingCurrentDetail, "cap-A", allAt("L2"), allAt("L5"), {}, {}, { current: true, target: false });
+harness.runEvent("change", l2UniformTarget("cap-A", "target", true));
+const pendingCurrentRendered = harness.renderHierarchyStatistics(pendingCurrentDetail, harness.scoringSelection(pendingCurrentDetail), false);
+const pendingTargetL3Button = renderedL2LevelButton(pendingCurrentRendered, "target", "organization", "L3");
+assert.ok(pendingTargetL3Button && !pendingTargetL3Button.includes("disabled"), "a pending full L2 current side must lower the target floor below an old child L4");
+harness.commitScoreLevel(pendingCurrentDetail, l2DimensionTarget("cap-A", "organization", "target", "L3"));
+harness.saveAndAdvanceL2Capability(pendingCurrentDetail, "cap-A");
+assertJsonEqual(entry(pendingCurrentDetail, "item-A-direct").elements, allAt("L2"), "pending L2 current L2 must replace the old child L4 on save");
+assertJsonEqual(entry(pendingCurrentDetail, "item-A-direct").targetElements, allAt("L3"), "target L3 must be selectable after the pending current override");
 
-const naBeforeCurrentClear = currentSnapshot(entry(detail, "item-A-na"));
-fire(harness, "request-clear-capability-scores");
-fire(harness, "confirm-clear-capability-scores");
-assertJsonEqual(entry(detail, "item-A-direct").elements, {}, "current clear must clear direct FOCUS dimensions");
-assertJsonEqual(entry(detail, "item-A-service").reviewElements, {}, "current clear must clear review dimensions");
-assertJsonEqual(entry(detail, "item-A-na").elements, {}, "current clear must clear stale inapplicable dimensions too");
-assertJsonEqual(entry(detail, "item-A-na").reviewElements, {}, "current clear must clear stale inapplicable review dimensions too");
-assertJsonEqual(entry(detail, "item-A-na").targetElements, { data: "L4" }, "current clear must preserve target fields");
-assert.equal(entry(detail, "item-A-na").naReason, "明确不适用", "current clear must preserve applicability reason");
-assertJsonEqual({
-  status: entry(detail, "item-A-na").status,
-  lastUpdateScope: entry(detail, "item-A-na").lastUpdateScope,
-  lastUpdatedAt: entry(detail, "item-A-na").lastUpdatedAt,
-  capabilityBatchSourceId: entry(detail, "item-A-na").capabilityBatchSourceId,
-}, initialNaMetadata, "current clear must not rewrite unrelated inapplicable metadata");
-assert.notEqual(currentSnapshot(entry(detail, "item-A-na")), naBeforeCurrentClear, "inapplicable stale score was explicitly cleared");
+const targetOnlyLowerDetail = addCompleteL2Rubric(makeDetail("l2-target-only-lower"));
+targetOnlyLowerDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L4");
+  item.reviewElements = {};
+  item.targetElements = allAt("L5");
+  item.targetLevel = "L5";
+  item.targetConfirmed = true;
+});
+useCapability(harness, targetOnlyLowerDetail, "cap-A");
+setL2Draft(harness, targetOnlyLowerDetail, "cap-A", allAt("L4"), allAt("L3"), {}, {}, { current: false, target: true });
+harness.runEvent("change", l2UniformTarget("cap-A", "target", true));
+const targetOnlyLowerRendered = harness.renderHierarchyStatistics(targetOnlyLowerDetail, harness.scoringSelection(targetOnlyLowerDetail), false);
+const blockedTargetL3Button = renderedL2LevelButton(targetOnlyLowerRendered, "target", "organization", "L3");
+assert.match(blockedTargetL3Button, /disabled/, "a target-only L3 edit must remain blocked by the retained child current L4");
+harness.commitScoreLevel(targetOnlyLowerDetail, l2DimensionTarget("cap-A", "organization", "target", "L3"));
+assert.match(harness.model.l2ValidationError?.message || "", /目标不能低于现状/, "target-only lowering must keep the target>=current validation");
+assert.equal(harness.model.selectedScoreViewId, "cap-A", "a rejected target-only lowering must not advance the L2 directory");
 
-const targetBeforeCurrentApply = JSON.stringify(entry(detail, "item-A-na").targetElements);
-const inapplicableAfterClear = currentSnapshot(entry(detail, "item-A-na"));
-harness.runEvent("input", sliderTarget("current", 4));
-assert.equal(harness.model.capabilityBatchLevel, "L4", "L2 slider input must update the capability batch level");
-fire(harness, "apply-capability-batch-level");
-assertJsonEqual(entry(detail, "item-A-direct").elements, allAt("L4"), "current batch must write every applicable FOCUS item");
-assertJsonEqual(entry(detail, "item-A-service").elements, allAt("L4"), "current batch must write every applicable SERVICE item");
-assert.equal(JSON.stringify(entry(detail, "item-A-na").targetElements), targetBeforeCurrentApply, "current batch must preserve the inapplicable target draft");
-assert.equal(currentSnapshot(entry(detail, "item-A-na")), inapplicableAfterClear, "inapplicable item must not receive apply metadata or unrelated writes");
+const currentOnlyHigherDetail = addCompleteL2Rubric(makeDetail("l2-current-only-higher"));
+currentOnlyHigherDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L2");
+  item.reviewElements = {};
+  item.targetElements = allAt("L3");
+  item.targetLevel = "L3";
+  item.targetConfirmed = true;
+});
+useCapability(harness, currentOnlyHigherDetail, "cap-A");
+setL2Draft(harness, currentOnlyHigherDetail, "cap-A", allAt("L4"), allAt("L3"), {}, {}, { current: true, target: false });
+harness.runEvent("change", l2UniformTarget("cap-A", "current", true));
+const currentOnlyHigherRendered = harness.renderHierarchyStatistics(currentOnlyHigherDetail, harness.scoringSelection(currentOnlyHigherDetail), false);
+const blockedCurrentL4Button = renderedL2LevelButton(currentOnlyHigherRendered, "current", "organization", "L4");
+assert.match(blockedCurrentL4Button, /disabled/, "a current-only L4 edit must remain blocked by the retained target L3");
+dimensions.forEach((dimension) => {
+  const button = renderedL2LevelButton(currentOnlyHigherRendered, "current", dimension, "L4");
+  assert.match(button, /disabled/, `uniform current L4 must be blocked by the lowest final target in ${dimension}`);
+});
+harness.commitScoreLevel(currentOnlyHigherDetail, l2DimensionTarget("cap-A", "organization", "current", "L4"));
+assert.match(harness.model.l2ValidationError?.message || "", /现状不能高于目标/, "current-only raising must keep the reverse current<=target validation");
 
-const currentBeforeTargetClear = JSON.stringify(entry(detail, "item-A-direct").elements);
-fire(harness, "request-clear-capability-targets");
-fire(harness, "cancel-clear-capability-targets");
-assert.equal(JSON.stringify(entry(detail, "item-A-direct").elements), currentBeforeTargetClear, "target clear cancel must preserve current scores");
-fire(harness, "request-clear-capability-targets");
-fire(harness, "confirm-clear-capability-targets");
-assertJsonEqual(entry(detail, "item-A-direct").targetElements, {}, "target clear must clear target dimensions independently");
-assertJsonEqual(entry(detail, "item-A-direct").elements, allAt("L4"), "target clear must preserve current dimensions");
-assertJsonEqual(entry(detail, "item-A-na").targetElements, {}, "target clear must clear stale inapplicable target drafts");
-assert.equal(entry(detail, "item-A-na").naReason, "明确不适用", "target clear must preserve applicability");
-assertJsonEqual({
-  status: entry(detail, "item-A-na").status,
-  lastUpdateScope: entry(detail, "item-A-na").lastUpdateScope,
-  lastUpdatedAt: entry(detail, "item-A-na").lastUpdatedAt,
-  capabilityBatchSourceId: entry(detail, "item-A-na").capabilityBatchSourceId,
-}, initialNaMetadata, "target clear must not rewrite unrelated inapplicable metadata");
+const crossDimensionDetail = addCompleteL2Rubric(makeDetail("l2-cross-dimension-boundary"));
+crossDimensionDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L4");
+  item.reviewElements = {};
+  item.targetElements = allAt("L5");
+  item.targetLevel = "L5";
+  item.targetConfirmed = true;
+});
+const crossDimensionCurrent = { organization: "L3", process: "L3", tool: "L4", data: "L4" };
+useCapability(harness, crossDimensionDetail, "cap-A");
+setL2Draft(harness, crossDimensionDetail, "cap-A", crossDimensionCurrent, allAt("L5"));
+harness.runEvent("change", l2UniformTarget("cap-A", "target", true));
+const crossDimensionRendered = harness.renderHierarchyStatistics(crossDimensionDetail, harness.scoringSelection(crossDimensionDetail), false);
+dimensions.forEach((dimension) => {
+  const button = renderedL2LevelButton(crossDimensionRendered, "target", dimension, "L3");
+  assert.match(button, /disabled/, `uniform target L3 must be blocked by the highest final current in ${dimension}`);
+});
+harness.commitScoreLevel(crossDimensionDetail, l2DimensionTarget("cap-A", "organization", "target", "L3"));
+assert.match(harness.model.l2ValidationError?.message || "", /目标不能低于现状/, "uniform target must respect the highest final current dimension");
+harness.commitScoreLevel(crossDimensionDetail, l2DimensionTarget("cap-A", "organization", "target", "L5"));
+harness.saveAndAdvanceL2Capability(crossDimensionDetail, "cap-A");
+assertJsonEqual(entry(crossDimensionDetail, "item-A-direct").elements, crossDimensionCurrent, "split current 3/3/4/4 must inherit as a complete side");
+assertJsonEqual(entry(crossDimensionDetail, "item-A-direct").targetElements, allAt("L5"), "split current 3/3/4/4 with target L5 must save successfully");
 
-harness.runEvent("input", sliderTarget("target", 3));
-fire(harness, "apply-capability-target-batch-level");
-assert.equal(entry(detail, "item-A-direct").targetElements.organization, undefined, "target below current must remain blocked");
-harness.runEvent("input", sliderTarget("target", 4));
-fire(harness, "apply-capability-target-batch-level");
-assertJsonEqual(entry(detail, "item-A-direct").targetElements, allAt("L4"), "target batch must obey current lower bound and write applicable FOCUS items");
-assertJsonEqual(entry(detail, "item-A-service").targetElements, allAt("L4"), "target batch must write applicable SERVICE items");
-assertJsonEqual(entry(detail, "item-A-na").targetElements, {}, "target batch must preserve the cleared inapplicable target state");
+const aggregateEchoDetail = addCompleteL2Rubric(makeDetail("l2-aggregate-echo"));
+aggregateEchoDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item, index) => {
+  item.elements = index === 0
+    ? { organization: "L2", process: "L3", tool: "L4", data: "L3" }
+    : { organization: "L4", process: "L3", tool: "L2", data: "L4" };
+  item.reviewElements = {};
+  item.targetElements = index === 0
+    ? { organization: "L4", process: "L4", tool: "L4", data: "L4" }
+    : { organization: "L4", process: "L3", tool: "L4", data: "L5" };
+  item.targetLevel = "L4";
+  item.targetConfirmed = true;
+});
+aggregateEchoDetail.resultStale = false;
+aggregateEchoDetail.result.capabilityResults[0].dimensionResults = { organization: 2.70, process: 3.00, tool: 3.10, data: 3.60 };
+aggregateEchoDetail.result.capabilityResults[0].targetDimensionResults = { organization: 4.00, process: 3.60, tool: 4.20, data: 4.70 };
+useCapability(harness, aggregateEchoDetail, "cap-A");
+const aggregateEchoBefore = currentSnapshot(entry(aggregateEchoDetail, "item-A-direct"));
+const aggregateEchoRendered = harness.renderHierarchyStatistics(aggregateEchoDetail, harness.scoringSelection(aggregateEchoDetail), false);
+const aggregateEchoExpected = {
+  current: { organization: "L3", process: "L3", tool: "L3", data: "L4" },
+  target: { organization: "L4", process: "L4", tool: "L4", data: "L5" },
+};
+Object.entries(aggregateEchoExpected).forEach(([mode, expected]) => {
+  Object.entries(expected).forEach(([dimension, level]) => {
+    const button = renderedL2LevelButton(aggregateEchoRendered, mode, dimension, level);
+    assert.match(button, /aria-checked="true"/, `L2 ${mode} ${dimension} must echo the existing aggregate level ${level}`);
+  });
+});
+assert.equal(harness.model.capabilityL2BatchDraftDirty?.["l2-aggregate-echo:cap-A"], undefined, "aggregate echo must not create a dirty L2 draft");
+harness.saveAndAdvanceL2Capability(aggregateEchoDetail, "cap-A");
+assert.equal(currentSnapshot(entry(aggregateEchoDetail, "item-A-direct")), aggregateEchoBefore, "display-only aggregate echo must not overwrite child score entries on save/navigation");
+useCapability(harness, aggregateEchoDetail, "cap-A");
+const aggregateEchoAfterReturn = harness.renderHierarchyStatistics(aggregateEchoDetail, harness.scoringSelection(aggregateEchoDetail), false);
+assert.match(renderedL2LevelButton(aggregateEchoAfterReturn, "current", "data", "L4"), /aria-checked="true"/, "aggregate echo must survive L2 return without becoming a draft");
 
-const persisted = JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1"));
-assertJsonEqual(persisted.projects[detail.project.id].scoreEntries, detail.scoreEntries, "batch changes must persist through the existing local scoreEntries path");
-const reloaded = JSON.parse(JSON.stringify(persisted.projects[detail.project.id]));
-assertJsonEqual(reloaded.scoreEntries, detail.scoreEntries, "persisted L2 batch state must reload without a new API shape");
+const nullAggregateDetail = addCompleteL2Rubric(makeDetail("l2-null-aggregate"));
+nullAggregateDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item, index) => {
+  item.elements = allAt(index === 0 ? "L2" : "L3");
+  item.reviewElements = {};
+  item.targetElements = allAt(index === 0 ? "L4" : "L5");
+  item.targetLevel = "L4";
+  item.targetConfirmed = true;
+});
+nullAggregateDetail.resultStale = false;
+nullAggregateDetail.result.capabilityResults[0].dimensionResults = { organization: null, process: "", tool: null, data: null };
+nullAggregateDetail.result.capabilityResults[0].targetDimensionResults = { organization: null, process: "", tool: null, data: null };
+useCapability(harness, nullAggregateDetail, "cap-A");
+const nullAggregateRendered = harness.renderHierarchyStatistics(nullAggregateDetail, harness.scoringSelection(nullAggregateDetail), false);
+dimensions.forEach((dimension) => {
+  assert.doesNotMatch(renderedL2LevelButton(nullAggregateRendered, "current", dimension, "L1"), /aria-checked="true"/, `current ${dimension} null aggregate must not echo L1`);
+  assert.doesNotMatch(renderedL2LevelButton(nullAggregateRendered, "target", dimension, "L1"), /aria-checked="true"/, `target ${dimension} empty aggregate must not echo L1`);
+});
+
+const splitCurrent = { organization: "L3", process: "L4", tool: "L3", data: "L2" };
+const splitTarget = { organization: "L4", process: "L4", tool: "L5", data: "L3" };
+const splitDetail = makeDetail("l2-split");
+const splitNaBefore = currentSnapshot(entry(splitDetail, "item-A-na"));
+const splitSiblingBefore = currentSnapshot(entry(splitDetail, "item-B-service"));
+useCapability(harness, splitDetail, "cap-A");
+setL2Draft(harness, splitDetail, "cap-A", splitCurrent, splitTarget, {
+  organization: "当前组织说明",
+  process: "当前流程说明",
+  tool: "当前工具说明",
+  data: "当前数据说明",
+}, {
+  organization: "目标组织说明",
+  process: "目标流程说明",
+  tool: "目标工具说明",
+  data: "目标数据说明",
+});
+harness.saveAndAdvanceL2Capability(splitDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "saving split L2 dimensions must advance to the next capability");
+assertJsonEqual(entry(splitDetail, "item-A-direct").elements, splitCurrent, "split current 3/4/3/2 must inherit per dimension");
+assertJsonEqual(entry(splitDetail, "item-A-service").elements, splitCurrent, "split current must inherit to every applicable child");
+assertJsonEqual(entry(splitDetail, "item-A-direct").targetElements, splitTarget, "split target must inherit independently per dimension");
+assertJsonEqual(entry(splitDetail, "item-A-direct").dimensionNotes, {
+  organization: "当前组织说明",
+  process: "当前流程说明",
+  tool: "当前工具说明",
+  data: "当前数据说明",
+}, "split current notes must inherit with current dimensions");
+assertJsonEqual(entry(splitDetail, "item-A-direct").targetDimensionNotes, {
+  organization: "目标组织说明",
+  process: "目标流程说明",
+  tool: "目标工具说明",
+  data: "目标数据说明",
+}, "split target notes must inherit with target dimensions");
+assert.equal(currentSnapshot(entry(splitDetail, "item-A-na")), splitNaBefore, "split save must preserve N/A entry data");
+assert.equal(currentSnapshot(entry(splitDetail, "item-B-service")), splitSiblingBefore, "split save must not touch sibling L2 capability");
+const splitPersisted = JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1"));
+assertJsonEqual(splitPersisted.projects[splitDetail.project.id].scoreEntries, splitDetail.scoreEntries, "split save must persist through the existing local scoreEntries path");
+assert.equal(splitPersisted.projects[splitDetail.project.id].scoringLocation.viewId, "cap-B", "split save must persist the existing next-capability location");
+
+const childBeforeEdit = currentSnapshot(entry(splitDetail, "item-A-direct"));
+harness.setScoringHierarchy(splitDetail, "L2", "cap-A");
+harness.runEvent("change", {
+  value: "L3",
+  dataset: { scoreItemId: "item-A-service", scoreDimension: "data" },
+  matches(selector) { return selector === "[data-score-dimension]"; },
+});
+assert.equal(entry(splitDetail, "item-A-service").elements.data, "L3", "an applicable child can be edited independently after L2 inheritance");
+assert.equal(currentSnapshot(entry(splitDetail, "item-A-direct")), childBeforeEdit, "editing one child must not change its sibling child");
+const lockedRendered = harness.renderHierarchyStatistics(splitDetail, harness.scoringSelection(splitDetail), false);
+assert.match(lockedRendered, /maturity-v33-score-lane is-current is-locked/, "an independently edited child must lock the matching L2 current side");
+assert.match(lockedRendered, /已锁定：下级存在单独调整/, "the L2 locked side must explain why it cannot be edited");
+harness.runEvent("change", l2UniformTarget("cap-A", "current", true));
+const unlockedRendered = harness.renderHierarchyStatistics(splitDetail, harness.scoringSelection(splitDetail), false);
+assert.doesNotMatch(unlockedRendered, /maturity-v33-score-lane is-current is-locked/, "explicit current uniform mode must unlock the L2 current side");
+// Clearing current must not erase a legacy ITEM marker that is the only
+// evidence of an independently adjusted target side.
+const legacyTargetEntry = entry(splitDetail, "item-A-direct");
+legacyTargetEntry.lastUpdateScope = "ITEM";
+delete legacyTargetEntry.l2TargetIndividuallyAdjusted;
+harness.runEvent("click", l2ClearTarget("cap-A", "current"));
+assert.equal(entry(splitDetail, "item-A-direct").elements.organization, undefined, "clearing current from L2 must clear the applicable child's current side");
+assert.equal(entry(splitDetail, "item-A-direct").targetElements.organization, splitTarget.organization, "clearing current from L2 must preserve the target side");
+const targetLockAfterCurrentClear = harness.renderHierarchyStatistics(splitDetail, harness.scoringSelection(splitDetail), false);
+assert.match(targetLockAfterCurrentClear, /maturity-v33-score-lane is-target is-locked/, "clearing current must preserve an independently adjusted target lock");
+harness.runEvent("click", l2ClearTarget("cap-A", "target"));
+assert.equal(entry(splitDetail, "item-A-direct").targetElements.organization, undefined, "clearing target from L2 must clear the applicable child's target side");
+assert.equal(entry(splitDetail, "item-A-direct").elements.organization, undefined, "clearing target from L2 must preserve the already-cleared current side");
+
+const reverseClearDetail = makeDetail("l2-clear-target-preserves-current");
+reverseClearDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L3");
+  item.targetElements = allAt("L4");
+  item.lastUpdateScope = "ITEM";
+  delete item.l2CurrentIndividuallyAdjusted;
+});
+useCapability(harness, reverseClearDetail, "cap-A");
+harness.runEvent("click", l2ClearTarget("cap-A", "target"));
+const currentLockAfterTargetClear = harness.renderHierarchyStatistics(reverseClearDetail, harness.scoringSelection(reverseClearDetail), false);
+assert.match(currentLockAfterTargetClear, /maturity-v33-score-lane is-current is-locked/, "clearing target must preserve an independently adjusted current lock");
+
+const targetOnlyDetail = makeDetail("l2-target-only");
+targetOnlyDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L2");
+  item.targetElements = allAt("L3");
+});
+useCapability(harness, targetOnlyDetail, "cap-A");
+const currentBeforeTargetOnly = JSON.stringify(entry(targetOnlyDetail, "item-A-direct").elements);
+setL2Draft(harness, targetOnlyDetail, "cap-A", allAt("L4"), allAt("L4"), {}, {}, { current: false, target: true });
+harness.saveAndAdvanceL2Capability(targetOnlyDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "target-only L2 save must advance");
+assert.equal(JSON.stringify(entry(targetOnlyDetail, "item-A-direct").elements), currentBeforeTargetOnly, "target-only save must preserve current dimensions");
+assertJsonEqual(entry(targetOnlyDetail, "item-A-direct").targetElements, allAt("L4"), "target-only save must update target dimensions only");
+
+const invalidDetail = makeDetail("l2-invalid-range");
+useCapability(harness, invalidDetail, "cap-A");
+setL2Draft(harness, invalidDetail, "cap-A", allAt("L4"), allAt("L3"));
+const invalidBefore = currentSnapshot(entry(invalidDetail, "item-A-direct"));
+harness.saveAndAdvanceL2Capability(invalidDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-A", "target below current must block L2 save-and-next");
+assert.equal(currentSnapshot(entry(invalidDetail, "item-A-direct")), invalidBefore, "invalid target/current draft must not partially write children");
+const invalidRendered = harness.renderHierarchyStatistics(invalidDetail, harness.scoringSelection(invalidDetail), false);
+assert.match(invalidRendered, /当前 L2 评分存在冲突/, "an invalid L2 save must render an inline visible conflict notice");
+assert.match(invalidRendered, /现状 L4/, "the L2 conflict notice must include the conflicting current level");
+assert.match(invalidRendered, /目标 L3/, "the L2 conflict notice must include the conflicting target level");
+
+const staleDraftDetail = makeDetail("l2-stale-draft");
+staleDraftDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
+  item.elements = allAt("L4");
+  item.targetElements = allAt("L3");
+});
+useCapability(harness, staleDraftDetail, "cap-A");
+const staleDraftKey = `${staleDraftDetail.project.id}:cap-A`;
+harness.model.capabilityL2BatchDrafts[staleDraftKey] = { current: allAt("L4"), target: allAt("L5"), currentNotes: {}, targetNotes: {} };
+harness.model.capabilityL2BatchDraftDirty[staleDraftKey] = { current: false, target: false, currentDimensions: {}, targetDimensions: {}, currentNoteDimensions: {}, targetNoteDimensions: {} };
+harness.saveAndAdvanceL2Capability(staleDraftDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-A", "a stale clean L2 draft must not bypass the child current/target conflict");
+assert.match(harness.model.l2ValidationError?.message || "", /现状 L4.*目标 L3/, "stale L2 draft validation must use the persisted child values and report both sides");
+
+const failureDetail = makeDetail("l2-save-failure");
+useCapability(harness, failureDetail, "cap-A");
+setL2Draft(harness, failureDetail, "cap-A", splitCurrent, splitTarget);
+const failureBefore = currentSnapshot(entry(failureDetail, "item-A-direct"));
+harness.setStorageWriteFailure(true);
+harness.saveAndAdvanceL2Capability(failureDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-A", "a failed L2 save must not navigate");
+assert.equal(failureDetail.localSaveState, "error", "a failed L2 save must expose the existing save-error state");
+assert.equal(currentSnapshot(entry(failureDetail, "item-A-direct")), failureBefore, "a failed L2 save must roll back child writes for retry");
+assert.equal(harness.model.capabilityL2BatchDrafts[`${failureDetail.project.id}:cap-A`].current.process, "L4", "a failed L2 save must retain retry input");
+harness.setStorageWriteFailure(false);
+harness.saveAndAdvanceL2Capability(failureDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "a retried L2 save must advance after persistence succeeds");
+assertJsonEqual(entry(failureDetail, "item-A-direct").elements, splitCurrent, "a retried L2 save must apply the retained current draft");
 
 const allNaDetail = makeDetail("l2-all-na");
 allNaDetail.scoreEntries.filter((item) => item.scoreItemId.startsWith("item-A-")).forEach((item) => { item.isApplicable = false; });
 useCapability(harness, allNaDetail);
 const allNaState = harness.capabilityBatchState(allNaDetail, harness.capabilityScoreItems(allNaDetail, "cap-A"));
 assert.equal(allNaState.current.canApply, false, "an all-inapplicable L2 must not offer a unified write");
-assert.equal(allNaState.current.canClear, true, "an all-inapplicable L2 with stale scores must still allow clearing");
-assert.equal(allNaState.target.canClear, true, "an all-inapplicable L2 with stale targets must still allow clearing");
+assert.equal(allNaState.current.canClear, false, "an all-inapplicable L2 must not offer a current clear action");
+assert.equal(allNaState.target.canClear, false, "an all-inapplicable L2 must not offer a target clear action");
+const allNaBefore = currentSnapshot(entry(allNaDetail, "item-A-na"));
 fire(harness, "request-clear-capability-scores");
 fire(harness, "confirm-clear-capability-scores");
-assertJsonEqual(entry(allNaDetail, "item-A-na").elements, {}, "all-inapplicable current clear must remove stale draft values");
+assert.equal(currentSnapshot(entry(allNaDetail, "item-A-na")), allNaBefore, "all-inapplicable current clear must preserve N/A data");
 fire(harness, "request-clear-capability-targets");
 fire(harness, "confirm-clear-capability-targets");
-assertJsonEqual(entry(allNaDetail, "item-A-na").targetElements, {}, "all-inapplicable target clear must remove stale draft values");
+assert.equal(currentSnapshot(entry(allNaDetail, "item-A-na")), allNaBefore, "all-inapplicable target clear must preserve N/A data");
 
 const readOnlyDetail = makeDetail("l2-readonly");
 readOnlyDetail.project.readOnly = true;
@@ -459,6 +821,7 @@ harness.model.selectedScoreViewLevel = "FOCUS";
 harness.model.selectedScoreViewId = "focus-A-service";
 const focusSummary = harness.renderScoringTab(applicabilityDetail);
 assert.match(focusSummary, /data-capability-applicability-toggle data-capability-id="cap-A"/, "FOCUS scoring surface must reuse the same L2 applicability control");
+assert.doesNotMatch(focusSummary, /评分依据：所属 L2 能力专用判据（V1\.6）|评分依据：通用四维判据/, "score inspector must not render the implementation-oriented basis row");
 const emptyDetail = makeDetail("l2-empty");
 emptyDetail.template.scoreItems = [];
 useCapability(harness, emptyDetail, "cap-A");
@@ -473,5 +836,97 @@ assert.match(readOnlySummary, /data-capability-applicability-toggle[^>]*disabled
 const readOnlyApplicabilityBefore = JSON.stringify(readOnlyApplicability.scoreEntries);
 harness.runEvent("change", capabilityApplicabilityTarget("cap-A", false));
 assert.equal(JSON.stringify(readOnlyApplicability.scoreEntries), readOnlyApplicabilityBefore, "read-only capability applicability must not write entries");
+
+const draftFooterDetail = makeDetail("l2-footer-draft");
+useCapability(harness, draftFooterDetail, "cap-A");
+harness.commitScoreLevel(draftFooterDetail, l2DimensionTarget("cap-A", "process", "current", "L3"));
+const draftFooter = harness.renderL2ScoreFooter(draftFooterDetail, draftFooterDetail.template.capabilities[0]);
+assert.match(draftFooter, /未应用到下级/, "L2 footer must identify an unapplied dimension draft instead of claiming it is saved");
+assert.doesNotMatch(draftFooter, /aria-live="polite">已保存(?:<|，)/, "an unapplied L2 draft must not be presented as saved");
+harness.saveAndAdvanceL2Capability(draftFooterDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "save-and-next must apply an edited L2 draft and advance");
+assert.equal(entry(draftFooterDetail, "item-A-service").elements.process, "L3", "save-and-next must inherit the edited current dimension without a separate apply action");
+
+const footerNavigationDetail = makeDetail("l2-footer-navigation");
+useCapability(harness, footerNavigationDetail, "cap-A");
+harness.setStorageWriteFailure(true);
+harness.saveAndAdvanceL2Capability(footerNavigationDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-A", "a failed L2 save must not navigate to the next capability");
+assert.equal(footerNavigationDetail.localSaveState, "error", "a failed L2 save must expose the existing save-error state");
+harness.setStorageWriteFailure(false);
+harness.saveAndAdvanceL2Capability(footerNavigationDetail, "cap-A");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "a successful L2 save must advance in current directory order");
+const footerNavigationStore = JSON.parse(harness.storage.get("sapd-wiki-maturity-controlled-demo-v2.1"));
+assert.equal(footerNavigationStore.projects[footerNavigationDetail.project.id].scoringLocation.viewId, "cap-B", "successful L2 navigation must persist the existing scoring location");
+harness.saveAndAdvanceL2Capability(footerNavigationDetail, "cap-B");
+assert.equal(harness.model.selectedScoreViewId, "cap-B", "the last L2 capability must remain selected after save-and-next");
+
+const directoryOrderDetail = makeDirectoryOrderDetail();
+useCapability(harness, directoryOrderDetail, "cap-B");
+harness.model.selectedCapabilityId = "cap-ad";
+harness.model.selectedFocusId = "focus-A-direct";
+harness.model.selectedScoreItemId = "item-A-direct";
+harness.model.selectedScoreViewLevel = "L2";
+harness.model.selectedScoreViewId = "cap-ad";
+directoryOrderDetail.scoringLocation = {
+  capabilityId: "cap-ad",
+  focusId: "focus-A-direct",
+  scoreItemId: "item-A-direct",
+  viewLevel: "L2",
+  viewId: "cap-ad",
+};
+harness.saveAndAdvanceL2Capability(directoryOrderDetail, "cap-ad");
+assert.equal(harness.model.selectedScoreViewId, "cap-am", "L2 save-and-next must follow the scoring directory hierarchy within the current L1");
+harness.saveAndAdvanceL2Capability(directoryOrderDetail, "cap-am");
+assert.equal(harness.model.selectedScoreViewId, "cap-io", "L2 save-and-next must continue to the next scoring-directory capability");
+harness.saveAndAdvanceL2Capability(directoryOrderDetail, "cap-io");
+assert.equal(harness.model.selectedScoreViewId, "cap-io", "L2 save-and-next must remain on the last scoring-directory capability");
+
+// A newly created custom child attached to a known V1.6 capability must
+// inherit that capability's range and dedicated criteria, regardless of its
+// custom source marker. Moving it back must follow the new owner as well.
+const v16Entries = [];
+for (const level of ["L1", "L2", "L3", "L4", "L5"]) {
+  for (const dimension of dimensions) {
+    v16Entries.push({ level, dimensionCode: dimension, criteria: `${level}-${dimension}`, sourceType: "CAPABILITY_V1_6", sourceVersion: "sapd-maturity-v1.6.0" });
+  }
+}
+const customChild = {
+  id: "custom-child-known-capability",
+  itemType: "FOCUS",
+  capabilityId: "custom-cap-tof",
+  focusId: "custom-focus-tof",
+  rubricSourcePolicy: "CUSTOM_GENERIC_LATEST",
+  rubricEntries: dimensions.flatMap((dimension) => ["L1", "L2", "L3", "L4", "L5"].map((level) => ({ level, dimensionCode: dimension, criteria: `${level}-${dimension}`, sourceType: "CUSTOM_GENERIC_FALLBACK", sourceVersion: "custom" }))),
+};
+const customCapability = {
+  id: "custom-cap-tof",
+  code: "T-OF.AT",
+  allowedLevels: ["L3", "L4", "L5"],
+  minimumLevel: "L3",
+  maximumLevel: "L5",
+  rangeSource: "CAPABILITY_V1_6",
+  rubricSourceType: "CAPABILITY_V1_6",
+  rubricSourceVersion: "sapd-maturity-v1.6.0",
+  rubricEntries: v16Entries.filter((entry) => ["L3", "L4", "L5"].includes(entry.level)),
+};
+const customRegularCapability = {
+  ...customCapability,
+  id: "custom-cap-regular",
+  code: "G-SP.SM",
+  allowedLevels: ["L1", "L2", "L3", "L4", "L5"],
+  minimumLevel: "L1",
+  maximumLevel: "L5",
+  rubricEntries: v16Entries,
+};
+const customTemplate = { type: "custom", capabilities: [customCapability, customRegularCapability], scoreItems: [customChild] };
+harness.refreshCustomTemplateRubrics(customTemplate, { scoreItems: [] });
+assert.deepEqual(customChild.allowedLevels, ["L3", "L4", "L5"], "new custom child must inherit the known T-OF range");
+assert.equal(customChild.rangeInheritedFromCapability, "custom-cap-tof", "new custom child must record its current V1.6 owner");
+assert.equal(customChild.assessmentRubricEntries.length, 12, "new custom child must receive all four-dimensional T-OF criteria");
+customChild.capabilityId = "custom-cap-regular";
+harness.refreshCustomTemplateRubrics(customTemplate, { scoreItems: [] });
+assert.deepEqual(customChild.allowedLevels, ["L1", "L2", "L3", "L4", "L5"], "custom child moved to a regular capability must follow the new owner range");
+assert.equal(customChild.rangeInheritedFromCapability, "custom-cap-regular", "custom child owner metadata must update after moving back");
 
 console.log("maturity L2 capability batch runtime checks passed");

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sapd_wiki.local_mcp.control_models import GatewayActionError
+from sapd_wiki.local_mcp.control_service import ControlService
 from sapd_wiki.local_mcp.certificate_trust import FakeCurrentUserTrustAdapter
 from sapd_wiki.local_mcp.dev_supervisor import (
     DevSidecarSupervisor,
@@ -161,6 +162,72 @@ class VolatileVerifiedAtTrust(FakeCurrentUserTrustAdapter):
 
 
 class DevSupervisorTests(unittest.TestCase):
+    def test_persistent_runtime_reopen_preserves_identity_and_observed_connection(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="sapd-mcp-persistent-") as temporary:
+            runtime_root = Path(temporary) / "runtime"
+            first = DevSidecarSupervisor(
+                configured_port=28776,
+                runtime_root=runtime_root,
+                cleanup_on_close=False,
+                anonymous_http=True,
+            )
+            try:
+                first._store.save_observed_connection(
+                    client_name="Persistent fixture",
+                    client_version="test-client",
+                    protocol_version="2025-06-18",
+                    connection_id="observed:persistent-fixture",
+                )
+                first_runtime_id = first.runtime_id
+                first_instance_id = first._instance_id
+            finally:
+                first.close()
+
+            reopened = DevSidecarSupervisor(
+                configured_port=28776,
+                runtime_root=runtime_root,
+                cleanup_on_close=False,
+                anonymous_http=True,
+            )
+            try:
+                self.assertEqual(reopened.runtime_id, first_runtime_id)
+                self.assertEqual(reopened._instance_id, first_instance_id)
+                connections = ControlService(reopened).get_connections()["data"]
+                self.assertEqual(
+                    [item["connection_id"] for item in connections],
+                    ["observed:persistent-fixture"],
+                )
+            finally:
+                reopened.close()
+
+            self.assertTrue(runtime_root.exists())
+
+    def test_control_projection_keeps_all_observed_connections_over_100(self) -> None:
+        supervisor = DevSidecarSupervisor(configured_port=28776)
+        runtime_root = supervisor.runtime_root
+        try:
+            for index in range(105):
+                supervisor._store.save_observed_connection(
+                    client_name=f"Observed client {index}",
+                    client_version="test-client",
+                    protocol_version="2025-06-18",
+                    connection_id=f"observed:test-{index:03d}",
+                )
+
+            data = ControlService(supervisor).get_connections()["data"]
+            self.assertEqual(len(data), 105)
+            self.assertEqual(
+                {
+                    item["connection_id"] for item in data
+                },
+                {f"observed:test-{index:03d}" for index in range(105)},
+            )
+        finally:
+            supervisor.close()
+        self.assertFalse(runtime_root.exists())
+
     def test_frozen_runtime_reenters_backend_for_sidecar(self) -> None:
         with patch.object(sys, "frozen", True, create=True):
             self.assertEqual(

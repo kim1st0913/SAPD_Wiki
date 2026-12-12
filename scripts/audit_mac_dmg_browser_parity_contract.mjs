@@ -268,17 +268,16 @@ add(checks, "release_full_validates_built_dmg_artifacts", [
   'manifest.get("app_version") != version',
   'runtime / "start-macos.command"',
   'runtime / "diagnostics/export-diagnostics.command"',
-  'Contents" / "Helpers" / "SAPDWikiKeychainRepair"',
-  'keychain_helper_stable_code_sha256',
   'VARIANTS = ("license", "no-license")',
-].every((item) => verifyMacDmg.includes(item)), {
+].every((item) => verifyMacDmg.includes(item))
+  && !verifyMacDmg.includes("SAPDWikiKeychainRepair")
+  && !verifyMacDmg.includes("keychain_helper_stable_code_sha256"), {
   files: [files.projectTestRunner, files.verifyMacDmg],
 });
-add(checks, "mac_app_stages_and_signs_keychain_repair_helper", [
-  'APP_HELPERS="$APP_CONTENTS/Helpers"',
-  'SAPDWikiKeychainRepair',
-  'sign_path "$APP_HELPERS/SAPDWikiKeychainRepair"',
-].every((item) => buildAndRun.includes(item)), {
+add(checks, "mac_app_does_not_stage_keychain_repair_helper", [
+  !buildAndRun.includes("SAPDWikiKeychainRepair"),
+  !buildAndRun.includes("sign_path \"$APP_HELPERS/SAPDWikiKeychainRepair\""),
+].every(Boolean), {
   files: [files.buildAndRun],
 });
 add(checks, "runtime_fingerprint_covers_frontend_config_base_backend", [
@@ -369,7 +368,7 @@ add(checks, "dmg_reuses_one_current_source_backend_across_variants", [
   "BACKEND_BUILT_THIS_RUN=1",
 ].every((item) => packageDmg.includes(item)), { file: files.packageDmg });
 add(checks, "app_bundle_version_defaults_to_display_version", [
-  'DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.4.2}}"',
+  'DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.4.3}}"',
   'BUNDLE_VERSION="${SAPD_WIKI_BUNDLE_VERSION:-$DISPLAY_VERSION}"',
   '<string>$BUNDLE_VERSION</string>',
 ].every((item) => buildAndRun.includes(item)), {
@@ -467,12 +466,12 @@ add(checks, "bundle_runtime_wires_persistent_mcp_control_and_frozen_sidecar", [
 add(checks, "dmg_readme_documents_mcp_configuration", [
   "## MCP 配置说明",
   "Streamable HTTP",
-  "Bearer Token：留空",
-  "Headers：留空",
+  "http://127.0.0.1:28775/mcp",
+  "不使用证书、OAuth、Token、客户端注册或额外认证",
   "search_knowledge",
   "get_knowledge_object",
   "get_related_knowledge",
-  "get_evidence",
+  "get_source_evidence",
   "get_knowledge_version",
   "Runtime/data/mcp",
 ].every((item) => packageDmg.includes(item)), {
@@ -498,16 +497,20 @@ add(checks, "maturity_test_package_declares_two_cases_and_one_matching_report", 
 ].every((item) => packageDmg.includes(item)), {
   file: files.packageDmg,
 });
+const maturitySeedIds = Array.from(
+  maturity.matchAll(/^\s*"(demo-project-\d+)":\s*_project_detail\(/gm),
+  (match) => match[1],
+).sort();
 add(checks, "bundle_runtime_selects_two_case_delivery_profile", [
   'RUNTIME_LABEL == "bundle"',
   'return "delivery"',
   "project_profile=maturity_workspace_project_profile()",
 ].every((item) => apiServer.includes(item)) && bundleServer.includes("project_profile=projection_api.maturity_workspace_project_profile()") && [
   'project_profile: str = "development"',
-  'normalized_profile == "delivery"',
-  '("demo-project-001", "demo-project-002")',
-  '"demo-project-005"',
-].every((item) => maturity.includes(item)), {
+  'normalized_profile = "delivery" if str(project_profile).strip().lower() == "delivery" else "development"',
+  '"projectProfile": normalized_profile',
+].every((item) => maturity.includes(item))
+  && maturitySeedIds.join(",") === "demo-project-001,demo-project-002", {
   files: [files.apiServer, files.bundleServer, files.maturity],
 });
 add(checks, "backend_collects_maturity_xlsx_dependency", [

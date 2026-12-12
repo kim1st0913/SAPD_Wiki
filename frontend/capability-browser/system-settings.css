@@ -579,6 +579,306 @@
   flex-direction: column;
 }
 
+.app-shell-integrated .system-settings-mcp-overview-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas: none;
+}
+
+.app-shell-integrated .system-settings-mcp-status-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-status-row > div {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  padding: 14px 18px;
+  background: var(--sapd-shell-surface, var(--panel));
+}
+
+.app-shell-integrated .system-settings-mcp-status-row dt {
+  color: var(--shell-muted, var(--muted));
+  font-size: var(--sapd-shell-type-meta, 12px);
+  font-weight: 760;
+}
+
+.app-shell-integrated .system-settings-mcp-status-row dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--sapd-shell-type-body, 14px);
+  font-weight: 680;
+}
+
+.app-shell-integrated .system-settings-mcp-status-row dd.is-ready {
+  color: var(--sapd-state-success, var(--success));
+}
+
+.app-shell-integrated .system-settings-mcp-status-row dd.is-error {
+  color: var(--danger);
+}
+
+.app-shell-integrated .system-settings-mcp-supporting {
+  margin: 5px 0 0;
+  color: var(--shell-muted, var(--muted));
+  font-size: var(--sapd-shell-type-meta, 12px);
+  line-height: 1.45;
+}
+
+.app-shell-integrated .system-settings-mcp-primary-actions {
+  padding: 14px 18px 18px;
+}
+
+.app-shell-integrated .system-settings-mcp-problem {
+  display: grid;
+  gap: 4px;
+  margin: 14px 18px 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--danger);
+  background: color-mix(in oklch, var(--danger) 6%, var(--sapd-shell-surface, var(--panel)));
+  color: var(--shell-text, var(--ink));
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-problem strong {
+  color: var(--danger);
+}
+
+.app-shell-integrated .system-settings-mcp-problem span {
+  color: var(--shell-muted, var(--muted));
+  line-height: 1.45;
+}
+
+.app-shell-integrated .system-settings-mcp-connection-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 1px;
+  background: var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-connection-item {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 16px 18px;
+  background: var(--sapd-shell-surface, var(--panel));
+}
+
+.app-shell-integrated .system-settings-mcp-connection-item > span,
+.app-shell-integrated .system-settings-mcp-errors > strong {
+  color: var(--shell-muted, var(--muted));
+  font-size: var(--sapd-shell-type-meta, 12px);
+  font-weight: 760;
+}
+
+.app-shell-integrated .system-settings-mcp-connection-item > code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--shell-text, var(--ink));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-connection-item > button {
+  justify-self: start;
+}
+
+.app-shell-integrated .system-settings-mcp-connection-item .system-settings-workbuddy-json {
+  max-height: 160px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--sapd-shell-divider, var(--line));
+  border-radius: var(--sapd-shell-radius-control, 7px);
+  background: var(--sapd-shell-surface-quiet, var(--surface-quiet));
+  color: var(--shell-text, var(--ink));
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.app-shell-integrated .system-settings-mcp-config {
+  display: grid;
+  gap: 8px;
+}
+
+.app-shell-integrated .system-settings-mcp-config > summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.app-shell-integrated .system-settings-mcp-config > summary::-webkit-details-marker {
+  display: none;
+}
+
+.app-shell-integrated .system-settings-mcp-config > summary span {
+  color: var(--shell-text, var(--ink));
+  font-size: var(--sapd-shell-type-body, 14px);
+  font-weight: 680;
+}
+
+.app-shell-integrated .system-settings-mcp-config > summary small {
+  color: var(--shell-muted, var(--muted));
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-config > div {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.app-shell-integrated .system-settings-mcp-details {
+  overflow: hidden;
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary::after {
+  content: "＋";
+  color: var(--shell-muted, var(--muted));
+  font-size: 18px;
+}
+
+.app-shell-integrated .system-settings-mcp-details[open] > summary::after {
+  content: "－";
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary > span {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary strong {
+  color: var(--shell-text, var(--ink));
+  font-size: var(--sapd-shell-type-body, 14px);
+}
+
+.app-shell-integrated .system-settings-mcp-details > summary small {
+  color: var(--shell-muted, var(--muted));
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-details-body {
+  display: grid;
+  gap: 0;
+  border-top: 1px solid var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-checks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-check {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--sapd-shell-surface, var(--panel));
+}
+
+.app-shell-integrated .system-settings-mcp-check > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.app-shell-integrated .system-settings-mcp-check strong {
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-check small {
+  color: var(--shell-muted, var(--muted));
+  font-size: 11px;
+}
+
+.app-shell-integrated .system-settings-mcp-check b {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.app-shell-integrated .system-settings-mcp-check b.is-ready {
+  color: var(--sapd-state-success, var(--success));
+}
+
+.app-shell-integrated .system-settings-mcp-check b.is-error {
+  color: var(--danger);
+}
+
+.app-shell-integrated .system-settings-mcp-detail-actions {
+  padding: 12px 16px;
+  border-top: 1px solid var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-errors {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-errors ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-shell-integrated .system-settings-mcp-errors li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sapd-shell-divider, var(--line));
+}
+
+.app-shell-integrated .system-settings-mcp-errors li > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.app-shell-integrated .system-settings-mcp-errors li b {
+  font-size: var(--sapd-shell-type-meta, 12px);
+}
+
+.app-shell-integrated .system-settings-mcp-errors li small,
+.app-shell-integrated .system-settings-mcp-errors li time {
+  color: var(--shell-muted, var(--muted));
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .app-shell-integrated .system-settings-runtime-actions {
   align-items: center;
   justify-content: flex-start;
@@ -2171,6 +2471,19 @@
   .app-shell-integrated .system-settings-workbuddy-step,
   .app-shell-integrated .system-settings-workbuddy-next {
     grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell-integrated .system-settings-mcp-status-row,
+  .app-shell-integrated .system-settings-mcp-connection-grid,
+  .app-shell-integrated .system-settings-mcp-checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell-integrated .system-settings-mcp-errors li {
+    flex-direction: column;
     gap: 4px;
   }
 }

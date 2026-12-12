@@ -5,8 +5,8 @@ from typing import Literal
 
 
 PROFILE_PORTS: dict[str, int] = {
-    "stable": 18775,
-    "beta": 18776,
+    "stable": 28775,
+    "beta": 28775,
     "dev": 28775,
 }
 

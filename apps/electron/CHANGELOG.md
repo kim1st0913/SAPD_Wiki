@@ -1,8 +1,13 @@
 # SAPD Wiki Windows Changelog
 
+## 0.4.3（开发中）
+
+- Web、Windows 与 macOS 的默认产品版本同步为 0.4.3。
+
 ## 0.4.2
 
 - 版本号同步为 0.4.2；本轮仅更新桌面产品版本 owner 与打包默认值，不改变业务数据、用户库或 schema。
+- Windows 本轮仅交付无授权版 ZIP；启动时保留用户数据路径和用户库，并显示“无限制版”，不显示授权试用状态。
 - 当前仍为未签名内测版本，可能出现“未知发布者”或 SmartScreen 提示；正式发布前仍需完成 Windows 10 和 Windows 11 实机 UAT。
 
 ## 0.4.1

@@ -12,6 +12,7 @@ from pathlib import Path
 from scripts.prepare_windows_electron_runtime import (
     BACKEND_NAME,
     DEFAULT_APP_VERSION,
+    REQUIRED_FRONTEND_DATA_FILES,
     backend_source,
     build_runtime,
     load_delivery_manifest,
@@ -37,6 +38,7 @@ class PrepareWindowsElectronRuntimeTests(unittest.TestCase):
         self.base = self.root / "sapd_wiki_base.sqlite3"
         self.assets = self.root / "sapd_content_assets.sqlite3"
         self.frontend = self.root / "frontend"
+        self.generated_data = self.root / "generated-frontend-data"
         self.backend_root = self.root / "backend"
         self.source_revision = "b" * 40
         self.data_source_revision = "a" * 40
@@ -59,17 +61,17 @@ class PrepareWindowsElectronRuntimeTests(unittest.TestCase):
             'const guide = { href: "./assets/guides/maturity-model-usage.html" };\n',
             encoding="utf-8",
         )
-        lifecycle_root = self.frontend / "public" / "data" / "lifecycle"
-        lifecycle_projection_root = lifecycle_root / "projections"
-        lifecycle_projection_root.mkdir(parents=True)
         for relative_path in (
-            "public/data/oi149-split-manifest.json",
-            "public/data/lifecycle/index.json",
-            "public/data/lifecycle/evidence.json",
-            "public/data/lifecycle/projections/lifecycle_domain_LC-AP.json",
-            "public/data/lifecycle/projections/lifecycle_domain_LC-DT.json",
+            *REQUIRED_FRONTEND_DATA_FILES,
+            "oi149-split-manifest.json",
+            "lifecycle/index.json",
+            "lifecycle/evidence.json",
+            "lifecycle/projections/lifecycle_domain_LC-AP.json",
+            "lifecycle/projections/lifecycle_domain_LC-DT.json",
         ):
-            (self.frontend / relative_path).write_text("{}\n", encoding="utf-8")
+            generated_file = self.generated_data / relative_path
+            generated_file.parent.mkdir(parents=True, exist_ok=True)
+            generated_file.write_text("{}\n", encoding="utf-8")
         self.backend_root.mkdir()
         (self.backend_root / "_internal").mkdir()
         (self.backend_root / "_internal" / "runtime.txt").write_text(
@@ -196,6 +198,7 @@ class PrepareWindowsElectronRuntimeTests(unittest.TestCase):
         return argparse.Namespace(
             app_version=DEFAULT_APP_VERSION,
             frontend_dist=self.frontend,
+            generated_frontend_data=self.generated_data,
             base_db=self.base,
             content_asset_db=self.assets,
             delivery_manifest=manifest,
@@ -259,7 +262,7 @@ class PrepareWindowsElectronRuntimeTests(unittest.TestCase):
             encoding="utf-8"
         )
 
-        self.assertEqual(DEFAULT_APP_VERSION, "0.4.2")
+        self.assertEqual(DEFAULT_APP_VERSION, "0.4.3")
         self.assertEqual(package["version"], DEFAULT_APP_VERSION)
         self.assertEqual(lockfile["version"], DEFAULT_APP_VERSION)
         self.assertEqual(lockfile["packages"][""]["version"], DEFAULT_APP_VERSION)

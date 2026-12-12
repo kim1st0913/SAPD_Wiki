@@ -72,6 +72,7 @@ CERTIFICATE_SECRET_BACKEND_FAILURE = "CERTIFICATE_SECRET_BACKEND_FAILURE"
 KEY_STORE_TEMPORARILY_UNAVAILABLE = "KEY_STORE_TEMPORARILY_UNAVAILABLE"
 KEY_STORE_ACCESS_DENIED = "KEY_STORE_ACCESS_DENIED"
 KEY_STORE_BACKEND_FAILURE = "KEY_STORE_BACKEND_FAILURE"
+_READY_HTTP_STATUSES = frozenset({200, 400, 405, 406})
 
 
 def _iso(value: float | None) -> str | None:
@@ -116,11 +117,14 @@ def _project_grouped_audit_events(
             "last_occurred_at": _iso(occurred_at),
             "occurrence_count": 1,
             "event_type": item["event_type"],
-            "client_id": item["client_id"],
             "tool_name": item["tool_name"],
             "result_code": item["result_code"],
             "returned_count": item["returned_count"],
             "duration_ms": item["duration_ms"],
+            # Historical audit rows predate correlation IDs.  Preserve those
+            # rows in the browser projection instead of making the restored
+            # audit page fail closed on an old record.
+            "correlation_id": item.get("correlation_id"),
             "_group_key": _audit_group_key(item),
             "_latest_epoch": occurred_at,
         }
@@ -148,6 +152,7 @@ def _project_grouped_audit_events(
             previous["duration_ms"],
             projected["duration_ms"],
         )
+        previous["correlation_id"] = projected["correlation_id"]
     for group in groups:
         group.pop("_group_key", None)
         group.pop("_latest_epoch", None)
@@ -177,10 +182,17 @@ class DevSidecarSupervisor:
         cleanup_on_close: bool = True,
         python_executable: str | Path | None = None,
         base_database: str | Path | None = None,
+        lifecycle_projection_path: str | Path | None = None,
+        lifecycle_workbench_path: str | Path | None = None,
+        content_supplemental_path: str | Path | None = None,
+        content_supplemental_content_root: str | Path | None = None,
+        content_supplemental_content_roots: Mapping[str, str | Path] | None = None,
+        content_asset_db: str | Path | None = None,
         certificate_identity_root: Path | None = None,
         certificate_secret_provider: SecretProvider | None = None,
         certificate_trust_adapter: CurrentUserTrustAdapter | None = None,
         platform_integration_enabled: bool = False,
+        anonymous_http: bool = True,
         auto_restore_enabled: bool = False,
         certificate_profile: str = "dev",
         secret_channel_factory: Callable[
@@ -213,6 +225,7 @@ class DevSidecarSupervisor:
             platform_integration_enabled and os.name == "nt"
         )
         self._cleanup_on_close = cleanup_on_close
+        self._anonymous_http = bool(anonymous_http)
         self._auto_restore_enabled = bool(auto_restore_enabled)
         self._startup_timeout_seconds = startup_timeout_seconds
         self._authorization_timeout_seconds = authorization_timeout_seconds
@@ -233,6 +246,91 @@ class DevSidecarSupervisor:
                     "base_database must be an existing absolute non-symlink file"
                 )
             self._base_database = base_candidate.resolve(strict=True)
+        self._content_asset_db: Path | None = None
+        if content_asset_db is not None:
+            asset_candidate = Path(content_asset_db)
+            if (
+                not asset_candidate.is_absolute()
+                or asset_candidate.is_symlink()
+                or not asset_candidate.is_file()
+            ):
+                raise ValueError(
+                    "content_asset_db must be an existing absolute non-symlink file"
+                )
+            self._content_asset_db = asset_candidate.resolve(strict=True)
+        self._lifecycle_projection_path: Path | None = None
+        if lifecycle_projection_path is not None:
+            projection_candidate = Path(lifecycle_projection_path)
+            if (
+                not projection_candidate.is_absolute()
+                or projection_candidate.is_symlink()
+                or projection_candidate.name != "lifecycle-knowledge.json"
+            ):
+                raise ValueError(
+                    "lifecycle_projection_path must be an absolute non-symlink lifecycle-knowledge.json path"
+                )
+            self._lifecycle_projection_path = projection_candidate.resolve(strict=False)
+        self._lifecycle_workbench_path: Path | None = None
+        if lifecycle_workbench_path is not None:
+            workbench_candidate = Path(lifecycle_workbench_path)
+            if (
+                not workbench_candidate.is_absolute()
+                or workbench_candidate.is_symlink()
+                or workbench_candidate.name != "lifecycle-workbench.json"
+            ):
+                raise ValueError(
+                    "lifecycle_workbench_path must be an absolute non-symlink lifecycle-workbench.json path"
+                )
+            self._lifecycle_workbench_path = workbench_candidate.resolve(strict=False)
+        self._content_supplemental_path: Path | None = None
+        if content_supplemental_path is not None:
+            supplemental_candidate = Path(content_supplemental_path)
+            if (
+                not supplemental_candidate.is_absolute()
+                or supplemental_candidate.is_symlink()
+                or supplemental_candidate.name
+                != "content-supplemental-projection.v1.json"
+            ):
+                raise ValueError(
+                    "content_supplemental_path must be an absolute non-symlink "
+                    "content-supplemental-projection.v1.json path"
+                )
+            self._content_supplemental_path = supplemental_candidate.resolve(
+                strict=False
+            )
+        self._content_supplemental_content_root: Path | None = None
+        if content_supplemental_content_root is not None:
+            root_candidate = Path(content_supplemental_content_root)
+            if (
+                not root_candidate.is_absolute()
+                or root_candidate.is_symlink()
+                or not root_candidate.is_dir()
+            ):
+                raise ValueError(
+                    "content_supplemental_content_root must be an existing "
+                    "absolute non-symlink directory"
+                )
+            self._content_supplemental_content_root = root_candidate.resolve(
+                strict=True
+            )
+        self._content_supplemental_content_roots: dict[str, Path] = {}
+        if content_supplemental_content_roots:
+            for root_name, root_value in content_supplemental_content_roots.items():
+                name = str(root_name or "").strip()
+                root_candidate = Path(root_value)
+                if (
+                    name not in {"frontend_data", "frontend_assets", "raw_samples"}
+                    or not root_candidate.is_absolute()
+                    or root_candidate.is_symlink()
+                    or not root_candidate.is_dir()
+                ):
+                    raise ValueError(
+                        "content_supplemental_content_roots must contain "
+                        "absolute non-symlink controlled directories"
+                    )
+                self._content_supplemental_content_roots[name] = root_candidate.resolve(
+                    strict=True
+                )
         self._lock = threading.RLock()
         self._process: subprocess.Popen[bytes] | None = None
         self._log_handle: Any = None
@@ -240,6 +338,7 @@ class DevSidecarSupervisor:
         self._service_state = "stopped"
         self._state_version = 0
         self._recoverable_error: dict[str, str] | None = None
+        self._recent_errors: list[dict[str, str]] = []
         self._reconnect_attempt = 0
         self._next_reconnect_at: float | None = None
         self._prepared_resets: dict[str, tuple[float, str]] = {}
@@ -259,6 +358,7 @@ class DevSidecarSupervisor:
         self._store = ControlStore(
             self.runtime_root / "control" / "control.sqlite3",
             verifier_key=verifier_key,
+            auto_prune_audit=False,
         )
         preferences = (
             self._store.load_runtime_preferences()
@@ -284,82 +384,87 @@ class DevSidecarSupervisor:
             "runtime-id.txt",
             prefix="runtime-",
         )
-        identity_candidate = (
-            Path(certificate_identity_root)
-            if certificate_identity_root is not None
-            else self.runtime_root / "managed-certificate-dev"
-        )
-        if platform_integration_enabled and os.name == "nt":
-            try:
-                identity_candidate = ensure_secure_directory(
-                    identity_candidate,
-                    require_fixed_windows_mcp_root=True,
-                )
-            except (OSError, PathSecurityError) as exc:
-                raise ValueError(
-                    "certificate_identity_root must be a protected MCP path"
-                ) from exc
-        fake_device_binding = sha256(
-            str(identity_candidate.absolute()).encode("utf-8")
-        ).hexdigest()
-        self._certificate_secret_provider = (
-            certificate_secret_provider
-            or (
-                MacOSWebDevKeychainSecretProvider(
-                    mutation_enabled=True,
-                )
-                if platform_integration_enabled and os.name != "nt"
-                else
-                WindowsDpapiCurrentUserProvider(
-                    identity_candidate / "dpapi-secrets",
-                    mutation_enabled=True,
-                )
-                if platform_integration_enabled and os.name == "nt"
-                else
-                FakeWindowsDpapiCurrentUserProvider(
-                    device_binding=fake_device_binding
-                )
-                if os.name == "nt"
-                else FakeMacOSDataProtectionKeychainProvider(
-                    device_binding=fake_device_binding
-                )
-            )
-        )
         self._secret_channel_factory = (
             secret_channel_factory or create_parent_secret_channel
         )
-        self._certificate_identity = CertificateIdentityStore(
-            identity_candidate,
-            secret_provider=self._certificate_secret_provider,
-            profile=certificate_profile,
-        )
-        if certificate_trust_adapter is not None:
-            self._certificate_trust = certificate_trust_adapter
-        elif platform_integration_enabled and os.name != "nt":
-            self._certificate_trust = MacOSCurrentUserTrustAdapter(
-                runtime_root=self.runtime_root / "trust-staging",
-                mutation_enabled=True,
-                managed_fingerprints=lambda: {
-                    item.ca_fingerprint_sha256
-                    for item in self._certificate_identity.list_generation_manifests()
-                },
+        self._certificate_identity = None
+        self._certificate_secret_provider = None
+        self._certificate_trust = None
+        self._certificate_lifecycle = None
+        if not self._anonymous_http:
+            identity_candidate = (
+                Path(certificate_identity_root)
+                if certificate_identity_root is not None
+                else self.runtime_root / "managed-certificate-dev"
             )
-        elif platform_integration_enabled and os.name == "nt":
-            self._certificate_trust = WindowsCurrentUserRootTrustAdapter(
-                bridge=WindowsWinCryptCurrentUserRootBridge(),
-                mutation_enabled=True,
-                managed_fingerprints=lambda: {
-                    item.ca_fingerprint_sha256
-                    for item in self._certificate_identity.list_generation_manifests()
-                },
+            if platform_integration_enabled and os.name == "nt":
+                try:
+                    identity_candidate = ensure_secure_directory(
+                        identity_candidate,
+                        require_fixed_windows_mcp_root=True,
+                    )
+                except (OSError, PathSecurityError) as exc:
+                    raise ValueError(
+                        "certificate_identity_root must be a protected MCP path"
+                    ) from exc
+            fake_device_binding = sha256(
+                str(identity_candidate.absolute()).encode("utf-8")
+            ).hexdigest()
+            self._certificate_secret_provider = (
+                certificate_secret_provider
+                or (
+                    MacOSWebDevKeychainSecretProvider(
+                        mutation_enabled=True,
+                    )
+                    if platform_integration_enabled and os.name != "nt"
+                    else
+                    WindowsDpapiCurrentUserProvider(
+                        identity_candidate / "dpapi-secrets",
+                        mutation_enabled=True,
+                    )
+                    if platform_integration_enabled and os.name == "nt"
+                    else
+                    FakeWindowsDpapiCurrentUserProvider(
+                        device_binding=fake_device_binding
+                    )
+                    if os.name == "nt"
+                    else FakeMacOSDataProtectionKeychainProvider(
+                        device_binding=fake_device_binding
+                    )
+                )
             )
-        else:
-            self._certificate_trust = FakeCurrentUserTrustAdapter()
-        self._certificate_lifecycle = CertificateLifecycle(
-            identity=self._certificate_identity,
-            trust=self._certificate_trust,
-        )
-        self._certificate_lifecycle.recover()
+            self._certificate_identity = CertificateIdentityStore(
+                identity_candidate,
+                secret_provider=self._certificate_secret_provider,
+                profile=certificate_profile,
+            )
+            if certificate_trust_adapter is not None:
+                self._certificate_trust = certificate_trust_adapter
+            elif platform_integration_enabled and os.name != "nt":
+                self._certificate_trust = MacOSCurrentUserTrustAdapter(
+                    runtime_root=self.runtime_root / "trust-staging",
+                    mutation_enabled=True,
+                    managed_fingerprints=lambda: {
+                        item.ca_fingerprint_sha256
+                        for item in self._certificate_identity.list_generation_manifests()
+                    },
+                )
+            elif platform_integration_enabled and os.name == "nt":
+                self._certificate_trust = WindowsCurrentUserRootTrustAdapter(
+                    bridge=WindowsWinCryptCurrentUserRootBridge(),
+                    mutation_enabled=True,
+                    managed_fingerprints=lambda: {
+                        item.ca_fingerprint_sha256
+                        for item in self._certificate_identity.list_generation_manifests()
+                    },
+                )
+            else:
+                self._certificate_trust = FakeCurrentUserTrustAdapter()
+            self._certificate_lifecycle = CertificateLifecycle(
+                identity=self._certificate_identity,
+                trust=self._certificate_trust,
+            )
+            self._certificate_lifecycle.recover()
         self._external_signature = self._store_signature()
         self._monitor_stop = threading.Event()
         self._monitor_thread = threading.Thread(
@@ -376,7 +481,13 @@ class DevSidecarSupervisor:
         return self._configured_port
 
     @property
+    def canonical_url(self) -> str:
+        return f"http://127.0.0.1:{self._configured_port}/mcp"
+
+    @property
     def ca_path(self) -> Path:
+        if self._anonymous_http or self._certificate_identity is None:
+            return self.runtime_root / "managed-certificate-unavailable-ca.pem"
         try:
             return self._certificate_identity.active_identity_files().ca_path
         except CertificateIdentityError:
@@ -500,6 +611,29 @@ class DevSidecarSupervisor:
         finally:
             connection.close()
 
+    def _http_ready(self) -> bool:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1",
+            self._configured_port,
+            timeout=0.8,
+        )
+        try:
+            connection.request(
+                "GET",
+                "/mcp",
+                headers={
+                    "Host": f"127.0.0.1:{self._configured_port}",
+                    "Accept": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            response.read()
+            return response.status in _READY_HTTP_STATUSES
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            connection.close()
+
     def _lease_path(self) -> Path:
         return self.runtime_root / "sidecar.lease.json"
 
@@ -576,24 +710,12 @@ class DevSidecarSupervisor:
         pending = self._store.list_authorization_requests()
         clients = self._store.list_client_summaries()
         audit = self._store.read_audit(limit=1000)
-        certificate = self._certificate_projection()
         return json.dumps(
             {
                 "pending": pending,
                 "clients": clients,
                 "audit_count": len(audit),
                 "last_event": audit[0]["occurred_at"] if audit else None,
-                "certificate": {
-                    key: certificate.get(key)
-                    for key in (
-                        "state",
-                        "reason_code",
-                        "generation_id",
-                        "ca_fingerprint_sha256",
-                        "operation",
-                        "cleanup_pending",
-                    )
-                },
             },
             ensure_ascii=True,
             sort_keys=True,
@@ -703,6 +825,8 @@ class DevSidecarSupervisor:
         )
 
     def _enforce_runtime_certificate_state(self) -> None:
+        if self._anonymous_http:
+            return
         if self._process is None or self._process.poll() is not None:
             return
         certificate = self._certificate_projection()
@@ -734,7 +858,8 @@ class DevSidecarSupervisor:
                 if self._closed:
                     return
                 self._refresh_process_state()
-                self._enforce_runtime_certificate_state()
+                if not self._anonymous_http:
+                    self._enforce_runtime_certificate_state()
                 self._attempt_automatic_restore()
 
     def _attempt_automatic_restore(self) -> None:
@@ -778,7 +903,7 @@ class DevSidecarSupervisor:
 
     def _diagnostics(self) -> dict[str, Any]:
         if self._service_state == "ready":
-            tls_ready = self._tls_ready()
+            ready = self._http_ready() if self._anonymous_http else self._tls_ready()
             checks = [
                 {
                     "check_id": "sidecar_process",
@@ -787,10 +912,10 @@ class DevSidecarSupervisor:
                     "recovery_action": None,
                 },
                 {
-                    "check_id": "loopback_tls",
-                    "status": "pass" if tls_ready else "fail",
-                    "error_code": None if tls_ready else "TLS_UNAVAILABLE",
-                    "recovery_action": None if tls_ready else "retry_service",
+                    "check_id": "loopback_http" if self._anonymous_http else "loopback_tls",
+                    "status": "pass" if ready else "fail",
+                    "error_code": None if ready else ("HTTP_UNAVAILABLE" if self._anonymous_http else "TLS_UNAVAILABLE"),
+                    "recovery_action": None if ready else "retry_service",
                 },
             ]
         elif self._service_state == "error":
@@ -820,91 +945,136 @@ class DevSidecarSupervisor:
     def read_snapshot(self) -> Mapping[str, Any]:
         with self._lock:
             self._refresh_process_state()
-            self._enforce_runtime_certificate_state()
             self._sync_external_version()
-            pending = self._authorization_requests()
-            clients = self._clients()
-            active_clients = [item for item in clients if item["status"] == "authorized"]
-            audit_events = self._store.read_audit(
-                limit=self._store.audit_max_events
+            process_ready = self._process is not None and self._service_state == "ready"
+            if process_ready:
+                checks = [
+                    {
+                        "check_id": "sidecar_process",
+                        "status": "pass",
+                        "error_code": None,
+                        "recovery_action": None,
+                    },
+                    {
+                        "check_id": "loopback_http",
+                        "status": "pass",
+                        "error_code": None,
+                        "recovery_action": None,
+                    },
+                ]
+            elif self._service_state == "error":
+                error_code = (
+                    self._recoverable_error["code"]
+                    if self._recoverable_error
+                    else "SIDECAR_UNAVAILABLE"
+                )
+                checks = [
+                    {
+                        "check_id": "sidecar_process",
+                        "status": "fail",
+                        "error_code": error_code,
+                        "recovery_action": (
+                            self._recoverable_error["recovery_action"]
+                            if self._recoverable_error
+                            else "retry_service"
+                        ),
+                    }
+                ]
+            else:
+                checks = [
+                    {
+                        "check_id": "sidecar_process",
+                        "status": "unknown",
+                        "error_code": None,
+                        "recovery_action": "start_service",
+                    }
+                ]
+            overall_state = (
+                "ready"
+                if checks and all(item["status"] == "pass" for item in checks)
+                else "blocked"
+                if any(item["status"] == "fail" for item in checks)
+                else "unknown"
             )
-            audit_event_count = self._store.count_audit()
-            displayed_audit_count = min(audit_event_count, AUDIT_DISPLAY_LIMIT)
-            last_event = audit_events[0]["occurred_at"] if audit_events else None
-            tool_events = [item["occurred_at"] for item in audit_events if item["event_type"] == "TOOL_CALL"]
-            last_success = max(tool_events) if tool_events else self._last_success_at
-            authorization_state = "pending" if pending else "authorized" if active_clients else "revoked" if clients else "no_clients"
             return {
                 "state_version": self._state_version,
                 "status": {
                     "desired_state": self._desired_state,
                     "service_state": self._service_state,
-                    "reconnect_state": (
-                        "recovering"
-                        if self._service_state == "starting"
-                        and self._reconnect_attempt > 0
-                        else "scheduled"
-                        if self._next_reconnect_at is not None
-                        else "idle"
-                    ),
-                    "reconnect_attempt": self._reconnect_attempt,
-                    "authorization_state": authorization_state,
-                    "activity_state": "recent" if tool_events else "idle" if active_clients else "never",
-                    "knowledge_state": "ready",
-                    "audit_state": "ready",
-                    "last_success_at": _iso(last_success),
+                    "last_success_at": _iso(self._last_success_at),
                     "recoverable_error": self._recoverable_error,
                 },
                 "settings": {
                     "enabled": self._desired_state == "enabled",
-                    "auto_restore": self._auto_restore_enabled,
                     "configured_port": self._configured_port,
+                    "bind_host": "127.0.0.1",
+                    "canonical_url": f"http://127.0.0.1:{self._configured_port}/mcp",
+                    "transport": "streamable_http",
+                    "auth_mode": "none",
                     "release_channel": "dev",
-                    "canonical_resource": f"https://127.0.0.1:{self._configured_port}/mcp",
                     "control_capabilities": {
                         "service_control": True,
-                        "client_revocation": True,
-                        "audit_clear": True,
-                        "native_reset_confirmation": False,
-                        "port_configuration": True,
-                        "authorization_decision": True,
-                        "diagnostic_check": True,
-                        "web_reset_confirmation": True,
-                        "certificate_provision": True,
-                        "certificate_rotate": True,
-                        "certificate_repair_trust": True,
-                        "certificate_repair_secret_access": bool(
-                            getattr(
-                                self._certificate_secret_provider,
-                                "access_repair_available",
-                                False,
-                            )
-                        ),
-                        "certificate_view_details": True,
-                        "certificate_reset": True,
+                        "port_configuration": False,
+                        "diagnostics_check": True,
                     },
                 },
-                "certificate": self._certificate_projection(),
-                "authorization_requests": pending,
-                "clients": clients,
-                "audit": {
-                    "enabled": True,
-                    "state": "ready",
-                    "retention_days": self._store.audit_retention_days,
-                    "max_events": self._store.audit_max_events,
-                    "retention_bytes": self._store.audit_max_bytes,
-                    "display_limit": AUDIT_DISPLAY_LIMIT,
-                    "event_count": audit_event_count,
-                    "last_event_at": _iso(last_event),
-                    "page": 1,
-                    "page_size": 10,
-                    "page_count": max(1, (displayed_audit_count + 9) // 10),
-                    "recent_events": _project_grouped_audit_events(
-                        audit_events[:10]
-                    ),
+                "diagnostics": {
+                    "overall_state": overall_state,
+                    "last_checked_at": _iso(self._last_checked_at),
+                    "checks": checks,
                 },
-                "diagnostics": self._diagnostics(),
+                "recent_errors": [
+                    {
+                        "occurred_at": item["occurred_at"],
+                        "code": item["code"],
+                        "recovery_action": item["recovery_action"],
+                    }
+                    for item in self._recent_errors[-20:]
+                ],
             }
+
+    def read_connections(self) -> list[Mapping[str, Any]]:
+        """Return connection records without authorization or online state."""
+
+        def public_text(value: Any, fallback: str) -> str:
+            normalized = str(value or "").strip()
+            if (
+                not normalized
+                or normalized.startswith(("/", "\\\\"))
+                or normalized.casefold().startswith("file:///")
+                or (len(normalized) >= 3 and normalized[1] == ":" and normalized[2] in "/\\")
+            ):
+                return fallback
+            return normalized[:128]
+
+        with self._lock:
+            result: list[Mapping[str, Any]] = []
+            for item in self._store.list_client_summaries():
+                result.append(
+                    {
+                        "connection_id": public_text(item.get("client_id"), "local-connection"),
+                        "display_name": public_text(item.get("display_name"), "未命名客户端"),
+                        "client_version": (
+                            public_text(item.get("client_version"), "")
+                            if item.get("client_version")
+                            else None
+                        ),
+                        "protocol_version": (
+                            public_text(item.get("protocol_version"), "")
+                            if item.get("protocol_version")
+                            else None
+                        ),
+                        "first_connected_at": _iso(item.get("first_connected_at")),
+                        "last_connected_at": _iso(item.get("last_connected_at")),
+                        "last_tool_call_at": _iso(item.get("last_tool_call_at")),
+                        "status": (
+                            "observed"
+                            if item.get("status") == "observed"
+                            else "historical"
+                        ),
+                    }
+                )
+            return result
 
     def read_audit_page(
         self,
@@ -913,8 +1083,7 @@ class DevSidecarSupervisor:
         page_size: int,
     ) -> Mapping[str, Any]:
         with self._lock:
-            snapshot = self.read_snapshot()
-            event_count = int(snapshot["audit"]["event_count"])
+            event_count = self._store.count_audit()
             displayed_event_count = min(event_count, AUDIT_DISPLAY_LIMIT)
             safe_page_size = 10 if int(page_size) != 10 else int(page_size)
             page_count = max(
@@ -926,8 +1095,17 @@ class DevSidecarSupervisor:
                 limit=safe_page_size,
                 offset=(safe_page - 1) * safe_page_size,
             )
+            latest = self._store.read_audit(limit=1, offset=0)
             return {
-                **snapshot["audit"],
+                "state": "ready",
+                "enabled": True,
+                "event_count": event_count,
+                "last_event_at": _iso(latest[0]["occurred_at"]) if latest else None,
+                "retention_days": self._store.audit_retention_days,
+                "max_events": self._store.audit_max_events,
+                "retention_bytes": self._store.audit_max_bytes,
+                "auto_prune_audit": self._store.auto_prune_audit,
+                "display_limit": AUDIT_DISPLAY_LIMIT,
                 "page": safe_page,
                 "page_size": safe_page_size,
                 "page_count": page_count,
@@ -942,6 +1120,143 @@ class DevSidecarSupervisor:
             "changed": changed,
         }
 
+    def _start_anonymous_service_locked(self) -> Mapping[str, Any]:
+        if not self._port_available(self._configured_port):
+            self._desired_state = "enabled"
+            self._service_state = "error"
+            self._recoverable_error = {
+                "code": "PORT_IN_USE",
+                "recovery_action": "stop_the_other_local_service",
+            }
+            self._recent_errors.append(
+                {
+                    "occurred_at": _iso(time.time()) or "",
+                    "code": "PORT_IN_USE",
+                    "recovery_action": "stop_the_other_local_service",
+                }
+            )
+            self._recent_errors = self._recent_errors[-20:]
+            self._state_version += 1
+            self._persist_runtime_preferences()
+            raise GatewayActionError(
+                "PORT_IN_USE",
+                current_state_version=self._state_version,
+            )
+        self._desired_state = "enabled"
+        self._service_state = "starting"
+        self._recoverable_error = None
+        self._state_version += 1
+        self._persist_runtime_preferences()
+        log_path = self.runtime_root / "sidecar.log"
+        try:
+            self._log_handle = open(log_path, "ab", buffering=0)
+            protect_regular_file(log_path)
+            command = _sidecar_command_prefix(self._python_executable)
+            command.extend(
+                [
+                    "--runtime-root",
+                    str(self.runtime_root),
+                    "--port",
+                    str(self._configured_port),
+                ]
+            )
+            if self._base_database is not None:
+                command.extend(["--base-db", str(self._base_database)])
+            if self._content_asset_db is not None:
+                command.extend(["--content-asset-db", str(self._content_asset_db)])
+            if self._lifecycle_projection_path is not None:
+                command.extend(
+                    ["--lifecycle-projection", str(self._lifecycle_projection_path)]
+                )
+            if self._lifecycle_workbench_path is not None:
+                command.extend(
+                    ["--lifecycle-workbench", str(self._lifecycle_workbench_path)]
+                )
+            if self._content_supplemental_path is not None:
+                command.extend(
+                    ["--content-supplemental", str(self._content_supplemental_path)]
+                )
+            if self._content_supplemental_content_root is not None:
+                command.extend(
+                    [
+                        "--content-supplemental-root",
+                        str(self._content_supplemental_content_root),
+                    ]
+                )
+            for root_name, root_path in sorted(
+                self._content_supplemental_content_roots.items()
+            ):
+                command.extend(
+                    [
+                        "--content-supplemental-source-root",
+                        root_name,
+                        str(root_path),
+                    ]
+                )
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_handle,
+                stderr=self._log_handle,
+                close_fds=True,
+            )
+            self._write_lease()
+        except Exception as exc:
+            self._terminate_owned_process()
+            self._service_state = "error"
+            self._recoverable_error = {
+                "code": "SIDECAR_START_FAILED",
+                "recovery_action": "retry_service",
+            }
+            self._recent_errors.append(
+                {
+                    "occurred_at": _iso(time.time()) or "",
+                    "code": "SIDECAR_START_FAILED",
+                    "recovery_action": "retry_service",
+                }
+            )
+            self._recent_errors = self._recent_errors[-20:]
+            self._schedule_automatic_restart()
+            self._state_version += 1
+            self._persist_runtime_preferences()
+            raise GatewayActionError(
+                "ACTION_REJECTED",
+                current_state_version=self._state_version,
+            ) from exc
+        deadline = time.monotonic() + self._startup_timeout_seconds
+        while time.monotonic() < deadline:
+            if self._process is not None and self._process.poll() is not None:
+                break
+            if self._http_ready():
+                self._service_state = "ready"
+                self._last_success_at = time.time()
+                self._cancel_automatic_restart()
+                self._state_version += 1
+                self._persist_runtime_preferences()
+                return self._action_result(self._state_version)
+            time.sleep(0.05)
+        self._terminate_owned_process()
+        self._service_state = "error"
+        self._recoverable_error = {
+            "code": "SIDECAR_START_FAILED",
+            "recovery_action": "retry_service",
+        }
+        self._recent_errors.append(
+            {
+                "occurred_at": _iso(time.time()) or "",
+                "code": "SIDECAR_START_FAILED",
+                "recovery_action": "retry_service",
+            }
+        )
+        self._recent_errors = self._recent_errors[-20:]
+        self._schedule_automatic_restart()
+        self._state_version += 1
+        self._persist_runtime_preferences()
+        raise GatewayActionError(
+            "ACTION_REJECTED",
+            current_state_version=self._state_version,
+        )
+
     def start_service(self, *, request_id: str, expected_state_version: int) -> Mapping[str, Any]:
         del request_id
         with self._lock:
@@ -950,6 +1265,7 @@ class DevSidecarSupervisor:
             self._require_version(expected_state_version, self._state_version)
             if self._process is not None and self._process.poll() is None:
                 return self._action_result(self._state_version, changed=False)
+            return self._start_anonymous_service_locked()
             self._desired_state = "enabled"
             self._persist_runtime_preferences()
             certificate = self._certificate_projection()
@@ -1061,6 +1377,48 @@ class DevSidecarSupervisor:
                 )
                 if self._base_database is not None:
                     command.extend(["--base-db", str(self._base_database)])
+                if self._content_asset_db is not None:
+                    command.extend(
+                        ["--content-asset-db", str(self._content_asset_db)]
+                    )
+                if self._lifecycle_projection_path is not None:
+                    command.extend(
+                        [
+                            "--lifecycle-projection",
+                            str(self._lifecycle_projection_path),
+                        ]
+                    )
+                if self._lifecycle_workbench_path is not None:
+                    command.extend(
+                        [
+                            "--lifecycle-workbench",
+                            str(self._lifecycle_workbench_path),
+                        ]
+                    )
+                if self._content_supplemental_path is not None:
+                    command.extend(
+                        [
+                            "--content-supplemental",
+                            str(self._content_supplemental_path),
+                        ]
+                    )
+                if self._content_supplemental_content_root is not None:
+                    command.extend(
+                        [
+                            "--content-supplemental-root",
+                            str(self._content_supplemental_content_root),
+                        ]
+                    )
+                for root_name, root_path in sorted(
+                    self._content_supplemental_content_roots.items()
+                ):
+                    command.extend(
+                        [
+                            "--content-supplemental-source-root",
+                            root_name,
+                            str(root_path),
+                        ]
+                    )
                 if self._require_fixed_windows_runtime_root:
                     command.append("--require-fixed-windows-runtime-root")
                 popen_kwargs = secret_channel.popen_kwargs()
@@ -1575,6 +1933,7 @@ class DevSidecarSupervisor:
         self._store = ControlStore(
             self.runtime_root / "control" / "control.sqlite3",
             verifier_key=verifier_key,
+            auto_prune_audit=False,
         )
 
     def confirm_web_reset(

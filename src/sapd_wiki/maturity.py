@@ -12,6 +12,13 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
+from .maturity_v16_rubric import (
+    CAPABILITY_RANGES as MATURITY_V16_CAPABILITY_RANGES,
+    CAPABILITY_RUBRICS as MATURITY_V16_CAPABILITY_RUBRICS,
+    MATURITY_V16_RUBRIC_VERSION,
+    MATURITY_V16_SOURCE,
+)
+
 
 MATURITY_LEVELS = (
     {"id": "L1", "name": "非正式执行", "index": 1},
@@ -93,7 +100,7 @@ CAPABILITY_RADAR_SHORT_LABELS = {
     "M-SA.RE": "合规管理", "M-SA.TP": "第三方", "M-SA.OP": "安全运行", "M-SA.CO": "安全协同",
     "M-SE.SE": "监督检查", "M-SE.PE": "绩效考核", "M-PS.HS": "人员管理", "M-PS.CT": "意识培养",
 }
-RUBRIC_VERSION = "sapd-maturity-generic-rubric-v2.1-2026-07-13"
+RUBRIC_VERSION = "sapd-maturity-generic-rubric-v1.6.0-2026-09-18"
 GENERIC_DIMENSION_RUBRIC = (
     {
         "dimensionCode": "organization",
@@ -122,7 +129,7 @@ GENERIC_DIMENSION_RUBRIC = (
             "L2": "具备基础安全技术措施和工具，但能力有限，尚未覆盖全部关键环节。",
             "L3": "配备完整、专业的安全技术措施，覆盖关键环节和业务流程，并具备必要集成能力。",
             "L4": "各安全技术措施相互融合，实现主要领域的自动化管理和监控，并具备实时响应和调整能力。",
-            "L5": "技术措施深度融合，利用人工智能、机器学习等实现高效威胁检测和自适应响应，并与业务高度协同。",
+            "L5": "依据验证结果优化规则、配置或联动，保留改进前后效果和回退证据，并与业务高度协同；不以人工智能、机器学习或专用平台为条件。",
         },
     },
     {
@@ -239,7 +246,136 @@ LEVEL_INDEX = {item["id"]: float(item["index"]) for item in MATURITY_LEVELS}
 LEVEL_NAME = {item["id"]: item["name"] for item in MATURITY_LEVELS}
 
 
-def _rubric_entries_for_item(item_id: str) -> list[dict[str, Any]]:
+def _capability_rubric_metadata(capability_code: Any) -> dict[str, Any]:
+    code = _text(capability_code)
+    source = MATURITY_V16_CAPABILITY_RUBRICS.get(code)
+    if not isinstance(source, dict):
+        return {
+            "minimumLevel": "L1",
+            "maximumLevel": "L5",
+            "allowedLevels": [level["id"] for level in MATURITY_LEVELS],
+            "description": "",
+            "rubricEntries": [],
+            "rubricSourceType": "GENERIC_FALLBACK",
+            "rangeSource": "GENERIC_DEFAULT",
+        }
+    entries = []
+    for level in source.get("allowedLevels", []):
+        criteria_by_dimension = _dict(source.get("levels", {}).get(level))
+        for dimension in ELEMENT_KEYS:
+            criteria = _text(criteria_by_dimension.get(dimension))
+            if not criteria:
+                continue
+            entries.append(
+                {
+                    "capabilityCode": code,
+                    "dimensionCode": dimension,
+                    "level": level,
+                    "levelName": LEVEL_NAME.get(level, level),
+                    "criteria": criteria,
+                    "sourceType": "CAPABILITY_V1_6",
+                    "sourceVersion": MATURITY_V16_RUBRIC_VERSION,
+                    "sourceRef": MATURITY_V16_SOURCE,
+                }
+            )
+    return {
+        "minimumLevel": _text(source.get("minimumLevel")) or "L1",
+        "maximumLevel": _text(source.get("maximumLevel")) or "L5",
+        "allowedLevels": [level for level in source.get("allowedLevels", []) if level in LEVEL_INDEX],
+        "description": _text(source.get("description")),
+        "rubricEntries": entries,
+        "rubricSourceType": "CAPABILITY_V1_6",
+        "rangeSource": "CAPABILITY_V1_6",
+    }
+
+
+def _capability_rubric_entries_for_item(capability_code: Any, item_id: str) -> list[dict[str, Any]]:
+    return [
+        {**entry, "scoreItemId": item_id}
+        for entry in _capability_rubric_metadata(capability_code).get("rubricEntries", [])
+    ]
+
+
+def _allowed_levels_for_item(item: dict[str, Any] | None) -> tuple[str, ...]:
+    item = item if isinstance(item, dict) else {}
+    raw_levels = item.get("allowedLevels")
+    if isinstance(raw_levels, list):
+        allowed_values: list[str] = []
+        for value in raw_levels:
+            level = _text(value).upper()
+            if level in LEVEL_INDEX and level not in allowed_values:
+                allowed_values.append(level)
+        allowed = tuple(allowed_values)
+        if allowed:
+            return allowed
+    minimum = _normalized_level(item.get("minimumLevel"))
+    maximum = _normalized_level(item.get("maximumLevel"))
+    if minimum and maximum and LEVEL_INDEX[minimum] <= LEVEL_INDEX[maximum]:
+        return tuple(
+            level["id"]
+            for level in MATURITY_LEVELS
+            if LEVEL_INDEX[minimum] <= LEVEL_INDEX[level["id"]] <= LEVEL_INDEX[maximum]
+        )
+    return tuple(level["id"] for level in MATURITY_LEVELS)
+
+
+def _template_capability_for_item(template: dict[str, Any] | None, item: dict[str, Any] | None) -> dict[str, Any]:
+    template = template if isinstance(template, dict) else {}
+    item = item if isinstance(item, dict) else {}
+    capabilities = {
+        _text(capability.get("id")): capability
+        for capability in _list(template.get("capabilities"))
+        if isinstance(capability, dict) and _text(capability.get("id"))
+    }
+    capability_id = _text(item.get("capabilityId"))
+    capability = capabilities.get(capability_id)
+    if capability:
+        return capability
+    focuses = {
+        _text(focus.get("id")): focus
+        for focus in _list(template.get("focuses"))
+        if isinstance(focus, dict) and _text(focus.get("id"))
+    }
+    focus = focuses.get(_text(item.get("focusId")), {})
+    return capabilities.get(_text(focus.get("capabilityId")), {})
+
+
+def _allowed_levels_for_template_item(template: dict[str, Any] | None, item: dict[str, Any] | None) -> tuple[str, ...]:
+    capability = _template_capability_for_item(template, item)
+    if capability and (
+        _text(capability.get("rubricSourceType")) == "CAPABILITY_V1_6"
+        or isinstance(capability.get("allowedLevels"), list)
+    ):
+        return _allowed_levels_for_item(capability)
+    return _allowed_levels_for_item(item)
+
+
+def _effective_template_item_metadata(template: dict[str, Any] | None, item: dict[str, Any] | None) -> dict[str, Any]:
+    item = item if isinstance(item, dict) else {}
+    capability = _template_capability_for_item(template, item)
+    if capability and _text(capability.get("rubricSourceType")) == "CAPABILITY_V1_6":
+        allowed = _allowed_levels_for_item(capability)
+        dedicated_entries = [
+            {**entry, "scoreItemId": _text(item.get("id"))}
+            for entry in _list(capability.get("rubricEntries"))
+            if isinstance(entry, dict) and _text(entry.get("level")) in allowed
+        ]
+        return {
+            **item,
+            "minimumLevel": _text(capability.get("minimumLevel")) or allowed[0],
+            "maximumLevel": _text(capability.get("maximumLevel")) or allowed[-1],
+            "allowedLevels": list(allowed),
+            "rangeSource": "CAPABILITY_INHERITED_V1_6",
+            "rangeInheritedFromCapability": _text(capability.get("id")),
+            "rubricSourceType": "CAPABILITY_V1_6",
+            "rubricSourceVersion": _text(capability.get("rubricSourceVersion")) or MATURITY_V16_RUBRIC_VERSION,
+            "assessmentRubricEntries": dedicated_entries,
+        }
+    return item
+
+
+def _rubric_entries_for_item(item_id: str, allowed_levels: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+    allowed = set(allowed_levels or [level["id"] for level in MATURITY_LEVELS])
     return [
         {
             "scoreItemId": item_id,
@@ -252,6 +388,7 @@ def _rubric_entries_for_item(item_id: str) -> list[dict[str, Any]]:
         }
         for dimension in GENERIC_DIMENSION_RUBRIC
         for level in MATURITY_LEVELS
+        if level["id"] in allowed
     ]
 
 
@@ -470,11 +607,13 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
                 capability_source_id = _text(capability.get("id"))
                 capability_id = f"capability:{capability_source_id}"
                 capability_object = capability_objects.get(capability_source_id, {})
+                capability_code = _text(capability.get("code"))
+                capability_rubric = _capability_rubric_metadata(capability_code)
                 capability_record = {
                     "id": capability_id,
-                    "code": _text(capability.get("code")),
+                    "code": capability_code,
                     "name": _text(capability.get("name")) or "未命名安全能力",
-                    "description": _text(capability_object.get("description") or capability.get("description")),
+                    "description": _text(capability_rubric.get("description") or capability_object.get("description") or capability.get("description")),
                     "capabilityLevel": "L2",
                     "categoryId": domain_id,
                     "topCategoryId": top_id,
@@ -486,6 +625,16 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
                     "businessImportance": 3,
                     "riskUrgency": 3,
                     "targetLevel": "L3",
+                    "minimumLevel": capability_rubric["minimumLevel"],
+                    "maximumLevel": capability_rubric["maximumLevel"],
+                    "allowedLevels": list(capability_rubric["allowedLevels"]),
+                    "rangeSource": capability_rubric["rangeSource"],
+                    "rubricSourceType": capability_rubric["rubricSourceType"],
+                    "rubricSourceVersion": MATURITY_V16_RUBRIC_VERSION,
+                    "rubricEntries": [
+                        {**entry, "capabilityId": capability_id}
+                        for entry in capability_rubric["rubricEntries"]
+                    ],
                     "dictionaryRef": capability_source_id,
                     "sourceType": "DICTIONARY",
                     "sourceSnapshotObjectId": capability_source_id,
@@ -597,7 +746,17 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
                                     "sortOrder": service_order,
                                     "required": True,
                                     "elementWeights": {key: 0.25 for key in ELEMENT_KEYS},
-                                    "rubricEntries": _rubric_entries_for_item(item_id),
+                                    "rubricEntries": _rubric_entries_for_item(item_id, tuple(capability_rubric["allowedLevels"])),
+                                    "assessmentRubricEntries": _capability_rubric_entries_for_item(capability_code, item_id),
+                                    "minimumLevel": capability_rubric["minimumLevel"],
+                                    "maximumLevel": capability_rubric["maximumLevel"],
+                                    "allowedLevels": list(capability_rubric["allowedLevels"]),
+                                    "rangeSource": "CAPABILITY_INHERITED_V1_6",
+                                    "rangeInheritedFromCapability": capability_id,
+                                    "rubricSourceType": "CAPABILITY_V1_6",
+                                    "rubricSourceVersion": MATURITY_V16_RUBRIC_VERSION,
+                                    "genericRubricSourceType": "GENERIC_V1_6",
+                                    "genericRubricSourceVersion": RUBRIC_VERSION,
                                     "sourceType": "DICTIONARY",
                                     "serviceRole": "ASSESSMENT_POINT",
                                     "sourceMappingId": f"mapping:{focus_source_id}:{scope_code}:{service_source_id}",
@@ -619,7 +778,17 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
                                 "sortOrder": 0,
                                 "required": True,
                                 "elementWeights": {key: 0.25 for key in ELEMENT_KEYS},
-                                "rubricEntries": _rubric_entries_for_item(item_id),
+                                "rubricEntries": _rubric_entries_for_item(item_id, tuple(capability_rubric["allowedLevels"])),
+                                "assessmentRubricEntries": _capability_rubric_entries_for_item(capability_code, item_id),
+                                "minimumLevel": capability_rubric["minimumLevel"],
+                                "maximumLevel": capability_rubric["maximumLevel"],
+                                "allowedLevels": list(capability_rubric["allowedLevels"]),
+                                "rangeSource": "CAPABILITY_INHERITED_V1_6",
+                                "rangeInheritedFromCapability": capability_id,
+                                "rubricSourceType": "CAPABILITY_V1_6",
+                                "rubricSourceVersion": MATURITY_V16_RUBRIC_VERSION,
+                                "genericRubricSourceType": "GENERIC_V1_6",
+                                "genericRubricSourceVersion": RUBRIC_VERSION,
                                 "sourceType": "DICTIONARY",
                                 "serviceRole": None,
                                 "platformEvidenceServiceIds": list(focus_record["platformEvidenceServiceIds"]),
@@ -637,6 +806,7 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
         "focusServiceMappings": [(item["focusId"], item["scopeCode"], item["serviceId"], item["serviceRole"]) for item in focus_service_mappings],
         "scoreItems": [(item["itemType"], item["focusId"], item["serviceId"], item["scopeCode"]) for item in score_items],
         "rubricVersion": RUBRIC_VERSION,
+        "capabilityRubricVersion": MATURITY_V16_RUBRIC_VERSION,
     }
     snapshot_id = f"maturity-template-{_stable_hash(snapshot_basis)}"
     return {
@@ -651,6 +821,8 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
         "weightMutable": False,
         "description": "基于当前稳定能力、关注点、安全技术服务和作用域关系生成的只读评估模板。",
         "rubricVersion": RUBRIC_VERSION,
+        "capabilityRubricVersion": MATURITY_V16_RUBRIC_VERSION,
+        "capabilityRubricSource": MATURITY_V16_SOURCE,
         "categories": categories,
         "capabilities": capabilities,
         "focuses": focuses,
@@ -852,15 +1024,34 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
         element_weights = {**{key: 0.25 for key in ELEMENT_KEYS}, **_dict(item.get("elementWeights"))}
         if any(_float(element_weights.get(key), -1) < 0 for key in ELEMENT_KEYS) or abs(sum(_float(element_weights.get(key), 0) for key in ELEMENT_KEYS) - 1.0) > 0.000001:
             errors.append({"code": "dimension_weight_invalid", "objectId": item_id, "message": "评估点四维权重必须非负且合计为 1。"})
-        rubric_entries = [entry for entry in _list(item.get("rubricEntries")) if isinstance(entry, dict)]
+        effective_item = _effective_template_item_metadata(template, item)
+        rubric_entries = (
+            _rubric_entries_for_item(item_id, _allowed_levels_for_template_item(template, item))
+            if _text(effective_item.get("rubricSourceType")) == "CAPABILITY_V1_6"
+            else [entry for entry in _list(item.get("rubricEntries")) if isinstance(entry, dict)]
+        )
         rubric_keys = {
             (_text(entry.get("dimensionCode")), _text(entry.get("level")))
             for entry in rubric_entries
             if _text(entry.get("criteria")) and _text(entry.get("sourceType")) and _text(entry.get("sourceVersion"))
         }
-        expected_rubric_keys = {(dimension, level["id"]) for dimension in ELEMENT_KEYS for level in MATURITY_LEVELS}
-        if rubric_keys != expected_rubric_keys:
-            errors.append({"code": "rubric_missing", "objectId": item_id, "message": "评估点必须具备四个维度各 L1—L5 的完整评分标准。"})
+        expected_rubric_keys = {
+            (dimension, level)
+            for dimension in ELEMENT_KEYS
+            for level in _allowed_levels_for_template_item(template, item)
+        }
+        if not expected_rubric_keys.issubset(rubric_keys):
+            allowed_label = "、".join(_allowed_levels_for_template_item(template, item))
+            errors.append({"code": "rubric_missing", "objectId": item_id, "message": f"评估点必须具备四个维度各 {allowed_label} 的完整评分标准。"})
+        assessment_rubric_entries = [entry for entry in _list(effective_item.get("assessmentRubricEntries") or item.get("assessmentRubricEntries")) if isinstance(entry, dict)]
+        if assessment_rubric_entries:
+            assessment_keys = {
+                (_text(entry.get("dimensionCode")), _text(entry.get("level")))
+                for entry in assessment_rubric_entries
+                if _text(entry.get("criteria")) and _text(entry.get("sourceType")) and _text(entry.get("sourceVersion"))
+            }
+            if not expected_rubric_keys.issubset(assessment_keys):
+                errors.append({"code": "assessment_rubric_missing", "objectId": item_id, "message": "标准评估点的 V1.6 专用能力依据必须覆盖当前能力所有允许等级的四个维度。"})
         item_key = (focus_id, item_type, _text(item.get("scopeCode")), _text(item.get("serviceId")))
         if item_key in item_keys:
             errors.append({"code": "score_item_duplicate_mapping", "objectId": item_id, "message": "关注点、作用域、服务和评估点类型组合必须唯一。"})
@@ -939,11 +1130,16 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _entry_dimensions(entry: dict[str, Any]) -> dict[str, float | None]:
+def _entry_dimensions(entry: dict[str, Any], allowed_levels: tuple[str, ...] | None = None) -> dict[str, float | None]:
     self_values = _dict(entry.get("elements"))
     review_values = _dict(entry.get("reviewElements"))
+    allowed = set(allowed_levels or [level["id"] for level in MATURITY_LEVELS])
     return {
-        key: maturity_level_index(review_values.get(key) or self_values.get(key))
+        key: (
+            maturity_level_index(review_values.get(key) or self_values.get(key))
+            if _normalized_level(review_values.get(key) or self_values.get(key)) in allowed
+            else None
+        )
         for key in ELEMENT_KEYS
     }
 
@@ -955,9 +1151,46 @@ def _entry_target_levels(entry: dict[str, Any]) -> dict[str, Any]:
     return {key: legacy_target for key in ELEMENT_KEYS} if legacy_target else {}
 
 
-def _entry_target_dimensions(entry: dict[str, Any]) -> dict[str, float | None]:
+def _entry_target_dimensions(entry: dict[str, Any], allowed_levels: tuple[str, ...] | None = None) -> dict[str, float | None]:
     target_values = _entry_target_levels(entry)
-    return {key: maturity_level_index(target_values.get(key)) for key in ELEMENT_KEYS}
+    allowed = set(allowed_levels or [level["id"] for level in MATURITY_LEVELS])
+    return {
+        key: maturity_level_index(target_values.get(key)) if _normalized_level(target_values.get(key)) in allowed else None
+        for key in ELEMENT_KEYS
+    }
+
+
+def _entry_range_violations(entry: dict[str, Any], item: dict[str, Any], template: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    allowed = set(_allowed_levels_for_template_item(template, item) if template else _allowed_levels_for_item(item))
+    current_values = _dict(entry.get("reviewElements"))
+    fallback_values = _dict(entry.get("elements"))
+    current_violations = []
+    for key in ELEMENT_KEYS:
+        raw = current_values.get(key) or fallback_values.get(key)
+        level = _normalized_level(raw)
+        if level and level not in allowed:
+            current_violations.append(
+                {
+                    "dimension": key,
+                    "dimensionLabel": ELEMENT_LABELS[key],
+                    "level": level,
+                    "allowedLevels": list(allowed),
+                }
+            )
+    target_violations = []
+    for key in ELEMENT_KEYS:
+        raw = _entry_target_levels(entry).get(key)
+        level = _normalized_level(raw)
+        if level and level not in allowed:
+            target_violations.append(
+                {
+                    "dimension": key,
+                    "dimensionLabel": ELEMENT_LABELS[key],
+                    "level": level,
+                    "allowedLevels": list(allowed),
+                }
+            )
+    return current_violations, target_violations
 
 
 def _dimension_index(item: dict[str, Any], element_values: dict[str, float | None], template: dict[str, Any]) -> float | None:
@@ -976,11 +1209,13 @@ def _dimension_index(item: dict[str, Any], element_values: dict[str, float | Non
 
 
 def _entry_index(item: dict[str, Any], entry: dict[str, Any], template: dict[str, Any]) -> float | None:
-    return _dimension_index(item, _entry_dimensions(entry), template)
+    effective_item = _effective_template_item_metadata(template, item)
+    return _dimension_index(effective_item, _entry_dimensions(entry, _allowed_levels_for_template_item(template, item)), template)
 
 
 def _entry_target_index(item: dict[str, Any], entry: dict[str, Any], template: dict[str, Any]) -> float | None:
-    return _dimension_index(item, _entry_target_dimensions(entry), template)
+    effective_item = _effective_template_item_metadata(template, item)
+    return _dimension_index(effective_item, _entry_target_dimensions(entry, _allowed_levels_for_template_item(template, item)), template)
 
 
 def _result_record(
@@ -1064,10 +1299,13 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         entry = entries.get(_text(item.get("id")), {})
         is_applicable = entry.get("isApplicable") is not False
+        effective_item = _effective_template_item_metadata(template, item)
+        allowed_levels = _allowed_levels_for_template_item(template, item)
+        current_range_violations, target_range_violations = _entry_range_violations(entry, item, template)
         status = "not_applicable" if not is_applicable else "not_scored"
         current_index = None if not is_applicable else _entry_index(item, entry, template)
-        dimension_results = _entry_dimensions(entry) if is_applicable else {key: None for key in ELEMENT_KEYS}
-        target_dimensions = _entry_target_dimensions(entry) if is_applicable else {key: None for key in ELEMENT_KEYS}
+        dimension_results = _entry_dimensions(entry, allowed_levels) if is_applicable else {key: None for key in ELEMENT_KEYS}
+        target_dimensions = _entry_target_dimensions(entry, allowed_levels) if is_applicable else {key: None for key in ELEMENT_KEYS}
         target_index = _entry_target_index(item, entry, template) if is_applicable else None
         current_level = maturity_level_from_index(current_index)
         minimum_target_index = current_index if current_index is not None else None
@@ -1102,12 +1340,12 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
             "",
         )
         na_reason = _text(entry.get("naReason"))
-        is_complete = True if not is_applicable else current_index is not None and target_index is not None and not target_below_current
+        is_complete = True if not is_applicable else current_index is not None and target_index is not None and not target_below_current and not current_range_violations and not target_range_violations
         if is_applicable and current_index is not None:
             has_review = all(maturity_level_index(_dict(entry.get("reviewElements")).get(key)) is not None for key in ELEMENT_KEYS)
-            status = "invalid_target" if target_below_current else "confirmed" if has_review or entry.get("status") == "confirmed" else "scored" if is_complete else "incomplete"
+            status = "invalid_range" if current_range_violations or target_range_violations else "invalid_target" if target_below_current else "confirmed" if has_review or entry.get("status") == "confirmed" else "scored" if is_complete else "incomplete"
         elif is_applicable:
-            status = "incomplete"
+            status = "invalid_range" if current_range_violations or target_range_violations else "incomplete"
         evidence_level = _text(entry.get("evidenceLevel") or "E0").upper()
         if evidence_level not in {item["id"] for item in EVIDENCE_LEVELS}:
             evidence_level = "E0"
@@ -1126,6 +1364,14 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
             "serviceName": _text(service.get("name")),
             "scopeCode": _text(item.get("scopeCode")),
             "scopeName": _text(item.get("scopeName")),
+            "minimumLevel": _text(effective_item.get("minimumLevel")) or allowed_levels[0],
+            "maximumLevel": _text(effective_item.get("maximumLevel")) or allowed_levels[-1],
+            "allowedLevels": list(allowed_levels),
+            "rangeSource": _text(effective_item.get("rangeSource")) or "GENERIC_DEFAULT",
+            "rangeInheritedFromCapability": _text(effective_item.get("rangeInheritedFromCapability")),
+            "rubricSourceType": _text(effective_item.get("rubricSourceType")) or "GENERIC_FALLBACK",
+            "rubricSourceVersion": _text(effective_item.get("rubricSourceVersion")) or _text(template.get("rubricVersion")),
+            "assessmentRubricEntries": deepcopy(_list(effective_item.get("assessmentRubricEntries"))),
             "currentIndex": current_index,
             "currentLevel": current_level,
             "minimumTargetLevel": current_level if current_index is not None else None,
@@ -1150,6 +1396,8 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
             "isComplete": is_complete,
             "targetBelowCurrent": target_below_current,
             "targetDimensionConflicts": target_dimension_conflicts if enforce_target_floor else [],
+            "rangeViolations": current_range_violations,
+            "targetRangeViolations": target_range_violations,
             "naReason": na_reason,
             "note": _text(entry.get("note")),
         }
@@ -1283,6 +1531,13 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
                 appliedCriticalRules=applied_rules,
                 businessImportance=max(0.0, min(5.0, _float(capability.get("businessImportance"), 3.0))),
                 riskUrgency=max(0.0, min(5.0, _float(capability.get("riskUrgency"), 3.0))),
+                minimumLevel=_text(capability.get("minimumLevel")) or "L1",
+                maximumLevel=_text(capability.get("maximumLevel")) or "L5",
+                allowedLevels=list(_allowed_levels_for_item(capability)),
+                rangeSource=_text(capability.get("rangeSource")) or "GENERIC_DEFAULT",
+                rubricSourceType=_text(capability.get("rubricSourceType")) or "GENERIC_FALLBACK",
+                rubricSourceVersion=_text(capability.get("rubricSourceVersion")) or MATURITY_V16_RUBRIC_VERSION,
+                rubricEntries=deepcopy(_list(capability.get("rubricEntries"))),
             )
         )
 
@@ -1384,10 +1639,12 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     evidence_coverage = 100.0 * evidence_item_count / scored_item_count if scored_item_count else 0.0
     invalid_na_reason_count = sum(1 for row in item_results if not row["isApplicable"] and not row["naReason"])
     target_below_current_count = score_status_counts["invalid_target"]
+    invalid_range_count = score_status_counts["invalid_range"]
     statistics_ready = bool(
         applicable_item_count
         and scored_item_count == applicable_item_count
         and target_below_current_count == 0
+        and invalid_range_count == 0
     )
     result_status = "reviewed" if project.get("status") in {"completed", "reported", "archived"} else "draft"
     summary = _result_record(
@@ -1410,11 +1667,12 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         scoredItemCount=scored_item_count,
         evidenceItemCount=evidence_item_count,
         notApplicableCount=score_status_counts["not_applicable"],
-        notScoredCount=score_status_counts["not_scored"] + score_status_counts["incomplete"] + target_below_current_count,
+        notScoredCount=score_status_counts["not_scored"] + score_status_counts["incomplete"] + target_below_current_count + invalid_range_count,
         missingTargetCount=sum(1 for row in item_results if row["isApplicable"] and row["targetIndex"] is None),
         missingTargetReasonCount=sum(1 for row in item_results if row["isApplicable"] and not row["targetReason"]),
         invalidNaReasonCount=invalid_na_reason_count,
         targetBelowCurrentCount=target_below_current_count,
+        invalidRangeCount=invalid_range_count,
         statisticsReady=statistics_ready,
         resultAvailability="ready" if statistics_ready else "incomplete",
         confirmedCount=score_status_counts["confirmed"],
@@ -1571,28 +1829,47 @@ def _demo_score_entries(
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     remaining_target_conflicts = max(0, int(target_conflict_count or 0))
+    capabilities_by_id = {
+        _text(capability.get("id")): capability
+        for capability in _list(template.get("capabilities"))
+        if isinstance(capability, dict)
+    }
     for index, item in enumerate(_list(template.get("scoreItems"))):
         item_id = _text(item.get("id"))
         digest = int(hashlib.sha1(f"{variant}:{item_id}".encode("utf-8")).hexdigest()[:8], 16)
-        is_applicable = digest % 37 != 0
-        is_unscored = not complete and digest % 11 == 0
-        level_number = 2 + digest % 3
+        capability = capabilities_by_id.get(_text(item.get("capabilityId")), {})
+        capability_code = _text(capability.get("code"))
+        is_offensive_capability = capability_code == "T-OF.AT"
+        if is_offensive_capability and variant == 1:
+            is_applicable = True
+        elif is_offensive_capability and variant == 2:
+            is_applicable = False
+        else:
+            is_applicable = digest % 37 != 0
+        is_unscored = not complete and digest % 11 == 0 and not is_offensive_capability
+        allowed_levels = list(_allowed_levels_for_item(item))
+        level_number = int(allowed_levels[digest % len(allowed_levels)][1:])
         evidence_number = 1 + digest % 4
-        elements = {
-            key: None if is_unscored or not is_applicable else f"L{max(1, min(5, level_number + ((digest >> offset) % 3) - 1))}"
-            for offset, key in enumerate(ELEMENT_KEYS)
-        }
-        target_level = "L4" if digest % 7 else "L3"
+        elements = {}
+        for offset, key in enumerate(ELEMENT_KEYS):
+            if is_unscored or not is_applicable:
+                elements[key] = None
+                continue
+            level_index = allowed_levels.index(f"L{level_number}") + ((digest >> offset) % 3) - 1
+            elements[key] = allowed_levels[max(0, min(len(allowed_levels) - 1, level_index))]
+        target_level = "L4" if "L4" in allowed_levels and digest % 7 else allowed_levels[min(1, len(allowed_levels) - 1)]
         if is_applicable and not is_unscored:
             current_level_indices = [
                 int(maturity_level_index(value) or 1)
                 for value in elements.values()
             ]
             current_max_index = max(current_level_indices, default=1)
-            target_level_index = max(int(maturity_level_index(target_level) or 1), current_max_index)
-            target_level = f"L{target_level_index}"
+            target_level = next(
+                (level for level in allowed_levels if int(level[1:]) >= current_max_index and int(level[1:]) >= int(target_level[1:])),
+                allowed_levels[-1],
+            )
             if target_conflict_count is not None and remaining_target_conflicts and current_max_index > 1:
-                target_level = f"L{current_max_index - 1}"
+                target_level = next((level for level in reversed(allowed_levels) if int(level[1:]) < current_max_index), allowed_levels[0])
                 remaining_target_conflicts -= 1
         entry = {
             "scoreItemId": item_id,
@@ -1639,8 +1916,8 @@ def _project_detail(
         "companySize": company_size,
         "customerCharacteristics": "当前企业组织的评估背景与目标范围。",
         "constraints": "当前项目约束不改变已记录的事实评分。",
-        "plannedStartDate": "2026-07-01",
-        "plannedEndDate": "2026-07-31",
+        "plannedStartDate": "2026-09-19",
+        "plannedEndDate": "2026-10-19",
         "owner": "项目负责人",
         "assessors": ["评估人员"],
         "status": status,
@@ -1658,7 +1935,7 @@ def _project_detail(
             "customerCharacteristics": "当前企业组织的评估背景与目标范围。",
             "constraints": "当前项目约束不改变已记录的事实评分。",
         },
-        "updatedAt": f"2026-07-{10 - variant:02d} {9 + variant:02d}:20",
+        "updatedAt": f"2026-09-19 {9 + variant:02d}:20",
         "mode": "controlled_demo",
         "readOnly": status in {"completed", "reported", "archived"},
     }
@@ -1687,70 +1964,31 @@ def build_maturity_workspace(
         "demo-project-001": _project_detail(
             template,
             project_id="demo-project-001",
-            name="某集团网络安全成熟度评估",
-            organization="某集团",
+            name="V1.6 固定模板测试项目（进行中）",
+            organization="V1.6 受控测试组织（进行中）",
             status="scoring",
             variant=1,
             complete=False,
             reviewed=False,
-            industry="综合集团",
+            industry="V1.6 受控测试",
             company_size="大型企业",
-            target_conflict_count=3,
-            controlled_demo_revision="two-test-cases-in-progress-20260720",
+            controlled_demo_revision="v1.6-two-fixed-seeds-20260919-r2-in-progress",
         ),
         "demo-project-002": _project_detail(
             template,
             project_id="demo-project-002",
-            name="某金融企业成熟度评估",
-            organization="某金融企业",
+            name="V1.6 固定模板测试项目（已完成）",
+            organization="V1.6 受控测试组织（已完成）",
             status="completed",
             variant=2,
             complete=True,
             reviewed=True,
-            industry="金融",
+            industry="V1.6 受控测试",
             company_size="大型企业",
-            controlled_demo_revision="two-test-cases-completed-20260720",
-        ),
-        "demo-project-003": _project_detail(
-            template,
-            project_id="demo-project-003",
-            name="某科技企业成熟度评估",
-            organization="某科技企业",
-            status="reported",
-            variant=3,
-            complete=True,
-            reviewed=True,
-            industry="科技",
-            company_size="中型企业",
-        ),
-        "demo-project-004": _project_detail(
-            template,
-            project_id="demo-project-004",
-            name="某制造企业成熟度评估",
-            organization="某制造企业",
-            status="score_review",
-            variant=4,
-            complete=True,
-            reviewed=False,
-            industry="制造业",
-            company_size="大型企业",
-        ),
-        "demo-project-005": _project_detail(
-            template,
-            project_id="demo-project-005",
-            name="某零售企业成熟度评估",
-            organization="某零售企业",
-            status="template_configuring",
-            variant=5,
-            complete=False,
-            reviewed=False,
-            industry="零售",
-            company_size="中型企业",
+            controlled_demo_revision="v1.6-two-fixed-seeds-20260919-r2-completed",
         ),
     }
     normalized_profile = "delivery" if str(project_profile).strip().lower() == "delivery" else "development"
-    if normalized_profile == "delivery":
-        project_details = {project_id: project_details[project_id] for project_id in ("demo-project-001", "demo-project-002")}
     projects = []
     for detail in project_details.values():
         project = detail["project"]
@@ -1800,7 +2038,7 @@ def _template_structure_basis(template: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
         "capabilities": [
-            (_text(item.get("id")), _text(item.get("categoryId")), _text(item.get("name")), item.get("included") is not False)
+            (_text(item.get("id")), _text(item.get("categoryId")), _text(item.get("name")), item.get("included") is not False, tuple(_allowed_levels_for_item(item)), _text(item.get("rubricSourceVersion")))
             for item in _list(template.get("capabilities"))
             if isinstance(item, dict)
         ],
@@ -1815,7 +2053,7 @@ def _template_structure_basis(template: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
         "scoreItems": [
-            (_text(item.get("id")), _text(item.get("itemType")), _text(item.get("focusId")), _text(item.get("scopeCode")), _text(item.get("serviceId")), _float(item.get("weight"), 1.0), _dict(item.get("elementWeights")))
+            (_text(item.get("id")), _text(item.get("itemType")), _text(item.get("focusId")), _text(item.get("scopeCode")), _text(item.get("serviceId")), _float(item.get("weight"), 1.0), _dict(item.get("elementWeights")), tuple(_allowed_levels_for_template_item(template, item)), _text(_effective_template_item_metadata(template, item).get("rubricSourceVersion")))
             for item in _list(template.get("scoreItems"))
             if isinstance(item, dict)
         ],
@@ -2391,6 +2629,7 @@ def _legacy_export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str,
         focus = focus_by_id.get(_text(item.get("focusId")), {})
         capability = capability_by_id.get(_text(focus.get("capabilityId")), {})
         service = service_by_id.get(_text(item.get("serviceId")), {})
+        effective_item = _effective_template_item_metadata(template, item)
         assessment_items.append(
             {
                 "itemInstanceId": item_id,
@@ -2404,6 +2643,13 @@ def _legacy_export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str,
                 "serviceCode": _text(service.get("code")) or None,
                 "serviceName": _text(service.get("name")) or None,
                 "sortOrder": item.get("sortOrder"),
+                "minimumLevel": _text(effective_item.get("minimumLevel")) or "L1",
+                "maximumLevel": _text(effective_item.get("maximumLevel")) or "L5",
+                "allowedLevels": list(_allowed_levels_for_template_item(template, item)),
+                "rangeSource": _text(effective_item.get("rangeSource")) or "GENERIC_DEFAULT",
+                "rubricSourceType": _text(effective_item.get("rubricSourceType")) or "GENERIC_FALLBACK",
+                "rubricSourceVersion": _text(effective_item.get("rubricSourceVersion")) or _text(template.get("rubricVersion")),
+                "assessmentRubricEntries": deepcopy(_list(effective_item.get("assessmentRubricEntries"))),
             }
         )
         entry = entry_by_id.get(item_id, {})
@@ -2446,6 +2692,19 @@ def _legacy_export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str,
         "scoreInput": score_input,
         "rubricReference": {
             "version": rubric_version,
+            "capabilityRubricVersion": _text(template.get("capabilityRubricVersion")) if not uses_custom_generic_rubric else "",
+            "capabilityRubrics": [
+                {
+                    "capabilityId": _text(capability.get("id")),
+                    "capabilityCode": _text(capability.get("code")),
+                    "minimumLevel": _text(capability.get("minimumLevel")) or "L1",
+                    "maximumLevel": _text(capability.get("maximumLevel")) or "L5",
+                    "allowedLevels": list(_allowed_levels_for_item(capability)),
+                    "rubricEntries": deepcopy(_list(capability.get("rubricEntries"))),
+                }
+                for capability in _list(template.get("capabilities"))
+                if isinstance(capability, dict)
+            ],
             "levelDescriptions": [
                 {
                     "level": level["id"],
@@ -2534,11 +2793,18 @@ def _legacy_import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str,
             "tool": row.get("toolLevel"),
             "data": row.get("dataLevel"),
         }
+        allowed_levels = set(_allowed_levels_for_template_item(template, valid_item_by_id.get(item_id, {})))
         if is_applicable and any(maturity_level_index(value) is None for value in elements.values()):
             row_errors.append({"row": row_number, "itemInstanceId": item_id, "code": "dimension_level_invalid", "message": "适用项必须填写四个有效成熟度等级。"})
             continue
+        if is_applicable and any(_normalized_level(value) not in allowed_levels for value in elements.values()):
+            row_errors.append({"row": row_number, "itemInstanceId": item_id, "code": "dimension_level_out_of_range", "message": f"适用项评分超出当前能力允许范围（{'、'.join(sorted(allowed_levels))}）。"})
+            continue
         if is_applicable and maturity_level_index(row.get("targetLevel")) is None:
             row_errors.append({"row": row_number, "itemInstanceId": item_id, "code": "target_incomplete", "message": "适用项必须填写目标等级；评估说明为可选。"})
+            continue
+        if is_applicable and _normalized_level(row.get("targetLevel")) not in allowed_levels:
+            row_errors.append({"row": row_number, "itemInstanceId": item_id, "code": "target_level_out_of_range", "message": f"适用项目标超出当前能力允许范围（{'、'.join(sorted(allowed_levels))}）。"})
             continue
         target_index = maturity_level_index(row.get("targetLevel")) if is_applicable else None
         current_dimension_indices = {
@@ -2743,9 +3009,26 @@ def import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
             if invalid_dimensions:
                 row_errors.append({"row": row["row"], "itemInstanceId": expected["itemId"], "code": "dimension_level_invalid", "message": f"适用项必须填写有效的 L1—L5 四维评分：{'、'.join(invalid_dimensions)}。"})
                 continue
+            allowed_levels = set(_allowed_levels_for_template_item(template, valid_items.get(expected["itemId"], {})))
+            out_of_range_dimensions = [
+                ELEMENT_LABELS[key_name]
+                for key_name, value in normalized_elements.items()
+                if value and value not in allowed_levels
+            ]
+            if out_of_range_dimensions:
+                row_errors.append({"row": row["row"], "itemInstanceId": expected["itemId"], "code": "dimension_level_out_of_range", "message": f"适用项评分超出当前能力允许范围（{'、'.join(sorted(allowed_levels))}）：{'、'.join(out_of_range_dimensions)}。"})
+                continue
             invalid_targets = [ELEMENT_LABELS[key_name] for key_name, value in target_elements.items() if value is None]
             if invalid_targets:
                 row_errors.append({"row": row["row"], "itemInstanceId": expected["itemId"], "code": "target_incomplete", "message": f"适用项必须填写有效的 L1—L5 四维目标：{'、'.join(invalid_targets)}。"})
+                continue
+            out_of_range_targets = [
+                ELEMENT_LABELS[key_name]
+                for key_name, value in target_elements.items()
+                if value and value not in allowed_levels
+            ]
+            if out_of_range_targets:
+                row_errors.append({"row": row["row"], "itemInstanceId": expected["itemId"], "code": "target_level_out_of_range", "message": f"适用项目标超出当前能力允许范围（{'、'.join(sorted(allowed_levels))}）：{'、'.join(out_of_range_targets)}。"})
                 continue
             target_conflict_dimensions = [
                 f"{ELEMENT_LABELS[key_name]}（当前 {normalized_elements[key_name]}，目标 {target_elements[key_name]}）"

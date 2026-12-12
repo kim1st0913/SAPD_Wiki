@@ -6,6 +6,17 @@ data/database/
 data/previews/
 data/exports/
 data/maturity/
+data/mcp/
+/data/user/
+/data/import/
+
+# Local review, agent handoffs and non-distributable source assets
+/.handoff/
+/artifacts/
+/docs/05-archive/current-state-history/local/
+/docs/05-archive/progress-history/local/
+/frontend/capability-browser/generated/branchOfficeBasemap.drawio
+/frontend/capability-browser/generated/branchOfficeBasemap.svg
 
 # Local databases and backups
 *.db
@@ -56,6 +67,8 @@ src/*.egg-info/
 .venv/
 .venv-local-mcp-web/
 venv/
+
+.finesse/
 
 # OS and editor files
 .DS_Store

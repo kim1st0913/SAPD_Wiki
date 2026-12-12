@@ -63,6 +63,8 @@
 
 成熟度联动维护口径：后续凡修改成熟度业务规则、评分流程、模板结构、页面信息架构、交互控件、视觉布局或验收规则，必须在同一任务中同步更新本文件、`maturity-assessment-v2-1-complete-frontend-design-2026-07-12.md` 和 `SAPD_成熟度评估业务设计_V2.1_20260712.md`。本文件只记录成熟度变更对全工程布局、控件、密度、状态与共享组件的影响，不替代成熟度页面实现规格或业务设计。
 
+2026-09-20 成熟度耐久交互联动记录：本轮仅收紧 L2 评分依据的重复标签、现状 / 目标面板的层层外框与大间距，并修复成熟度本地持久层的可重建结果缓存重复写入及成功后错误反馈残留；继续复用全局 Apple Shell 的既有密度、状态和输入样式。L2 四维聚合、统一设置的有效评分来源、模板结构、正式数据和用户库边界均未改变。
+
 维护入口：`frontend/design-handoff/implementation-specs/`。当全站页面完成统一改造并由全局设计基线承接全部稳定规则后，本文件转为历史交接材料。
 
 ## 1. 本轮目标与边界
@@ -676,6 +678,13 @@ P1 每完成一个页面族，就执行该页面轻量 smoke、字段边界、�
 - 稳定截图证据已覆盖能力关系、LC-AP、能力字典、指南、成熟度项目列表和成熟度评分页；其余页面在运行态完成结构检查。
 - 应用内浏览器对部分半透明顶栏生成黑块截图伪影；这些截图被拒绝，黑块未作为产品问题或设计结论。
 - 参考原则来自 [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials)、[Apple Sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[SAP Fiori Flexible Column Layout](https://experience.sap.com/fiori-design-web/flexible-column-layout/)、[SAP Fiori Toolbar](https://experience.sap.com/fiori-design-web/toolbar-overview/)、[SAP Fiori Table](https://experience.sap.com/fiori-design-web/table-overview/) 和 [Carbon Data Table](https://carbondesignsystem.com/components/data-table/usage/)。外部参考只用于验证交互与信息架构原则，不覆盖 SAPD Wiki 的既有业务、字段和数据契约。
+
+## 2026-09-19 成熟度 V1.6 运行联动记录
+
+- V1.6 的 32 个 L2 能力范围和 158 条四维等级依据由 `src/sapd_wiki/maturity_v16_rubric.py` 作为可打包轻量资源提供；共享前端只消费 maturity API projection，不解析业务 Markdown。
+- 评分矩阵优先消费标准 scoreItem 的 `assessmentRubricEntries`（所属 L2 专用依据）和 `allowedLevels`；旧 `rubricEntries` 仅保留兼容回退，未知自定义对象继续使用通用 Rubric。页面不并列展示冲突权威。
+- 范围字段随标准模板、固定模板复制 / 恢复和 JSON/XLSX 交换传递；单项、批量、保存恢复和导入共同服从现状 / 目标范围与目标不低于现状规则。此联动不新增页面入口或报告功能。
+- 指南 HTML 的源码静态入口与 AppShell 下载版本同步到 V1.6；正式 content owner 资产仍按既有发布流程由验收阶段单独核对，不改打包脚本、不绕过资产保护。
 
 ## 13. 运行面影响
 
@@ -1753,3 +1762,9 @@ P1 每完成一个页面族，就执行该页面轻量 smoke、字段边界、�
   适用性和证据；清空目标清除目标维度评分、目标维度说明与 legacy 目标字段，保留当前评分、适用性和证据。现有目标不低于当前等边界和
   `scoreEntries` 持久化路径保持不变，兄弟 L2 与 FOCUS 旧入口不受影响。
 - 本扩展仅影响成熟度 shared frontend 的交互呈现与状态写入，不新增接口，不改变评分聚合、后端计算、正式数据库、模板资产或用户库。
+
+## 49. V1.6 L2 评分依据与批量动作连续工作区（2026-09-20）
+
+- L2 统计面板之后连续放置复用评估点现状 / 目标样式的四维矩阵；每个维度一行、当前与目标并排，各格只展示该维度所选等级的 V1.6 Rubric 与可选说明，不再保留单等级拼接四条原文的大面板。
+- 四维矩阵只维护当前 L2 的草稿；既有“下级评估设置”按钮是唯一批量写入入口。显式统一设置后按维度写入当前能力的适用下级 `scoreEntries`，保留适用过滤、N/A 扫描、当前 / 目标独立清空与逐维目标边界；下级评分可继续单独调整，L2 结果仍由下级汇总。
+- 这是 shared frontend 的最小渲染与事件适配，不新增 L2 评分记录、评分粒度、接口、种子、数据模型、后端计算或 FOCUS 旧入口行为；31 个 L1—L5 与 T-OF.AT L3—L5 / N/A 的 V1.6 范围继续由当前能力字段决定。

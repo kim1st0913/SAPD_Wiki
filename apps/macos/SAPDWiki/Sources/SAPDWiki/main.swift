@@ -6,7 +6,7 @@ import WebKit
 
 private let bundleIdentifier = "com.sapd.wiki.macos"
 private let appDisplayName = "SAPD Wiki"
-private let fallbackDisplayVersion = "0.4.2"
+private let fallbackDisplayVersion = "0.4.3"
 private let wrapperLogName = "app-wrapper.log"
 private let runtimeFingerprintName = ".sapd-runtime-fingerprint"
 private let backendGracefulShutdownTimeout: TimeInterval = 12.0
@@ -1295,14 +1295,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         process.executableURL = backendURL
         process.currentDirectoryURL = runtimeRoot
         process.arguments = ["--bundle-root", runtimeRoot.path, "--no-browser"]
-        let keychainRepairHelper = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/SAPDWikiKeychainRepair")
-        guard FileManager.default.isExecutableFile(atPath: keychainRepairHelper.path) else {
-            throw RuntimeError("SAPDWikiKeychainRepair is missing or not executable.")
-        }
-        var environment = ProcessInfo.processInfo.environment
-        environment["SAPD_WIKI_KEYCHAIN_ACCESS_HELPER"] = keychainRepairHelper.path
-        process.environment = environment
 
         let logsRoot = runtimeRoot.appendingPathComponent("logs", isDirectory: true)
         try FileManager.default.createDirectory(at: logsRoot, withIntermediateDirectories: true)

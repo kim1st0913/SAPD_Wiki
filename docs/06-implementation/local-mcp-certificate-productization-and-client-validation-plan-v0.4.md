@@ -12,6 +12,8 @@
 
 > 本计划最初用于修正 B5 之后的执行顺序；截至 2026-07-26，C0 与当前 Codex C1 Web 闭环已经完成。后续 D1–F 仍需按平台范围单独授权。本次新增的 G 只登记未来协议升级门禁，不授权依赖升级、App 修改、系统信任写入、打包、push 或发布。
 
+> **2026-09-20 退役声明：** 本计划面向的稳定证书、TLS、OAuth、Keychain / DPAPI 和客户端矩阵路线已退役，不再是当前执行计划。当前实现和验收合同见 [`docs/01-architecture/contracts/mcp/loopback-http-v2/README.md`](../01-architecture/contracts/mcp/loopback-http-v2/README.md)；保留本文件用于历史决策追踪，不应据此新增系统信任或凭据写入。
+
 ---
 
 ## 1. 调整结论

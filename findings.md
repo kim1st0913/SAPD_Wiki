@@ -4,6 +4,47 @@
 
 ## 当前关键决策
 
+- 2026-12-12 版本核对。0.4.2 桌面包按[打包手册](docs/09-delivery/desktop-packaging-runbook.md)冻结。开发版 0.4.3 以 9 月 20 日最后确认的操作为准。L2 适用性在能力摘要保留一处，当前和目标各有四维“统一设置”和“清空已选”。关注点评分不显示下级统一设置。下级单独调整后，L2 回显结果并锁定对应侧的普通编辑。旧版独立滑块和关注点批量入口仅作历史记录。
+- 9 月 9 日全能力雷达修复已进入 0.4.2。结果和报告从雷达剔除全不适用能力，部分适用能力仍保留，未评分不按零分处理。能力明细保留完整集合。此规则和 L2 页面“归属关注点雷达图”的未评分留空是两种不同的展示口径。
+
+- 2026-10-26 方法供给保留来源绑定修订、部分覆盖与发布前语义批准，非生产pending测试不需要正式内容批准。实际原生首答已跑，但Search第一的方法单元未采用、290.986秒未达标。`Tool.run(convert_result=False)`绕过SDK输出验证，遗漏TypedDict可选字段会在真正序列化时丢失；已补method_unit声明，以唯一HTTP检查前失败/后通过证明修复。Chat实际正文接收此证据，但摘要恢复不证明Agent采用或性能改善；准确性只分项接收，不追认整体验收。详见[实际验收与证据](artifacts/method-unit-pilot-20261026/native-acceptance-20261026.md)。
+
+- 2026-10-21 LC-DT时效复验仅完成一次用户授权的同模型配置观察：`gpt-6-luna/max → high`后观察到本题首个范围事实为25.976秒（达到30秒工程目标），具体策略事实随final交付，完整final在182.357秒结束（超过180秒2.357）；首答方法仍部分接收，整体不完整通过。既有16个响应入口的首公开事件窗口并集219.076秒、原生等待并集2.677秒支持把主要等待定位于客户端/模型响应边界，但不能拆成纯推理，也不证明生产代码故障。82.455秒下降不是受控因果或稳定SLO。high不升为默认；按授权停止，不自动再试。30/180仍是工程目标而非已证SLO。见[本轮验收](artifacts/mcp-agent-usability-v12/lcdt-latency-20261021/acceptance.md)。
+
+- 2026-10-20后续授权完成一次LC-DT加工/使用访问控制原生咨询：使用省略`view`的默认`relations`；首次有效反馈44.318秒，具体策略反馈112.443秒，完整final 264.812秒，30/180秒均未达。原首答部分接收，依据本轮收到的第28页原图补正后本例交付接收；19次调用0错误和2.677秒等待并集不能定位时效根因。该证据只支持需人工复核、无时效承诺的限定辅助咨询；不验证非L2 business或全LC-DT。WorkBuddy、M5、整体默认迁移及App/DMG发布不变，v10.1与默认relations保留。见[本轮验收](artifacts/mcp-agent-usability-v12/lcdt-native-20261020/acceptance.md)。
+
+- 2026-10-20 最终评审后已完成限定采用裁定与项目记录纠偏：本机Codex原生MCP可选business路径具备限定日常使用基础；只适用于已验配置、任务链路及原图/有界资源证据，整体V1.2仍部分完成。项目记录问题不等同已定位生产代码故障；目前无已举证未修复的生产代码故障证据，但不据此断言代码无其他缺陷。LC-DT及非L2/特定视觉能力保留条件触发；WorkBuddy、M5性能对照、默认迁移、跨端与发布暂缓。见[采用说明](artifacts/mcp-agent-usability-v12/closure-20261020/adoption-boundary.md)及[最终评审和处置](artifacts/mcp-agent-usability-v12/main-acceptance.md)。
+
+- 2026-10-20 MCP按用户调整后的Codex本机范围结项：原生business可选路径依据已接收首答、图像和有界资源证据接收可用，不依赖仓库helper；v10.1及默认relations不变。WorkBuddy由用户暂缓、未验证，不再阻断本次限定收口；不将单题达标提升为稳定SLO或全客户端通过，M5/默认迁移/发布保持暂缓。当前无新增测试或优化队列。结项 `artifacts/mcp-agent-usability-v12/closure-20261020/acceptance.md`；下条为此前执行事实。
+
+- 2026-10-20 MCP原生路径不依赖仓库helper，旧v10.1保留且默认不切。C1在隔离真实sidecar的1+4请求资源验收通过：采样峰值119.125MiB/增量14.6875MiB；原始KiB与MiB显示勘误分别保留。资源HTTP/SDK成功不能替代跨客户端证据：WorkBuddy本轮发题前因CUA窗口访问noWindowsAvailable停止，0业务查询，D仍未验，不能推断MCP不兼容。证据 `artifacts/mcp-agent-usability-v12/closure-20261020/acceptance.json`。
+
+- 2026-10-16 交付形式由用户要求决定：未要求文档时必须聊天完整交付，不能靠文档链接、减少正文或取消明确字数检查换取提速。正文和最终回复两个请求窗口只能说明时间分布，不能单独证明重复生成是根因。能力任务入口与 L2 目录粒度分开：原生“身份认证”capability-only 为0，混合 capability/focus 返回正式 focus 及明确父能力；任务匹配可包含 focus，再按真实 hierarchy.parent/Related anchor 定位，禁止截码猜父级或为测试题堆别名。证据 `artifacts/mcp-consumption-redesign-20261015/main-v4-diagnostic.json`，这仍非端到端速度通过。
+
+- 2026-10-16 已确认用户在原C2期间切换/重连网络；登记后续验两组无记录重试，但新103.105s仍未早于旧98.531s。新减少2次模型请求、2次本地阅读及26.7%展示文本，是已观察到的机制收益，不等于端到端收益：正文/最终回复请求窗口51.045s对37.368s，网络、队列、推理、序列化尚不能细分。旧答案存在relation_ref与关注点/流程错配，正确原生行早已返回；不得补改数据库或将错误首答当成功速度基线。无变化重跑、继续加helper或减去异常时间都不能代替验收。变更长文交付形态需要用户决定；未批准前不将文件链接替换聊天全文。证据 `artifacts/mcp-consumption-redesign-20261015/main-v3-acceptance.json#C2_network_recovery`。
+- 2026-10-16 MCP消费优化必须把模型连接故障与本地查询/阅读成本分开：v3 C2旧组1212.171s中原生等待仅3.289s，保留日志明确7次重试和WS→HTTP回退。不能把新287.174s与此作有效提速对照，也不能凭未记录错误把新组210.995s最终请求窗口断言为纯推理或同类网络故障。采集请求边界必须覆盖HTTP和WS重连尝试，次数需注明含重试；本轮旧计数9被全路径28次替代，不重写原日志或凭猜测减去异常时间。证据 `artifacts/mcp-consumption-redesign-20261015/native-v3-c2-baseline/main-transport-evidence.json`。
+- 2026-10-16 消费层局部重构的限定验收：v3已保留完整原生数据、实际原图、来源和正式多路径，采集与展示分离，空搜索/类别选择/准备审计契约明确；24项机制检查及C1/C2首答内容接收，但三个最终版本的可比速度样本尚未完成，不接入日常默认。候选hash、四首答、正文一致性、原图和失败边界见 `artifacts/mcp-consumption-redesign-20261015/main-v3-acceptance.json`；实际快一题不是全局性能保证，连接故障也不是继续改SAPD服务端的依据。
+
+- 2026-10-10消费模板的有限批次数不等于有限内容：完整C1首次业务内容接受，却514.423秒/首事实72.079秒；代码重复5次可消减，改成会话可信代码复用后限定DT仍914.727秒/39.494秒且漏交，不能将模板/medium当默认提速方案。实际DT仍显示候选行整个business_metadata并无筛选反查，应按问题选字段/类型而不是添加服务端设计；数据逐值一致、实际操作组可核对不替代首答与效率验收。DT原始S4缺/晚S3保留不可补造。显示管道把原生2400×1350缩放成2048×1152时SHA/字节可变，须保持原生源hash并核对实际画面，不能据此误报源件或库变更。报告 `artifacts/mcp-consumption-execution-20261010/main-report.md`，当前候选及失败保留，整体不放行。
+
+- 2026-10-10一次用户授权完整C1 gpt-6-luna/medium对照：与max相同27调用/完整数据，237.636秒比414.176秒少42.6%，但首事实仍124.682秒且首答需43.327秒零查询补正，不能把更快和数据取齐视为首次交付质量/整体效率通过。图像块被保存却只显示structuredContent可导致“接口没图”的错误归因；本轮4图实际已返且补正转发一致。并行阶段/资料在S1完成，晚S2/S3标记虽总和闭合也不能代表业务阶段耗时；保留原始口径，不猜测重分段。当前无新增服务端改造证据，medium只是一次候选，禁止从单样本推全案例或长期模型结论。证据 `artifacts/mcp-closeout-20261010/medium-comparison.md`。
+
+- 2026-10-10消费端“取齐”与“首次交付”分开验收：方法页已从摘要定位后不再收全文档目录，不做仅确认空定义的额外Detail；最终按用户答案段落的内容/应用核对，不能仅以store计数替代，需计时任务提前标记S4。仅AGENTS三条增量/当前dirty精确备份后，完整C1-R227调用0错保持85关系/112字段/36活动及原图，首次项目应用通过；但414.176秒及首事实122.583秒未提速，不把少调用/单轮内容通过当效率或长期稳定。见closeout报告/consumption-r2备份。当前无证据支持新增服务端缓存/索引/接口；已完成限定优化后停止无目的复跑，改变固定max需用户选择。
+- 2026-10-10 可选原生附图的合法超预算情况不得阻断文本Detail：仍保留768KiB预算及owner/role/hash/mime/实际字节一致性边界，在元数据校验通过且超预算时不读取图字节、完整structuredContent及明确提示继续返回，其他契约冲突仍拒绝。overview4159313字节原因已隔离，区域及PDF页实际原生E2E通过；未登记图不自动生成/关联。当前主控与指定执行目录已有新参数并实际附图，不宣称归档旧客户端都同步或内部刷新机制已修。三库只读备份及原库哈希、五身份、旧客户端/审计主键保全；来源权威沿用数据库。见 `artifacts/mcp-closeout-20261010/report.md`。限定内容通过不代表首答稳定、全库视觉或效率通过；当前gpt-6-luna/max完整C1仍369秒并有零查询补交，不增加无证据服务器改造。
+- 2026-10-03 来源正文覆盖与内部审阅分离：保留原图可见前缀时，接口必须向调用方声明局部覆盖和受控限制标记；仅在内部review_notes记录截断不足以防止把前缀当完整定义。新增元数据仅表达声明区域及覆盖状态，不开放任意审阅原文/本地路径，不将限制说明索引为业务正文。没有覆盖声明的历史条目不得默认为整页完整；具体实现与稳定加载须另有验收证据。
+- 2026-10-03 MCP Web 审计保全：用户已批准调整自动淘汰策略，Web supervisor/sidecar 及其重建路径不再自动按30天/100条/20MiB删除审计，正常追加与分页继续。存储计数和页面显示范围分离，以 `auto_prune_audit=false` 声明；显式清理不自动执行。独立隔离105条旧记录与真实子进程启动保全已通过，稳定加载状态另见compact执行报告，不以本决定替代运行证据；不恢复旧历史，不写业务库。长期审计空间会增长，后续清理需独立授权与备份。
+- 2026-10-02 MCP 运行状态防丢失：稳定 Web 的连接/审计状态不得存放在退出自动清理的临时目录，也不得静默混用另一 App 的身份目录。停服/重启前必须先完成控制 SQLite 一致性备份、身份材料保护与恢复可用性核验；无法确认实际目录或备份核验失败时不得发送停止信号。事故中业务三库/两包 hash 未变，用户已决定先不恢复旧 74 审计/48 客户端登记历史，继续恢复服务；历史缺口必须如实保留。实现与验收状态见 compact 报告 29.9，不以本决定代替测试证据。
+- 2026-09-21 MCP 最后收口：保持基础知识、五工具、本地匿名 28775，不开放用户业务数据，不加 overview/context 参数或兼容层。有限正式 focus 展开、formal output schema、连接列表 100 条门槛和并发即 429 的遗留问题已修复；连接/隐私/审计模块复用，历史连接保留。HTTP 与独立代码验收通过，但原生代理仍重复查询且漏项；新子任务可见目录仍比最后服务补丁旧，必须核对真实工具说明，不能用新建任务代替重连。自动操作 Codex 设置不可用，需用户刷新连接后完成原题/生成题端到端验收。源码/HTTP 毫秒指标不替代用户可见 30 秒/90 秒门槛；详见 compact 报告第 14 节。
+- 2026-09-21 Relationship 紧凑结果保留对端摘要、正式多路径和全量分类；默认/最大 60，框架控制项按唯一目标引用计数，与关系数/关注点数分开。Codex 原生可读取单份 structuredContent，135 项可三页取全；但 SAPD 服务重载不等于 Codex 当前工具目录刷新，实测仍见旧 30/15 说明。接口验收与自主业务问答效率验收必须分开，不能将工具毫秒耗时当最终回答时间；证据见 `docs/06-implementation/mcp-relationship-compact-execution-report-2026-09-21.md`。
+- 2026-09-21 MCP 查询可用性收敛沿用现有五工具和只读正式库：比较口径统一为 NFKC / 大小写 / 空白，正文命中返回真实摘录；关系页同时声明完整匹配集、当前页覆盖和框架汇总。标准控制映射唯一 owner 是 `standard_control.metadata_json.related_capability_focus`，成熟度查询只投影 `maturity_v16_rubric.py` 的 V1.6 运行时规则；旧 V2 资料只标历史参考。正式库、原始来源和用户库保持只读，真实 Codex / WorkBuddy 客户端刷新仍需主控验收。
+
+- 2026-09-20 MCP 当前合同切换为单一回环 HTTP：产品唯一地址是
+  `http://127.0.0.1:28775/mcp`，使用 MCP SDK 标准 Streamable HTTP、匿名访问和五个只读知识工具。
+  专用依赖环境已真实验证 `initialize`、`tools/list`、五个 `tools/call`、错误 Origin `403`、supervisor
+  生命周期和固定端口冲突；Web 设置页启动后 `search_knowledge("访问控制")` 返回正式知识 `T-AS.IA` /
+  `T-PD.AC`。App / backend 仍保留用户库隔离、主 Web 会话保护和响应敏感字段过滤。
+  真实 Codex、WorkBuddy、macOS App、Windows 安装包和目标客户端兼容性仍需单独 UAT。
+
 - 2026-08-25 stable 5173 的健康合同必须覆盖当前已启用的 candidate-only 知识模块，不能只检查
   首页、通用 health 和旧 Batch 1 projection。安全运行候选通过显式 Runtime 配置绑定到持久候选
   目录；启动前校验候选 SHA，启动后校验 `/api/v1/security-operations` 返回同一 digest。隔离
@@ -184,9 +225,10 @@
 | 导入审批与中间数据生命周期 | approve 只能从 `reviewing` 原子进入且同一 job 只允许一次；来源引用按完整证据键幂等复用；业务验收后使用默认 dry-run、显式 apply 和正式库写授权的按 job finalize 命令清理 staging / review；恢复包具备可协调状态；未显式传 job ID 的正式导出只选择最新 approved 任务。实现与临时库验收已完成，`OI-198` 于2026-07-27自动关闭；不追溯清理历史重复证据 | `docs/03-import-etl/import-approval-idempotency-and-retention-contract.md`, `docs/05-archive/open-issues-history/2026-07.md` |
 | 知识内容增量发布 | T0—T6 的受控发布已封装为 release-id 驱动的 prepare/build/verify/apply/accept/rollback。输入使用run-scoped不可变快照；双库apply/rollback受global lock、durable journal、hash CAS和恢复包保护；删除必须提供精确ref审批，MCP五工具证据必须绑定release、双库、runtime、授权client和时间窗口。当前真实基线只完成双次幂等build与verify=`gated`，没有正式apply或accept | `config/content-release-manifest.v2.json`, `scripts/publish_content_release.py`, `scripts/audit_content_formal_t6.py` |
 | 来源追踪 | 知识对象和关系必须保留来源文件、位置、hash 和导入任务 | `docs/06-implementation/local-data-layout.md` |
-| 桌面交付模型 | macOS 在正式 Mac 主工作区本地生成 DMG；Windows 由私有 Runner 按公开 `main` 精确 SHA 和批准 Delivery Data 生成 `Setup.exe`；两端只携带受控基础数据和空用户库模板 | `docs/09-delivery/desktop-packaging-runbook.md`, `docs/06-implementation/local-data-layout.md` |
-| 当前桌面交付路线 | macOS 使用原生 App + 本地主工作区 DMG；Windows 使用 Electron + Python sidecar，并由私有 GitHub Windows Runner 把公开 `main` 精确 SHA 与私有不可变 Delivery Data 组合为 NSIS `Setup.exe`。两个平台都只携带受控只读双库和空用户库模板，真实用户库始终留在用户数据目录 | `docs/09-delivery/desktop-packaging-runbook.md`, `docs/09-delivery/mac-dmg-browser-parity-contract.md`, `docs/09-delivery/windows-github-installer-migration-plan-2026-07-27.md` |
-| 历史 ZIP alpha / Tauri 预研 | ZIP alpha、backend-only Windows CI、Mac 手工组装 Windows 安装器和 Tauri 预研已被当前 DMG / 私有 Windows Runner 路线替代；脚本可继续作为 Runtime 诊断或历史工具，但相关文档只从归档入口读取，不再指导生产发布 | `docs/05-archive/delivery-retired-2026-07/`, `docs/05-archive/README.md` |
+| 桌面交付模型 | macOS 在正式 Mac 主工作区本地生成 DMG；Windows 由 `scripts/package_windows_local.py` 在用户明确要求后，以当前源码和正式本地只读数据生成一个扁平 x64 no-license ZIP；两端只携带受控基础数据和空用户库模板 | `docs/09-delivery/desktop-packaging-runbook.md`, `docs/06-implementation/local-data-layout.md` |
+| 当前桌面交付路线 | macOS 使用原生 App + 本地主工作区 DMG；Windows 使用 Electron + Python sidecar，由 `scripts/package_windows_local.py` 复用匹配 backend 输入的缓存或同源云产物，必要时本次最多一次前台 backend 构建，再把当前源码、正式本地数据和空用户库模板合为唯一 ZIP。旧 NSIS、私有 Delivery Data 和私有整包 Runner 只作历史记录，真实用户库始终留在用户数据目录 | `docs/09-delivery/desktop-packaging-runbook.md`, `docs/09-delivery/packaging-directory-map.md` |
+| 历史 ZIP alpha / Tauri 预研 | 旧 ZIP alpha、Tauri 预研、Mac 手工组装 Windows 安装器和私有 NSIS 流程只保留历史记录；当前 Windows ZIP 由 `scripts/package_windows_local.py` 负责，旧脚本不指导当前生产操作 | `docs/05-archive/delivery-retired-2026-07/`, `docs/05-archive/README.md` |
+| Windows backend workflow 状态 | 工作树 `windows-code-bundle.yml` 已改为单 Windows backend job / 20 分钟 / Artifact 保留 1 天，尚未 push；远端仍是旧 Windows 60 分钟 + Ubuntu attest 10 分钟配置。近期成功 job 约 159—181 秒；当前入口不 schedule、watch 或自动重试，完整 ZIP 和正式数据不上传 GitHub | `docs/09-delivery/desktop-packaging-runbook.md`, `docs/09-delivery/packaging-directory-map.md` |
 | Delivery Bundle 1.0 设计沟通边界 | 设计团队先聚焦首次启动准备态、初始化失败 / 修复、本地数据状态、升级提示和 zip 用户说明；不设计登录、导入、数据库选择器、ETL 配置器或开发者控制台 | `frontend/design-handoff/implementation-specs/delivery-bundle-1.0-design-brief-2026-05-28.md` |
 | 问题与文档管理 | 小修、小 bug 和一次性排查默认直接修复，不新增文档、不新建 `OI`；只有全局契约、数据 / 审计 / 安全边界、中高严重性、无法本轮闭环或需要用户判断 / 验收的问题才进入 `open-issues.md`；新文档必须有读者、长期用途、索引和退役条件 | `AGENTS.md`, `docs/07-governance/governance-index.md`, `docs/06-implementation/open-issues.md` |
 | 设计文档治理 | 设计文档按用途分层管理：`docs/04-frontend/` 放信息架构 / brief，`docs/06-implementation/frontend-*` 放全局设计基线和跨页契约，`frontend/design-handoff/implementation-specs/` 是唯一页面实现规格入口，`stitch-*` 只作 reference。小 UI 修复、文案和局部样式不新增设计文档 | `docs/README.md`, `docs/07-governance/governance-index.md`, `frontend/design-handoff/README.md` |
@@ -202,8 +244,8 @@
 | P1-6 指南样式所有权 | 指南源 HTML 是正文样式唯一所有者，并自行处理 `embed=1`；App 只提供目录和隔离 iframe 两层，不得从父页面注入 iframe 正文 CSS。文档封面控制在 160—220px，章节锚点必须保持稳定 | `config/frontend-p1-6-guide-reading.json`, `audit_frontend_p1_6_guide_reading_contract.mjs`, `p1-guide-reading.css` |
 | P0-3 能力图谱碰撞治理 | 2026-07-14 已按用户裁定完整回退并暂停。根因不是某个坐标，而是专项审计只覆盖少量黄金对象 / 合成压力图，未把全部 91 个关注点的真实关系输入、UUID 禁显、控制语义和页面人工可读性作为同一验收面；因此“局部指标通过”不能宣称全局治理完成。回退恢复三项冻结运行文件并移除控制器、视图策略、配置、专项审计和测试挂钩；旧版碰撞保留为 `OI-138` 已知限制。若未来重启，必须先建立全量真实输入与业务控制契约，不得继续局部坐标补丁 | `frontend-global-optimization-plan-2026-07-11.md`, `design-qa.md`, `OI-138`, `data/exports/worker-verify/frontend-p0-3-collision-governance/20260714T021947Z/rollback-manifest.md` |
 | maturity 边界 | maturity 是主工程下独立模块；运行数据使用 `maturity_*`，不写入 `knowledge_items` | `docs/08-maturity/` |
-| SAPD 成熟度评估入口 | `/workbench/maturity/demo-project-001` 第十一轮继承项目概览的项目事实 / 评估进度 / 评估结果分层，并以 Codex Desktop 强度控件作为 Slider 比例真值：单项和批量滑块共用最大 `290px` 长、`30px` 厚轨道与 `34px` thumb。“下级评估设置”始终可打开；无评分时可统一应用，有任一自评 / 复核四维评分时只能确认清空，清空所有下级 SERVICE 的 `elements / reviewElements` 后才可重新统一设置。清空保留适用性、目标、理由、依据、证据和备注；评分、聚合、适用分母、对象粒度和正式数据不变 | `maturity-assessment-v2-1-complete-frontend-design-2026-07-12.md`, `frontend-global-optimization-plan-2026-07-11.md`, `SAPD_成熟度评估业务设计_V2.1_20260712.md`, `design-qa.md`, `OI-192` |
-| 成熟度评分输入粒度 | 关注点只承担对象定义与下级未评分时的一次性批量初始化，不展示由下级服务分数回写的关注点评级；下级已有任一评分后，必须先显式清空全部下级四维评分，才能再次统一初始化。安全技术服务评估点按四维逐项评分，结果计算仍由后端按既有聚合契约生成，前端不得把汇总结果改造成父级输入 | 用户 2026-07-14 第十一轮裁定、三份成熟度 V2.1 文档、`src/sapd_wiki/maturity.py` |
+| SAPD 成熟度评估入口（7 月历史，批量设置已于 9 月替换） | `/workbench/maturity/demo-project-001` 第十一轮继承项目概览的项目事实 / 评估进度 / 评估结果分层，并以 Codex Desktop 强度控件作为 Slider 比例真值：单项和批量滑块共用最大 `290px` 长、`30px` 厚轨道与 `34px` thumb。“下级评估设置”始终可打开；无评分时可统一应用，有任一自评 / 复核四维评分时只能确认清空，清空所有下级 SERVICE 的 `elements / reviewElements` 后才可重新统一设置。清空保留适用性、目标、理由、依据、证据和备注；评分、聚合、适用分母、对象粒度和正式数据不变 | `maturity-assessment-v2-1-complete-frontend-design-2026-07-12.md`, `frontend-global-optimization-plan-2026-07-11.md`, `SAPD_成熟度评估业务设计_V2.1_20260712.md`, `design-qa.md`, `OI-192` |
+| 成熟度评分输入粒度（7 月历史，批量设置已于 9 月替换） | 关注点只承担对象定义与下级未评分时的一次性批量初始化，不展示由下级服务分数回写的关注点评级；下级已有任一评分后，必须先显式清空全部下级四维评分，才能再次统一初始化。安全技术服务评估点按四维逐项评分，结果计算仍由后端按既有聚合契约生成，前端不得把汇总结果改造成父级输入 | 用户 2026-07-14 第十一轮裁定、三份成熟度 V2.1 文档、`src/sapd_wiki/maturity.py` |
 | 成熟度操作后跳顶根因 | 实际纵向滚动容器是重渲染区域内部的 `.maturity-v1-project-page`；旧 `captureRenderPosition()` 只保存 `model.root` 及其祖先，并把评分面板保存成即将被 `innerHTML` 替换的旧 DOM 节点，因而评分按钮触发重渲染后真实滚动容器回到 `0`。修复必须按稳定选择器重新获取新滚动容器并恢复 `scrollTop`，不能继续保存旧节点引用 | 应用内浏览器 1486×1058 修复前 `431 → 0`；修复后评分与适用性真实坐标点击前后及试算完成均为 `512.5`；`MaturityAssessmentWorkbench.js` |
 | 成熟度设计图人工评审基线 | 图 1 是结构与密度基线，图 2—9 是本轮必须关闭的验收差距。评估点列表与安全技术服务评估区必须是两个清晰区域；当前项显示蓝色状态，已完成项显示真实勾选状态；适用性用方框勾选；当前下级对象不用下拉；选中等级后只就地显示当前等级定义 | 用户 2026-07-13 九张截图、`frontend/capability-browser/components/MaturityAssessmentWorkbench.js`, `frontend/capability-browser/maturity-assessment-workbench.css`, `design-qa.md` |
 | 2026-07-12 项目计划队列 | `PLAN-MAT-WS` 已完成 V2.1 受控 demo 实现及 Web 回归，正式持久化与 DMG App 验收后置；`PLAN-STD-NICE` 仍为组织岗位设计的数据源前置，`PLAN-ORG-ROLE` 仍在计划池 | `task_plan.md`, `CURRENT_STATE.md` |

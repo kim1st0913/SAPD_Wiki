@@ -63,20 +63,12 @@
     maturityTemplateExport: "/api/v1/maturity/template/export",
     maturityTemplateImport: "/api/v1/maturity/template/import",
     mcpControlPanel: "/api/v1/mcp/control-panel",
-    mcpAudit: "/api/v1/mcp/audit",
     mcpStart: "/api/v1/mcp/actions/start",
     mcpStop: "/api/v1/mcp/actions/stop",
     mcpRetry: "/api/v1/mcp/actions/retry",
-    mcpUpdatePort: "/api/v1/mcp/settings/port",
     mcpCheck: "/api/v1/mcp/diagnostics/actions/check",
-    mcpAuthorizationAllow: "/api/v1/mcp/authorization/actions/allow",
-    mcpAuthorizationDeny: "/api/v1/mcp/authorization/actions/deny",
-    mcpRevokeClient: "/api/v1/mcp/clients/actions/revoke",
-    mcpClearAudit: "/api/v1/mcp/audit/actions/clear",
-    mcpPrepareCertificate: "/api/v1/mcp/certificate/actions/prepare",
-    mcpConfirmCertificate: "/api/v1/mcp/certificate/actions/confirm",
-    mcpPrepareReset: "/api/v1/mcp/reset/actions/prepare",
-    mcpConfirmWebReset: "/api/v1/mcp/reset/actions/confirm-web",
+    mcpConnections: "/api/v1/mcp/connections",
+    mcpAudit: "/api/v1/mcp/audit",
   };
 
   const API_FETCH_TIMEOUT_MS = 12000;
@@ -684,17 +676,17 @@
     }
   }
 
-  const MCP_CONTROL_CONTRACT_VERSION = "sapd-mcp-control-v1";
+  const MCP_CONTROL_CONTRACT_VERSION = "sapd-mcp-control-v2";
   const MCP_FORBIDDEN_RESPONSE_KEYS = [
     "token",
+    "tokens",
+    "secret",
+    "credential",
     "private_key",
     "passphrase",
-    "redirect_query",
     "absolute_path",
     "pid",
     "raw_logs",
-    "query",
-    "knowledge_content",
     "user_content",
   ];
 
@@ -702,15 +694,13 @@
     const messages = {
       STATE_VERSION_CONFLICT: "AI 集成状态已更新，页面将重新读取最新状态。",
       REQUEST_ID_REUSED: "本次操作标识已被使用，请重新发起操作。",
-      AUTH_REQUIRED: "当前操作需要本地会话授权。",
-      AUTH_DENIED: "当前环境未允许执行该操作。",
-      DESKTOP_CAPABILITY_REQUIRED: "该操作需要桌面应用。",
-      DESKTOP_APP_REQUIRED: "该操作需要桌面应用。",
-      REQUEST_TIMEOUT: "等待系统确认超时，请重新操作并在 macOS 提示中选择允许。",
+      PORT_IN_USE: "固定端口 28775 已被占用，请停止占用它的本地服务后重试。",
+      ACTION_REJECTED: "本地 MCP 服务拒绝了本次操作，请刷新状态后重试。",
+      REQUEST_TIMEOUT: "等待本地 MCP 服务响应超时，请重试。",
     };
     return messages[text(code).trim()] || (status === 403
-      ? "当前操作需要本地会话授权或桌面应用能力。"
-      : "AI 集成请求失败，请稍后重试或在桌面应用中检查服务。");
+      ? "当前页面没有可用的本地会话。"
+      : "AI 集成请求失败，请稍后重试或查看本地服务状态。");
   }
 
   function createMcpControlError(code, status, currentStateVersion = null) {
@@ -747,11 +737,24 @@
         Number.isInteger(payload.state_version)
         && payload.status && typeof payload.status === "object"
         && payload.settings && typeof payload.settings === "object"
-        && payload.certificate && typeof payload.certificate === "object"
-        && Array.isArray(payload.clients)
-        && payload.audit && typeof payload.audit === "object"
-        && payload.diagnostics && typeof payload.diagnostics === "object";
+        && payload.diagnostics && typeof payload.diagnostics === "object"
+        && Array.isArray(payload.recent_errors);
       if (!valid) throw createMcpControlError("CONTROL_PANEL_SCHEMA_MISMATCH", 502);
+    }
+    if (kind === "connections") {
+      if (!Number.isInteger(payload.state_version) || !Array.isArray(payload.data)) {
+        throw createMcpControlError("CONNECTIONS_SCHEMA_MISMATCH", 502);
+      }
+    }
+    if (kind === "audit-page") {
+      if (
+        !Number.isInteger(payload.state_version)
+        || !payload.data
+        || typeof payload.data !== "object"
+        || !Array.isArray(payload.data.recent_events)
+      ) {
+        throw createMcpControlError("AUDIT_SCHEMA_MISMATCH", 502);
+      }
     }
     return payload;
   }
@@ -760,7 +763,7 @@
     const health = await fetchRuntimeHealth();
     const headers = mutation ? { "Content-Type": "application/json" } : {};
     const sessionToken = text(health?.auth?.session_token).trim();
-    if (!sessionToken) throw createMcpControlError("AUTH_REQUIRED", 403);
+    if (!sessionToken) throw createMcpControlError("SESSION_REQUIRED", 403);
     headers["X-SAPD-Session-Token"] = sessionToken;
     return headers;
   }
@@ -800,8 +803,8 @@
         });
       }
       if (!response.ok) {
-        const code = payload?.error?.code || "MCP_CONTROL_ERROR";
-        throw createMcpControlError(code, response.status, payload?.error?.current_state_version);
+        const code = typeof payload?.error === "string" ? payload.error : payload?.error?.code || "MCP_CONTROL_ERROR";
+        throw createMcpControlError(code, response.status, payload?.current_state_version || payload?.error?.current_state_version);
       }
       return assertMcpControlPayload(payload, kind);
     } catch (error) {
@@ -810,7 +813,7 @@
     }
   }
 
-  function mcpMutationBody({ requestId, expectedStateVersion, ...extra } = {}) {
+  function mcpMutationBody({ requestId, expectedStateVersion } = {}) {
     const normalizedRequestId = text(requestId).trim();
     const normalizedStateVersion = Number(expectedStateVersion);
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(normalizedRequestId)) {
@@ -819,42 +822,9 @@
     if (!Number.isInteger(normalizedStateVersion) || normalizedStateVersion < 0) {
       throw createMcpControlError("INVALID_STATE_VERSION", 400);
     }
-    if (extra.client_id && !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(text(extra.client_id).trim())) {
-      throw createMcpControlError("INVALID_CLIENT_ID", 400);
-    }
-    if (
-      extra.authorization_request_id
-      && !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(text(extra.authorization_request_id).trim())
-    ) {
-      throw createMcpControlError("INVALID_AUTHORIZATION_REQUEST_ID", 400);
-    }
-    if (
-      Object.prototype.hasOwnProperty.call(extra, "configured_port")
-      && (
-        !Number.isInteger(Number(extra.configured_port))
-        || Number(extra.configured_port) < 1024
-        || Number(extra.configured_port) > 65535
-        || Number(extra.configured_port) === 5173
-      )
-    ) {
-      throw createMcpControlError("INVALID_PORT", 400);
-    }
-    if (
-      extra.action
-      && !["certificate_provision", "certificate_rotate", "certificate_repair_trust"].includes(text(extra.action).trim())
-    ) {
-      throw createMcpControlError("INVALID_CERTIFICATE_ACTION", 400);
-    }
-    if (
-      extra.confirmation_id
-      && !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(text(extra.confirmation_id).trim())
-    ) {
-      throw createMcpControlError("INVALID_CONFIRMATION_ID", 400);
-    }
     return JSON.stringify({
       request_id: normalizedRequestId,
       expected_state_version: normalizedStateVersion,
-      ...extra,
     });
   }
 
@@ -1747,9 +1717,18 @@
       return createEnvelope(await fetchMcpControlApi(API_PATHS.mcpControlPanel, { kind: "control-panel" }));
     },
 
+    async getMcpConnections() {
+      const payload = await fetchMcpControlApi(API_PATHS.mcpConnections, { kind: "connections" });
+      return createEnvelope(payload.data);
+    },
+
     async getMcpAuditPage(page = 1) {
-      const normalizedPage = Math.max(1, Number.parseInt(page, 10) || 1);
-      return createEnvelope(await fetchMcpControlApi(`${API_PATHS.mcpAudit}?page=${normalizedPage}`));
+      const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+      const query = new URLSearchParams({ page: String(safePage), page_size: "10" });
+      const payload = await fetchMcpControlApi(`${API_PATHS.mcpAudit}?${query.toString()}`, { kind: "audit-page" });
+      return createEnvelope(
+        payload.data,
+      );
     },
 
     async startMcpService(payload) {
@@ -1764,80 +1743,8 @@
       return createEnvelope(await runMcpMutation(API_PATHS.mcpRetry, payload));
     },
 
-    async updateMcpPort(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpUpdatePort, {
-        requestId: payload?.requestId,
-        expectedStateVersion: payload?.expectedStateVersion,
-        configured_port: Number(payload?.configuredPort),
-      }));
-    },
-
     async checkMcpService(payload) {
       return createEnvelope(await runMcpMutation(API_PATHS.mcpCheck, payload));
-    },
-
-    async decideMcpAuthorization(payload) {
-      const allow = payload?.decision === "allow";
-      return createEnvelope(await runMcpMutation(
-        allow ? API_PATHS.mcpAuthorizationAllow : API_PATHS.mcpAuthorizationDeny,
-        {
-          requestId: payload?.requestId,
-          expectedStateVersion: payload?.expectedStateVersion,
-          authorization_request_id: text(payload?.authorizationRequestId).trim(),
-        },
-      ));
-    },
-
-    async revokeMcpClient(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpRevokeClient, {
-        requestId: payload?.requestId,
-        expectedStateVersion: payload?.expectedStateVersion,
-        client_id: text(payload?.clientId).trim(),
-      }));
-    },
-
-    async clearMcpAudit(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpClearAudit, payload));
-    },
-
-    async prepareMcpCertificateAction(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpPrepareCertificate, {
-        requestId: payload?.requestId,
-        expectedStateVersion: payload?.expectedStateVersion,
-        action: text(payload?.action).trim(),
-      }));
-    },
-
-    async confirmMcpCertificateAction(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpConfirmCertificate, {
-        requestId: payload?.requestId,
-        expectedStateVersion: payload?.expectedStateVersion,
-        confirmation_id: text(payload?.confirmationId).trim(),
-      }, { timeoutMs: 150000 }));
-    },
-
-    async prepareMcpReset(payload) {
-      return createEnvelope(await runMcpMutation(API_PATHS.mcpPrepareReset, {
-        requestId: payload?.requestId,
-        expectedStateVersion: payload?.expectedStateVersion,
-        audit_disposition: payload?.clearAudit ? "clear" : "retain",
-      }));
-    },
-
-    async confirmMcpWebReset(payload) {
-      return createEnvelope(await runMcpMutation(
-        API_PATHS.mcpConfirmWebReset,
-        {
-          requestId: payload?.requestId,
-          expectedStateVersion: payload?.expectedStateVersion,
-          reset_id: text(payload?.resetId).trim(),
-          confirmation: "RESET",
-        },
-      ));
-    },
-
-    async confirmMcpReset() {
-      throw createMcpControlError("DESKTOP_CAPABILITY_REQUIRED", 428);
     },
 
     invalidatePackage(name) {

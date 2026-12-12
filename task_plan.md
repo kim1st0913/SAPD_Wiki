@@ -1,63 +1,34 @@
 # Task Plan: SAPD Wiki 当前主线
 
-> 状态：`active / 0.4.1 final candidate / OI-201 overview source-axis accepted`
+> 状态：已完成评估前置核对，待开展三线评估。全局 UI 首项为 Dashboard V7。能力知识图谱暂停。
 >
-> 更新日期：2026-09-17
+> 更新日期：2026-12-12
 
-## 当前目标
+## 当前任务与顺序
 
-把已完成的 Phase 2 Batch 1、Keychain 修复和成熟度优化收口为同一精确源码 SHA，并生成
-macOS no-license DMG 与 Windows Runtime / Setup 的共同 0.4.1 内测候选。
+详细核对和原始案例保留于本地 `artifacts/preflight-20261212/` 和 `artifacts/plan-review-20261212/`。下列三线排期替代原四线安排。
 
-## 当前门状态
+| 任务 | 状态 | 首批交付与依赖 |
+|---|---|---|
+| ① 未提交工作与评估基线 | 已完成 | 本地源码指纹 `e86f3fb90ce0`，包含 40 个新增文件。双库及前端数据单独核验。该快照供隔离评估，后续提交准备已修正 Windows 定向测试。 |
+| A · ④ 成熟度方案和代码 | 待开展，可并行 | 复现错误模板与解锁后导入的两类风险，提出有效评分规则。向 UI-01 提供全量项目状态分布和最近项目的独立口径。 |
+| B · ② MCP 效率与 ⑤ 数据结构 | 待开展，可并行 | 分别提交耗时拆分与查询计划、版本追溯建议。固定输入，分别评估现行链路、协议兼容和 SQL 调整。 |
+| C · 全局 UI 设计优化 | 待开展，可并行 | **UI-01 Dashboard V7 优先**。先按同一组模拟数据做两案对照，与 A 对齐后再评估真实数据接入。 |
+| ⑥ 能力知识图谱 OI-138 | 暂停 | 暂不做审查、采样、布局或改造。移出三线依赖和全局 UI 验收范围，待用户明确恢复。 |
 
-| 主线 | 状态 | 下一步 | 停止条件 |
-|---|---|---|---|
-| Git checkpoint | `ready_after_memory_slim` | Git 专用任务显式 stage 当前 30 个源码文件和本轮 3 个项目记忆文件，commit / push main | 数据边界、测试、文件清单或 main/origin 不满足即停止 |
-| Web / Phase 2 Batch 1 | `accepted` | 新 SHA 后复核 5173 guard 与 projection identity | 不修改正式库，不进入 Batch 2 |
-| macOS 0.4.1 | `previous_package_superseded` | 新 SHA 只构建 no-license，验收覆盖升级、Keychain、模板保存、高分辨率菜单、28776 | 不生成 license；实包失败不复用旧包冒充 |
-| Windows 0.4.1 | `delivery_r1_published / setup_missing` | 新 SHA 生成新的不可变 Delivery Data，触发私有 Runner，下载最终 Setup 本地副本 | 不复用 abcb6a7 manifest；未通过 Win10/11 UAT 不晋级 |
-| Phase 2 Batch 2 | `not_authorized` | Batch 1 三平台完成后请求用户决定 | 未授权不改 environment owner 或正式数据 |
-| OI-197 V3 Rubric | `proposal_ready` | 分批复核全局规则和争议对象 | 未获正式迁移授权不写 Rubric、评分规则或历史结果 |
+三线共用同一源码基线。并行编写在隔离副本进行，共享文件由单一负责人依次集成。本轮只提交开发基线，不启动发布、正式数据变更或正式首页替换。
 
-## 待主控编排的独立工作流
+## 全局 UI 设计优化
 
-| 工作流 | 状态 | 可安排范围 | 独立授权门 |
-|---|---|---|---|
-| OI-201 安全运行知识参考 | `detached_to_r2_demo / open_for_future_migration` | 审阅独立 Demo 的来源与迁移接缝；若重新纳入主线，另行授权并重做 formal freeze / apply、App / DMG 与 Windows 验收 | 主版本不提供该模块运行时入口；未授权不写正式库，不启动 App / DMG、Windows、commit / push、打包或发布 |
+沿用 [DESIGN.md](DESIGN.md)、[前端约束](frontend/capability-browser/AGENTS.md)和[全工程前端优化方案](frontend/design-handoff/implementation-specs/frontend-global-optimization-plan-2026-07-11.md)的设计基准。按以下顺序推进。
 
-执行依据与候选源文档已随独立 Demo 归档至 `demos/security-operations-r2/archive/`；可运行副本为
-`demos/security-operations-r2/`，提取前备份为
-`artifacts/security-operations-r2-extraction-backup-20260917/`。2026-09-17 已从主版本移除安全运行
-前端入口、专用 API / backend route、candidate 配置 / 脚本 / 数据包和专用测试；`viewModels.js` 的
-“安全运行类安全技术服务”正式业务分组保持不变。该工作流仍保持 open，仅用于未来迁移审阅；当前
-Demo 的 35 节点 / 35 边图谱、28 图示正文和 845 / 1280 / 1920 / 3440 视口证据不替代 App / DMG
-或 Windows 原生 UAT，也不改变当前 0.4.1 发布主线顺序。
+1. **UI-01 · Dashboard V7 重构**。先在独立原型上比较知识检索优先和续办工作优先两案，交付设计方案、案例取舍、数据字典及任务测评。Codex 自验并冻结版本，按双 Agent 交接流程交 AGY 独立审核。必要时由 AGY 在隔离副本优化或重设计，再由 Codex 复核。正式首页接入单独验收。
+2. **UI-02 · 共享设计规则**。从首页实证整理外壳、缩放、排版、颜色、密度、导航、状态和共享组件的差异。确认复用范围后再变更共享基准。
+3. **UI-03 · 按页面类型推广**。依次覆盖搜索与目录、表格、工作台、阅读页和设置。成熟度页面先接收 A 的业务结论。保留显式对象 ID、数据接口和既有评分归属。
+4. **UI-04 · 跨端验收**。逐页验证键盘焦点、缩放、窄屏与宽屏、空态和失败恢复。Web、macOS 与 Windows 各自记录证据。
 
-## 当前执行顺序
+## 执行边界
 
-1. 主控完成当前项目记忆压缩；Git 专用任务复跑治理、数据边界和定向门。
-2. 只 stage 授权源码与 `CURRENT_STATE.md / progress.md / task_plan.md`，创建一次 checkpoint，
-   push 后记录唯一完整 SHA。
-3. macOS 任务基于该 SHA 构建唯一 no-license DMG；不覆盖旧 DMG，记录 stamp、大小和 SHA-256。
-4. macOS 自动门通过后，执行状态保护的覆盖升级 UAT：旧证书 / OAuth 不变、权限修复可用、
-   模板保存错误分类正确、成熟度菜单完整、28776 五工具产生新 TOOL_CALL。
-5. Windows 任务基于同一 SHA 生成新的不可变 Delivery Data ID；私有 Runner 构建原生 backend、
-   Runtime 与 Setup，完成 manifest / TC-010 / Phase 2 / 空用户库 / Windows 10/11 验收。
-6. 将成功 Windows Release 下载至 `apps/electron/releases/0.4.1/`，核对远端与本地哈希。
-7. 更新最终进度；由用户决定是否进入 Phase 2 Batch 2 或继续 OI-197 业务复核。
-
-## 发布身份与目录
-
-- 当前旧 checkpoint：`abcb6a718cf83d3173b30411dfc5184ca9bf929a`。
-- 当前正式数据：base `188f20ef...cf3680`，content `adaa19bf...5bce6`。
-- macOS 最终目录：`apps/macos/SAPDWiki/dist/releases/0.4.1/no-license/`。
-- Windows 本地目录：`apps/electron/releases/0.4.1/`；远端事实源为私有不可变 Release。
-- 旧 `windows-data-20260812-phase2-batch1-r1` 与 Run 31561038164 仅保留为历史证据。
-
-## 保护边界
-
-- 不提交 `data/`、SQLite、源 Excel、DMG、Setup、ZIP、恢复包、生成底图或真实用户数据。
-- 不重置或覆盖当前 dirty，不使用 `git add .`、`-A`、`reset`、`checkout` 或 `clean`。
-- 不把 5173 通过当成 DMG / Windows 实包通过；不把回退预案当成每步实际回退。
-- 当前为 ad-hoc / 未 notarize 内测发布；外部分发签名另行立项。
+- 0.4.2 已冻结，三线开发基线升至 0.4.3。提交时保留可复核的源码和测试，原始资料、正式数据、独立安全运行演示和本地交接内容不上传。
+- 登录与用户数据、生成包、App 原生能力、Windows 实机验证分别留证。用户态验证仅使用临时项目。
+- 历史任务安排及执行证据已在本地归档。Windows 打包、macOS 发布、环境 Batch 2、OI-197 V3 迁移均未列入本轮。

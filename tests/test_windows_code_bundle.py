@@ -3,11 +3,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import call, patch
 
 from scripts import windows_code_bundle as bundle
 from scripts import windows_policy as policy
@@ -15,8 +17,6 @@ from scripts import windows_policy as policy
 
 SOURCE_SHA = "a" * 40
 WORKFLOW_SHA = "b" * 40
-REAL_WORKFLOW_SHA = "29557ae639f390daaeae7972868fb6e9216073d5"
-REAL_SOURCE_SHA = "4f9090440c5e295bf7ac289c67e99990690adf61"
 
 
 class WindowsCodeBundleTests(unittest.TestCase):
@@ -271,38 +271,87 @@ class WindowsCodeBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "secret marker"):
                 bundle.copy_backend(backend, root / "target")
 
-    def test_current_workflow_and_product_checkpoint_contract(self) -> None:
-        orchestration_root = Path(__file__).resolve().parents[1]
-        bundle.validate_source_ancestry(orchestration_root, REAL_WORKFLOW_SHA, REAL_SOURCE_SHA)
-        helper_at_product = subprocess.run(
-            ["git", "cat-file", "-e", f"{REAL_SOURCE_SHA}:scripts/windows_code_bundle.py"],
-            cwd=orchestration_root,
-            capture_output=True,
-        )
-        self.assertNotEqual(helper_at_product.returncode, 0)
-        self.assertTrue((orchestration_root / "scripts/windows_code_bundle.py").is_file())
+    def test_bundle_helper_checks_commit_identity_and_ancestry(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        with patch.object(bundle.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="")
+            bundle.validate_source_ancestry(root, WORKFLOW_SHA, SOURCE_SHA)
+            self.assertEqual(
+                run.call_args_list,
+                [
+                    call(
+                        ["git", "cat-file", "-e", f"{WORKFLOW_SHA}^{{commit}}"],
+                        cwd=root, check=True, capture_output=True, text=True,
+                    ),
+                    call(
+                        ["git", "cat-file", "-e", f"{SOURCE_SHA}^{{commit}}"],
+                        cwd=root, check=True, capture_output=True, text=True,
+                    ),
+                    call(
+                        ["git", "merge-base", "--is-ancestor", SOURCE_SHA, WORKFLOW_SHA],
+                        cwd=root, capture_output=True, text=True,
+                    ),
+                ],
+            )
 
     def test_non_ancestor_source_fails_closed(self) -> None:
-        orchestration_root = Path(__file__).resolve().parents[1]
-        with self.assertRaisesRegex(ValueError, "not an ancestor"):
-            bundle.validate_source_ancestry(orchestration_root, REAL_SOURCE_SHA, REAL_WORKFLOW_SHA)
+        root = Path(__file__).resolve().parents[1]
+        with patch.object(bundle.subprocess, "run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout=""),
+                subprocess.CompletedProcess([], 0, stdout=""),
+                subprocess.CompletedProcess([], 1, stdout=""),
+            ]
+            with self.assertRaisesRegex(ValueError, "not an ancestor"):
+                bundle.validate_source_ancestry(root, WORKFLOW_SHA, SOURCE_SHA)
 
     def test_editable_source_artifacts_are_forbidden(self) -> None:
         self.assertTrue(bundle.forbidden_path("payload/frontend/architecture.drawio"))
         self.assertTrue(bundle.forbidden_path("payload/docs/review.pptx"))
 
-    def test_workflow_uses_separate_trusted_and_product_roots(self) -> None:
+    def test_workflow_builds_only_backend_from_exact_source(self) -> None:
         workflow = (
             Path(__file__).resolve().parents[1] / ".github/workflows/windows-code-bundle.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("path: orchestration", workflow)
-        self.assertIn("path: product-source", workflow)
-        self.assertIn("working-directory: orchestration", workflow)
-        self.assertIn("working-directory: product-source", workflow)
-        self.assertIn("--repo-root $env:PRODUCT_ROOT", workflow)
-        self.assertIn("--workflow-sha $env:WORKFLOW_SHA", workflow)
-        self.assertIn("--source-sha $env:SOURCE_SHA", workflow)
-        self.assertNotIn("$env:GITHUB_SHA -ne $env:SOURCE_SHA", workflow)
+        dispatch, build = workflow.split("\njobs:\n", 1)
+        self.assertEqual(re.findall(r"^  (\w+):$", build, re.MULTILINE), ["build"])
+        self.assertIn("  workflow_dispatch:", dispatch)
+        self.assertNotRegex(dispatch, r"(?m)^  (schedule|push|pull_request|workflow_run):")
+        self.assertIn("permissions: {}", dispatch)
+        self.assertIn("contents: read", build)
+        self.assertNotRegex(build, r"(?m)^      \S+: write$")
+        self.assertIn("runs-on: windows-2022", build)
+        self.assertIn("timeout-minutes: 20", build)
+        self.assertEqual(build.count("uses: actions/checkout@"), 1)
+        self.assertIn("ref: ${{ inputs.source_sha }}", build)
+        self.assertIn("persist-credentials: false", build)
+        action_refs = re.findall(r"(?m)^        uses: (.+)$", build)
+        self.assertEqual(len(action_refs), 3)
+        for action_ref in action_refs:
+            self.assertRegex(action_ref, r"^actions/[a-z-]+@[0-9a-f]{40}$")
+        self.assertIn("SOURCE_SHA: ${{ inputs.source_sha }}", dispatch)
+        self.assertIn("$env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$'", build)
+        self.assertIn("$checkedOutSha = git rev-parse HEAD", build)
+        self.assertIn("$checkedOutSha -cne $env:SOURCE_SHA", build)
+        self.assertIn("-SourceRevision $env:SOURCE_SHA", build)
+        self.assertIn(r"python scripts\check_github_data_boundary.py", build)
+        self.assertLess(
+            build.index("check_github_data_boundary.py"),
+            build.index("package_backend_windows.ps1"),
+        )
+        self.assertIn("$backendExe --help", build)
+        self.assertIn("$backendExe --mcp-sidecar --help", build)
+        for required in ("SAPD-Wiki-Backend.exe", "_internal", "build-info.json"):
+            self.assertIn(required, build)
+        self.assertEqual(build.count("uses: actions/upload-artifact@"), 1)
+        upload = build.split("uses: actions/upload-artifact@", 1)[1]
+        self.assertIn("name: windows-code-bundle-${{ inputs.source_sha }}", upload)
+        self.assertEqual(
+            re.findall(r"(?m)^          path: (.+)$", upload),
+            ["dist/windows-backend/backend/win-x64"],
+        )
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertIn("retention-days: 1", upload)
         self.assertNotIn("PUBLIC_ARTIFACT_READER_APP_ID", workflow)
         self.assertNotIn("PUBLIC_ARTIFACT_READER_PRIVATE_KEY", workflow)
         self.assertNotIn("secrets.", workflow)

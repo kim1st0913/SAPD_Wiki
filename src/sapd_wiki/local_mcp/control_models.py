@@ -1,8 +1,4 @@
-"""Framework-independent models for the local MCP control surface.
-
-The control surface deliberately exposes a small, closed projection.  It must
-not become a serialization path for supervisor internals.
-"""
+"""Closed, session-protected models for the local MCP control API."""
 
 from __future__ import annotations
 
@@ -13,13 +9,13 @@ import re
 from typing import Any, Mapping
 
 
-CONTROL_CONTRACT_VERSION = "sapd-mcp-control-v1"
+CONTROL_CONTRACT_VERSION = "sapd-mcp-control-v2"
 SESSION_HEADER = "X-SAPD-Session-Token"
 NATIVE_CONFIRMATION_HEADER = "X-SAPD-Native-Confirmation"
+_CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 _NATIVE_CAPABILITY_RE = re.compile(r"^[A-Za-z0-9_-]{32,512}$")
-_CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x1f\x7f]")
 _WINDOWS_ABSOLUTE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 _SENSITIVE_EXACT_KEYS = frozenset(
@@ -50,6 +46,7 @@ _SENSITIVE_EXACT_KEYS = frozenset(
     }
 )
 
+
 _PUBLIC_ERROR_MESSAGES = {
     "INVALID_REQUEST": "The control request is invalid.",
     "INVALID_JSON": "The request body must be a closed JSON object.",
@@ -65,6 +62,7 @@ _PUBLIC_ERROR_MESSAGES = {
     "NATIVE_CONFIRMATION_INVALID": "The desktop confirmation is invalid, expired, or already used.",
     "SUPERVISOR_UNAVAILABLE": "The MCP supervisor is unavailable.",
     "ACTION_REJECTED": "The MCP supervisor rejected the requested action.",
+    "PORT_IN_USE": "The fixed local MCP port is already in use.",
     "SNAPSHOT_INVALID": "The MCP supervisor returned an invalid control snapshot.",
     "RESPONSE_POLICY_VIOLATION": "The control response was blocked by the disclosure policy.",
     "INTERNAL_ERROR": "The local control request could not be completed.",
@@ -72,8 +70,6 @@ _PUBLIC_ERROR_MESSAGES = {
 
 
 class ControlError(Exception):
-    """Stable service/API error that is safe to map to a public response."""
-
     def __init__(
         self,
         code: str,
@@ -90,7 +86,10 @@ class ControlError(Exception):
 
     @property
     def public_message(self) -> str:
-        return _PUBLIC_ERROR_MESSAGES.get(self.code, _PUBLIC_ERROR_MESSAGES["INTERNAL_ERROR"])
+        return _PUBLIC_ERROR_MESSAGES.get(
+            self.code,
+            _PUBLIC_ERROR_MESSAGES["INTERNAL_ERROR"],
+        )
 
 
 class StateVersionConflict(ControlError):
@@ -104,14 +103,13 @@ class StateVersionConflict(ControlError):
 
 
 class GatewayActionError(ControlError):
-    """An expected, already classified rejection from a supervisor adapter."""
-
     _ALLOWED_CODES = {
         "STATE_VERSION_CONFLICT": (409, True),
         "DESKTOP_CAPABILITY_REQUIRED": (428, False),
         "NATIVE_CONFIRMATION_INVALID": (403, False),
         "SUPERVISOR_UNAVAILABLE": (503, True),
         "ACTION_REJECTED": (409, False),
+        "PORT_IN_USE": (409, False),
     }
 
     def __init__(self, code: str, *, current_state_version: int | None = None) -> None:
@@ -146,7 +144,11 @@ class ControlApiResponse:
     body: Mapping[str, Any]
 
     def json_bytes(self) -> bytes:
-        return json.dumps(self.body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return json.dumps(
+            self.body,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)

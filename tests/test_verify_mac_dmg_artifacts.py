@@ -105,7 +105,6 @@ class VerifyMacDmgArtifactsTests(unittest.TestCase):
         shared = {
             "runtime_core_sha256": "r" * 64,
             "app_stable_code_sha256": "c" * 64,
-            "keychain_helper_stable_code_sha256": "h" * 64,
             "path": ROOT / "artifact.dmg",
             "dmg_sha256": "d" * 64,
         }
@@ -135,6 +134,30 @@ class VerifyMacDmgArtifactsTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "different stable App code identities"),
         ):
             verifier.main()
+
+    def test_single_variant_verification_calls_only_the_selected_artifact(self) -> None:
+        for variant in verifier.VARIANTS:
+            with self.subTest(variant=variant):
+                output = io.StringIO()
+                evidence = {
+                    "variant": variant,
+                    "path": ROOT / f"{variant}.dmg",
+                    "dmg_sha256": "d" * 64,
+                    "app_binary_sha256": "a" * 64,
+                    "app_stable_code_sha256": "c" * 64,
+                    "runtime_core_sha256": "r" * 64,
+                }
+                with (
+                    patch.object(verifier, "current_app_version", return_value="0.4.0"),
+                    patch.object(verifier, "current_build_stamp", return_value="20260811-150420Z"),
+                    patch.object(verifier, "current_architecture", return_value="arm64"),
+                    patch.object(verifier, "verify_variant", return_value=evidence) as verify,
+                    redirect_stdout(output),
+                ):
+                    verifier.main(variant)
+                verify.assert_called_once_with("0.4.0", "20260811-150420Z", "arm64", variant)
+                self.assertIn("artifacts=1", output.getvalue())
+                self.assertIn(f"variant={variant} ", output.getvalue())
 
     def test_content_asset_database_is_required_and_matches_manifest_hash(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sapd-mac-content-asset-") as temporary:
@@ -331,12 +354,6 @@ class VerifyMacDmgArtifactsTests(unittest.TestCase):
             (contents / "MacOS/SAPDWiki").write_bytes(
                 signed_macho(b"app binary", b"test signature")
             )
-            keychain_helper = contents / "Helpers/SAPDWikiKeychainRepair"
-            keychain_helper.parent.mkdir()
-            keychain_helper.write_bytes(
-                signed_macho(b"keychain helper", b"test helper signature")
-            )
-            keychain_helper.chmod(0o755)
             icon_payload = b"sapd-wiki-test-icon"
             app_icon = contents / "Resources/AppIcon.icns"
             app_icon.write_bytes(b"icns" + struct.pack(">I", 8 + len(icon_payload)) + icon_payload)
@@ -367,10 +384,7 @@ class VerifyMacDmgArtifactsTests(unittest.TestCase):
             self.assertRegex(evidence["app_stable_code_sha256"], r"^[0-9a-f]{64}$")
             self.assertGreater(evidence["app_code_signature_offset"], 0)
             self.assertGreater(evidence["app_code_signature_size"], 0)
-            self.assertRegex(
-                evidence["keychain_helper_stable_code_sha256"],
-                r"^[0-9a-f]{64}$",
-            )
+            self.assertNotIn("keychain_helper_stable_code_sha256", evidence)
             self.assertEqual(evidence["app_icon_sha256"], verifier.sha256_file(app_icon))
             self.assertRegex(evidence["runtime_core_sha256"], r"^[0-9a-f]{64}$")
             self.assertEqual(evidence["content_asset_database_sha256"], verifier.sha256_file(content_asset))
@@ -378,24 +392,6 @@ class VerifyMacDmgArtifactsTests(unittest.TestCase):
             self.assertIn(["codesign", "--verify", "--deep", "--strict", str(app)], commands)
             self.assertTrue(any(command[-1] == "--check-only" for command in commands))
             smoke.assert_called_once()
-
-            keychain_helper.unlink()
-            with (
-                patch.object(verifier, "_macho_architectures", return_value={"arm64"}),
-                patch.object(verifier.subprocess, "run"),
-                self.assertRaisesRegex(RuntimeError, "Keychain access repair helper"),
-            ):
-                verifier._verify_mounted_app(
-                    volume,
-                    version="0.4.0",
-                    variant="license",
-                    architecture="arm64",
-                    current_backend=current_backend,
-                )
-            keychain_helper.write_bytes(
-                signed_macho(b"keychain helper", b"test helper signature")
-            )
-            keychain_helper.chmod(0o755)
 
             manifest_path = runtime / "data/base/base-manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

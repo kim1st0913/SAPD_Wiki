@@ -7,6 +7,8 @@
 - `MCP-RUNTIME-STATE-v1`
 - `MCP-PROTOCOL-TOOLS-v1`
 
+> **2026-09-20 历史声明：** 本目录仅保留 M0-T synthetic / 旧认证验证合同，不是当前生产 MCP 运行时输入。当前生效合同为 [`../loopback-http-v2/README.md`](../loopback-http-v2/README.md)；不得从本目录恢复 TLS、OAuth、客户端注册、Token 或旧控制面。
+
 `contract-set.json` 绑定四份 profile 的 SHA-256、Schema Draft、依赖版本和跨合同规则。任何 profile 变化都必须同步 digest，并重新运行：
 
 ```bash

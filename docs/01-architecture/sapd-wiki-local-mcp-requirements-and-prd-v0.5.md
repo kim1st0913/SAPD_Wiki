@@ -15,6 +15,8 @@
 
 > 2026-07-23 追加决策：用户已确认“每用户、每安装实例独立的 App 管理本地 CA”作为正式方向。证书字段、首次启用、CurrentUser 信任、更新、修复、重置、设置页和顶部状态的详细合同由 `sapd-wiki-local-mcp-certificate-and-trust-management-design-v1.md` 冻结；该设计取代本文第 9.2 节的未决选型状态，但不授权实际写入系统信任或安全存储。
 
+> **2026-09-20 退役声明：** 本 PRD 的证书 / TLS / OAuth / 客户端授权产品方向已被当前用户合同取代，不再指导生产实现。当前合同见 [`docs/01-architecture/contracts/mcp/loopback-http-v2/README.md`](contracts/mcp/loopback-http-v2/README.md)；本文保留原始评审背景和数据边界，历史内容不构成恢复旧认证链路的授权。
+
 ---
 
 ## 0. 评审结论

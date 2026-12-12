@@ -16,6 +16,16 @@ from .errors import CursorStaleError
 Clock = Callable[[], float]
 
 
+def _json_compatible(value: Any) -> Any:
+    """Use JSON's array/object forms for signed bindings consistently."""
+
+    if isinstance(value, Mapping):
+        return {key: _json_compatible(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_compatible(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True)
 class CursorContext:
     tool: str
@@ -31,7 +41,11 @@ class CursorContext:
     def bindings(self) -> dict[str, Any]:
         return {
             "tool": self.tool,
-            "normalized_parameters": dict(self.normalized_parameters),
+            # JSON encodes tuples as arrays.  Canonicalize the expected binding
+            # the same way before comparing it with the decoded cursor payload;
+            # otherwise a valid page cursor becomes stale when a normalized
+            # filter tuple is compared with its JSON list representation.
+            "normalized_parameters": _json_compatible(self.normalized_parameters),
             "client": self.client,
             "grant": self.grant,
             "scope": self.scope,

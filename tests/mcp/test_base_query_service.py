@@ -15,6 +15,7 @@ from sapd_wiki.local_mcp.dev_fixture import create_dev_formal_base
 from sapd_wiki.local_mcp.errors import (
     CursorStaleError,
     InvalidInputError,
+    PolicyBlockedError,
     RuntimeBoundaryError,
 )
 from sapd_wiki.local_mcp.models import RequestContext
@@ -102,7 +103,7 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             contract["tool_contract"]["query_contract_version"],
-            "1.1.0",
+            "1.2.0",
         )
         self.assertTrue(
             contract["tool_contract"]["cursor_binds_all_filters"]
@@ -164,6 +165,55 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
                 request=self.request,
             )
 
+    def test_search_name_match_precedes_description_prefix_match(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        connection.executemany(
+            """
+            INSERT INTO knowledge_items(
+                id, type, code, title, description, category, status,
+                parent_id, source_file_id, source_hash, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, 'fixture_priority', NULL, ?, ?, 'fixture', 'active',
+                      NULL, 'source-a', NULL, '{}', '2026-07-24T00:00:00Z',
+                      '2026-07-24T00:00:00Z', ?, ?, ?)
+            """,
+            [
+                (
+                    "priority-body",
+                    "其他名称",
+                    "common body prefix",
+                    "fixture-priority-body",
+                    "base:fixture_priority:00-body",
+                    "priority-body",
+                ),
+                (
+                    "priority-name",
+                    "名称中的 common",
+                    "common description prefix",
+                    "fixture-priority-name",
+                    "base:fixture_priority:99-name",
+                    "priority-name",
+                ),
+            ],
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+        items = self.service.search_knowledge(
+            "common",
+            object_types=["fixture_priority"],
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual(
+            [item["canonical_ref"] for item in items],
+            ["base:fixture_priority:99-name", "base:fixture_priority:00-body"],
+        )
+
     def test_search_source_and_edition_filters_use_business_metadata_only(self) -> None:
         self.service.close()
         connection = sqlite3.connect(self.database)
@@ -210,6 +260,18 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
         ).to_dict()
         self.assertTrue(first["page"]["has_more"])
         cursor = first["page"]["next_cursor"]
+        second = self.service.search_knowledge(
+            "common",
+            object_types=["fixture_standard_control"],
+            limit=1,
+            cursor=cursor,
+            request=self.request,
+        ).to_dict()
+        self.assertTrue(second["data"]["items"])
+        self.assertNotEqual(
+            first["data"]["items"][0]["canonical_ref"],
+            second["data"]["items"][0]["canonical_ref"],
+        )
         with self.assertRaises(CursorStaleError):
             self.service.search_knowledge(
                 "common",
@@ -246,6 +308,244 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, serialized)
 
+    def test_object_lookup_accepts_code_and_fuzzy_name_without_picking_ambiguity(self) -> None:
+        by_code = self.service.get_knowledge_object(
+            code="STD-A",
+            request=self.request,
+        ).to_dict()["data"]
+        by_name = self.service.get_knowledge_object(
+            name="common Alpha",
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(by_code["canonical_ref"], by_name["canonical_ref"])
+        with self.assertRaises(PolicyBlockedError) as context:
+            self.service.get_knowledge_object(
+                name="Synthetic common",
+                request=self.request,
+            )
+        self.assertEqual(context.exception.code, "AMBIGUOUS_REFERENCE")
+
+    def test_abbreviated_name_returns_all_equal_candidates(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        connection.executemany(
+            """
+            INSERT INTO knowledge_items(
+                id, type, code, title, description, category, status,
+                parent_id, source_file_id, source_hash, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, 'fixture_approximation', ?, ?, ?, 'fixture', 'active',
+                      NULL, 'source-a', NULL, '{}', '2026-07-24T00:00:00Z',
+                      '2026-07-24T00:00:00Z', ?, ?, ?)
+            """,
+            [
+                (
+                    "approximation-a",
+                    "APPROX-A",
+                    "开发安全管控能力",
+                    "synthetic approximation A",
+                    "fixture-approximation-a",
+                    "base:fixture_approximation:approximation-a",
+                    "approximation-a",
+                ),
+                (
+                    "approximation-b",
+                    "APPROX-B",
+                    "开发安全治理能力",
+                    "synthetic approximation B",
+                    "fixture-approximation-b",
+                    "base:fixture_approximation:approximation-b",
+                    "approximation-b",
+                ),
+                (
+                    "approximation-negative",
+                    "APPROX-N",
+                    "开发安全威胁建模能力",
+                    "synthetic approximation negative",
+                    "fixture-approximation-negative",
+                    "base:fixture_approximation:approximation-negative",
+                    "approximation-negative",
+                ),
+            ],
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+
+        candidates = self.service.repository.find_by_identifier(
+            name="开发安全能力"
+        )
+        self.assertEqual(
+            {candidate["canonical_ref"] for candidate in candidates},
+            {
+                "base:fixture_approximation:approximation-a",
+                "base:fixture_approximation:approximation-b",
+            },
+        )
+        with self.assertRaises(PolicyBlockedError) as context:
+            self.service.get_knowledge_object(
+                name="开发安全能力",
+                request=self.request,
+            )
+        self.assertEqual(context.exception.code, "AMBIGUOUS_REFERENCE")
+
+    def test_capability_identity_alias_is_scoped_to_one_formal_code(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        connection.execute(
+            """
+            INSERT INTO knowledge_items(
+                id, type, code, title, description, category, status,
+                parent_id, source_file_id, source_hash, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, 'capability', ?, ?, ?, 'capability', 'active',
+                      NULL, 'source-a', NULL, '{}', '2026-07-24T00:00:00Z',
+                      '2026-07-24T00:00:00Z', ?, ?, ?)
+            """,
+            (
+                "capability-t-as-ds",
+                "T-AS.DS",
+                "开发安全管控能力",
+                "Synthetic formal capability used for the controlled identity alias.",
+                "fixture-capability-t-as-ds",
+                "base:capability:capability::T-AS.DS",
+                "capability-t-as-ds",
+            ),
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+
+        for query in ("安全开发管控", "安全开发管控能力"):
+            with self.subTest(query=query):
+                data = self.service.search_knowledge(
+                    query,
+                    object_types=["capability"],
+                    request=self.request,
+                ).to_dict()["data"]
+                self.assertEqual(data["total_count"], 1)
+                self.assertEqual(data["items"][0]["code"], "T-AS.DS")
+
+        by_code = self.service.get_knowledge_object(
+            code="T-AS.DS",
+            request=self.request,
+        ).to_dict()["data"]
+        by_name = self.service.get_knowledge_object(
+            name="开发安全管控能力",
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(by_code["canonical_ref"], by_name["canonical_ref"])
+        unrelated = self.service.search_knowledge(
+            "安全开发威胁建模能力",
+            object_types=["capability"],
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(unrelated["total_count"], 0)
+
+    def test_capability_configuration_identity_alias_preserves_scope_and_filters(
+        self,
+    ) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        connection.execute(
+            """
+            INSERT INTO knowledge_items(
+                id, type, code, title, description, category, status,
+                parent_id, source_file_id, source_hash, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, 'capability', ?, ?, ?, 'capability', 'active',
+                      NULL, 'source-a', NULL, '{}', '2026-07-24T00:00:00Z',
+                      '2026-07-24T00:00:00Z', ?, ?, ?)
+            """,
+            (
+                "capability-t-as-cm",
+                "T-AS.CM",
+                "安全配置与加固措施管理能力",
+                "组织建立、实施和持续维护安全配置基线，并开展配置核查与系统加固。",
+                "fixture-capability-t-as-cm",
+                "base:capability:capability::T-AS.CM",
+                "capability-t-as-cm",
+            ),
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+
+        for query in ("安全配置管理", "安全配置管理能力"):
+            with self.subTest(query=query):
+                data = self.service.search_knowledge(
+                    query,
+                    object_types=["capability"],
+                    request=self.request,
+                ).to_dict()["data"]
+                self.assertEqual(data["total_count"], 1)
+                self.assertEqual(data["items"][0]["code"], "T-AS.CM")
+                self.assertEqual(
+                    data["items"][0]["display_name"],
+                    "安全配置与加固措施管理能力",
+                )
+
+        exact = self.service.search_knowledge(
+            "安全配置与加固措施管理能力",
+            object_types=["capability"],
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(exact["total_count"], 1)
+        self.assertEqual(exact["items"][0]["code"], "T-AS.CM")
+        by_code = self.service.get_knowledge_object(
+            code="T-AS.CM",
+            request=self.request,
+        ).to_dict()["data"]
+        by_name = self.service.get_knowledge_object(
+            name="安全配置与加固措施管理能力",
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(by_code["canonical_ref"], by_name["canonical_ref"])
+        self.assertEqual(by_code["display_name"], "安全配置与加固措施管理能力")
+
+        for object_type in ("content_section", "capability_focus"):
+            with self.subTest(object_type=object_type):
+                data = self.service.search_knowledge(
+                    "安全配置管理",
+                    object_types=[object_type],
+                    request=self.request,
+                ).to_dict()["data"]
+                self.assertEqual(data["total_count"], 0)
+
+        category_filtered = self.service.search_knowledge(
+            "安全配置管理",
+            object_types=["capability"],
+            category_codes=["standard"],
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(category_filtered["total_count"], 0)
+        status_filtered = self.service.search_knowledge(
+            "安全配置管理",
+            object_types=["capability"],
+            statuses=["deprecated"],
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(status_filtered["total_count"], 0)
+
+        unrelated = self.service.search_knowledge(
+            "安全配置管理能力漏洞扫描平台",
+            object_types=["capability"],
+            request=self.request,
+        ).to_dict()["data"]
+        self.assertEqual(unrelated["total_count"], 0)
+
     def test_relations_and_source_evidence_are_read_only_safe_projections(self) -> None:
         relations = self.service.get_related_knowledge(
             "fixture://objects/public-a",
@@ -254,11 +554,26 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
         ).to_dict()["data"]["items"]
         self.assertEqual(len(relations), 2)
         self.assertEqual(
-            {item["target_ref"] for item in relations},
+            {item["related_object"]["canonical_ref"] for item in relations},
             {
                 "fixture://objects/public-b",
                 "fixture://objects/public-c",
             },
+        )
+        self.assertTrue(all(item["related_object"]["name"] for item in relations))
+        self.assertTrue(
+            all(item["related_object"]["definition"] for item in relations)
+        )
+        self.assertTrue(all(item["direction"] for item in relations))
+        by_label = self.service.get_related_knowledge(
+            "fixture://objects/public-a",
+            "both",
+            relation_types=["A relates to B"],
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual(
+            [item["related_object"]["canonical_ref"] for item in by_label],
+            ["fixture://objects/public-b"],
         )
         evidence = self.service.get_source_evidence(
             "fixture://objects/public-a",
@@ -302,6 +617,172 @@ class BaseKnowledgeQueryServiceTests(unittest.TestCase):
         self.assertEqual(
             [item["relation_ref"] for item in direct],
             ["base_relation:fixture:a-to-b"],
+        )
+
+    def test_evidence_cursor_follows_lexical_evidence_reference_order(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        connection.executemany(
+            """
+            INSERT INTO source_references(
+                id, target_type, target_id, source_file_id, source_sheet,
+                source_row, source_column, source_cell, raw_value, source_hash,
+                created_at
+            ) VALUES(?, 'item', 'object-b', 'source-a', 'Controls', ?,
+                      'Description', ?, 'fixture raw', ?, '2026-07-24T00:00:00Z')
+            """,
+            [
+                ("2", 2, "C2", "sha256:" + ("2" * 64)),
+                ("10", 10, "C10", "sha256:" + ("1" * 64)),
+            ],
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+        first = self.service.get_source_evidence(
+            "fixture://objects/public-b",
+            include_excerpt=False,
+            limit=1,
+            request=self.request,
+        ).to_dict()
+        self.assertEqual(first["data"]["items"][0]["evidence_ref"], "base:evidence:10")
+        second = self.service.get_source_evidence(
+            "fixture://objects/public-b",
+            include_excerpt=False,
+            limit=1,
+            cursor=first["page"]["next_cursor"],
+            request=self.request,
+        ).to_dict()
+        self.assertEqual(second["data"]["items"][0]["evidence_ref"], "base:evidence:2")
+
+    def test_search_uses_formal_domain_relations_for_l2_context(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        items = [
+            ("domain-as", "capability_domain", "T-AS", "基础架构安全"),
+            ("domain-as-process", "process_domain", "T-AS", "基础架构安全"),
+            ("cap-as-ad", "capability", "T-AS.AD", "网络安全体系架构管控能力"),
+            ("cap-as-am", "capability", "T-AS.AM", "架构管理"),
+            ("domain-pd", "capability_domain", "T-PD", "数据保护"),
+            ("cap-pd-ac", "capability", "T-PD.AC", "访问控制"),
+            (
+                "focus-as-ad-01",
+                "capability_focus",
+                "T-AS.AD-01",
+                "遵循安全设计原则对网络安全架构进行设计和管控",
+            ),
+            (
+                "focus-as-ad-02",
+                "capability_focus",
+                "T-AS.AD-02",
+                "实施网络安全架构的冗余设计",
+            ),
+            (
+                "focus-as-ad-03",
+                "capability_focus",
+                "T-AS.AD-03",
+                "确保系统、应用的可靠性与可恢复性",
+            ),
+        ]
+        connection.executemany(
+            """
+            INSERT INTO knowledge_items(
+                id, type, code, title, description, category, status,
+                parent_id, source_file_id, source_hash, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, ?, ?, ?, ?, 'fixture', 'active', NULL, 'source-a',
+                      NULL, '{}', '2026-07-24T00:00:00Z', '2026-07-24T00:00:00Z',
+                      ?, ?, ?)
+            """,
+            [
+                (
+                    *row,
+                    (
+                        f"{row[3]} definition; 纵深防御"
+                        if row[0] == "cap-as-ad"
+                        else f"{row[3]} definition"
+                    ),
+                    f"fixture-{row[0]}",
+                    f"base:{row[1]}:{row[0]}",
+                    row[0],
+                )
+                for row in items
+            ],
+        )
+        relations = [
+            ("rel-as-ad", "cap-as-ad", "domain-as", "T-AS.AD"),
+            ("rel-as-am", "cap-as-am", "domain-as", "T-AS.AM"),
+            ("rel-pd-ac", "cap-pd-ac", "domain-pd", "T-PD.AC"),
+            ("rel-as-ad-01", "focus-as-ad-01", "cap-as-ad", "T-AS.AD-01"),
+            ("rel-as-ad-02", "focus-as-ad-02", "cap-as-ad", "T-AS.AD-02"),
+            ("rel-as-ad-03", "focus-as-ad-03", "cap-as-ad", "T-AS.AD-03"),
+        ]
+        connection.executemany(
+            """
+            INSERT INTO knowledge_relations(
+                id, source_item_id, target_item_id, relation_type, relation_label,
+                confidence, source_file_id, import_job_id, metadata_json,
+                created_at, updated_at, stable_key, stable_ref, public_id
+            ) VALUES(?, ?, ?, 'belongs_to', ?, 'exact', 'source-a', NULL, '{}',
+                      '2026-07-24T00:00:00Z', '2026-07-24T00:00:00Z', ?, ?, ?)
+            """,
+            [
+                (*row, f"fixture-{row[0]}", f"base_relation:{row[0]}", row[0])
+                for row in relations
+            ],
+        )
+        connection.commit()
+        connection.close()
+        self.before_hash = sha256_file(self.database)
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"base-cursor-key-" + (b"x" * 32),
+        )
+        as_items = self.service.search_knowledge(
+            "基础架构安全",
+            object_types=["capability"],
+            limit=15,
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual({item["code"] for item in as_items}, {"T-AS.AD", "T-AS.AM"})
+        self.assertTrue(all(item["hierarchy"]["domain"]["code"] == "T-AS" for item in as_items))
+        pd_items = self.service.search_knowledge(
+            "数据保护",
+            object_types=["capability"],
+            limit=15,
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual([item["code"] for item in pd_items], ["T-PD.AC"])
+        focus_items = self.service.search_knowledge(
+            "网络安全体系架构管控能力",
+            object_types=["capability_focus"],
+            limit=15,
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual(
+            [item["code"] for item in focus_items],
+            ["T-AS.AD-01", "T-AS.AD-02", "T-AS.AD-03"],
+        )
+        self.assertTrue(
+            all(item["hierarchy"]["parent"]["code"] == "T-AS.AD" for item in focus_items)
+        )
+        synonym_items = self.service.search_knowledge(
+            "纵深防御",
+            object_types=["capability_focus"],
+            request=self.request,
+        ).to_dict()["data"]["items"]
+        self.assertEqual(synonym_items, [])
+        self.assertEqual(
+            self.service.search_knowledge(
+                "基础架构安全",
+                object_types=["capability_focus"],
+                request=self.request,
+            ).to_dict()["data"]["items"],
+            [],
         )
 
     def test_runtime_is_immutable_and_rejects_non_business_table_reads(self) -> None:

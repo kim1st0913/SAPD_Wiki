@@ -214,7 +214,10 @@ class ContentReleasePipelineTests(unittest.TestCase):
             ("asset_schema", ".sql"),
         ):
             path = self.root / f"{key}{suffix}"
-            path.write_text(f"{key}\n", encoding="utf-8")
+            path.write_text(
+                '{"documents":[]}\n' if key == "content_manifest" else f"{key}\n",
+                encoding="utf-8",
+            )
             immutable_inputs[key] = path
         candidate = {
             "query_sha256": sha256_file(candidate_query),

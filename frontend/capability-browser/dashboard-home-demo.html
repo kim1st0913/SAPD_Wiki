@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SAPD Wiki · 首页 Dashboard Demo</title>
+    <link rel="stylesheet" href="./styles.css?v=dashboard-ui-demo-20261009" />
+    <link rel="stylesheet" href="./adaptive-ui-scale.css?v=dashboard-ui-demo-20261009" />
+    <link rel="stylesheet" href="./dashboard-home-demo.css?v=dashboard-ui-demo-20261010-issue-compact-7" />
+    <script defer src="./components/AdaptiveUiScale.js?v=dashboard-ui-demo-20261009"></script>
+    <script defer src="./dataClient.js?v=dashboard-ui-demo-20261009"></script>
+    <script defer src="./dashboard-home-demo.js?v=dashboard-ui-demo-20261010"></script>
+  </head>
+  <body class="dashboard-home-page">
+    <div id="app" class="app-shell app-shell-integrated dashboard-home-shell">
+      <aside class="app-sidebar" aria-label="SAPD Wiki 主导航">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">S</div>
+          <div>
+            <strong class="brand-title">SAPD Wiki</strong>
+            <p>本地安全架构知识</p>
+          </div>
+        </div>
+        <nav class="module-tabs manifest-navigation" aria-label="业务关系模块">
+          <div class="nav-group-label">关系视图</div>
+          <a class="module-tab active" href="./dashboard-home-demo.html" aria-current="page" aria-label="首页 Dashboard" title="首页 Dashboard">
+            <span class="nav-symbol" aria-hidden="true">⌂</span><span>首页 Dashboard</span>
+          </a>
+          <a class="module-tab" href="./index.html#/capability-mapping" aria-label="安全能力映射" title="安全能力映射">
+            <span class="nav-symbol" aria-hidden="true">▣</span><span>安全能力映射</span>
+          </a>
+          <a class="module-tab" href="./index.html#/environment-mapping" aria-label="信息化环境" title="信息化环境">
+            <span class="nav-symbol" aria-hidden="true">◫</span><span>信息化环境</span>
+          </a>
+          <div class="nav-group-label">工作区</div>
+          <a class="module-tab" href="./index.html#/workbench/maturity" aria-label="成熟度评估" title="成熟度评估">
+            <span class="nav-symbol" aria-hidden="true">◇</span><span>成熟度评估</span>
+          </a>
+          <a class="module-tab" href="./index.html#/workbench/annotations" aria-label="ISSUE 清单" title="ISSUE 清单">
+            <span class="nav-symbol" aria-hidden="true">☷</span><span>ISSUE 清单</span>
+          </a>
+        </nav>
+        <div class="sidebar-status">
+          <span>演示范围</span>
+          <strong>独立 Dashboard UI</strong>
+        </div>
+      </aside>
+
+      <div class="app-main">
+        <header class="topbar dashboard-home-topbar">
+          <div class="page-context">
+            <span>本地安全架构知识</span>
+            <strong>首页演示</strong>
+          </div>
+          <details class="dashboard-home-mobile-nav">
+            <summary>导航</summary>
+            <nav aria-label="业务关系模块">
+              <a href="./dashboard-home-demo.html" aria-current="page">首页 Dashboard</a>
+              <a href="./index.html#/capability-mapping">安全能力映射</a>
+              <a href="./index.html#/environment-mapping">信息化环境</a>
+              <a href="./index.html#/workbench/maturity">成熟度评估</a>
+              <a href="./index.html#/workbench/annotations">ISSUE 清单</a>
+            </nav>
+          </details>
+          <a class="dashboard-home-back-link" href="./environment-object-apple-shell-demo.html#dashboard-home">返回 Demo 工作区</a>
+        </header>
+
+        <section class="workspace-stage dashboard-home-stage">
+          <main class="dashboard-home-canvas">
+            <header class="dashboard-home-heading">
+              <div class="dashboard-home-title">
+                <h1>首页</h1>
+                <p>安全架构知识、评估项目与待处理事项</p>
+              </div>
+              <div class="dashboard-home-controls">
+                <span id="dashboardHomeModeBadge" class="dashboard-home-mode" data-tone="loading" role="status" aria-live="polite">读取只读数据…</span>
+                <details class="dashboard-home-state-control">
+                  <summary>预览状态</summary>
+                  <div class="dashboard-home-state-menu">
+                    <label class="dashboard-home-state-picker" for="dashboardDemoState">切换页面状态</label>
+                    <select id="dashboardDemoState" aria-label="切换页面状态；测试样例仅保存在当前页面内存">
+                      <option value="live">实时数据</option>
+                      <option value="sample-populated">测试样例 · 正常</option>
+                      <option value="sample-loading">测试样例 · 加载中</option>
+                      <option value="sample-empty">测试样例 · 空状态</option>
+                      <option value="sample-error">测试样例 · 错误状态</option>
+                      <option value="sample-partial">测试样例 · 部分不可用</option>
+                      <option value="sample-long">测试样例 · 长文本</option>
+                    </select>
+                  </div>
+                </details>
+                <a class="dashboard-home-full-view" href="./dashboard-home-demo.html" target="_top">完整视图 ↗</a>
+              </div>
+            </header>
+            <p id="dashboardHomeSampleNote" class="dashboard-home-sample-note" hidden>测试样例 · 仅保存在当前页面内存，不写本地数据。</p>
+
+            <div id="dashboardHomeDemo" class="dashboard-home-demo" data-state="loading">
+              <div id="dashboardHomePanels" class="dashboard-home-grid" role="group" aria-label="首页信息面板">
+                  <div class="dashboard-home-slot dashboard-home-slot-hero">
+                    <section class="dashboard-home-panel dashboard-home-hero" data-panel="knowledge" aria-labelledby="dashboardKnowledgeHeading">
+                      <div class="dashboard-home-panel-heading dashboard-home-hero-heading">
+                        <div>
+                          <h2 id="dashboardKnowledgeHeading">主数据统计</h2>
+                          <p>安全能力、技术目录、标准与环境主数据。</p>
+                        </div>
+                        <div class="dashboard-home-panel-heading-actions">
+                          <span id="dashboardKnowledgeState" class="dashboard-home-section-state">读取中</span>
+
+                        </div>
+                      </div>
+                      <div class="dashboard-home-hero-main">
+                        <div class="dashboard-home-hero-overview">
+                          <div class="dashboard-home-primary-metric" role="group" aria-label="安全能力数量">
+                            <strong id="dashboardCapabilityCount">—</strong>
+                            <span><b>项安全能力</b><small>能力目录</small></span>
+                          </div>
+                          <nav class="dashboard-home-knowledge-entries" aria-label="知识查阅入口">
+                            <a class="dashboard-home-primary-entry" href="./index.html#/capability-mapping">
+                              <span>浏览安全能力</span><span aria-hidden="true">↗</span>
+                            </a>
+                            <a class="dashboard-home-secondary-entry" href="./index.html#/knowledge/technical-services">安全技术服务 <span aria-hidden="true">›</span></a>
+                            <a class="dashboard-home-secondary-entry" href="./index.html#/standards">标准与控制项 <span aria-hidden="true">›</span></a>
+                          </nav>
+                        </div>
+
+                        <figure class="dashboard-home-catalog-chart" aria-labelledby="dashboardCatalogTitle">
+                          <figcaption>
+                            <h3 id="dashboardCatalogTitle">技术目录规模</h3>
+                            <p>服务、模块、措施分别计数</p>
+                          </figcaption>
+                          <canvas id="dashboardCatalogCanvas" class="dashboard-home-chart-canvas" aria-hidden="true"></canvas>
+                          <div id="dashboardCatalogLegend" class="dashboard-home-catalog-legend" role="group" aria-label="技术目录数量；可聚焦图例以联动柱形"></div>
+                        </figure>
+                      </div>
+
+                      <div class="dashboard-home-count-band">
+                        <div class="dashboard-home-count-band-heading">
+                          <strong>五组基础数量</strong>
+                          <details class="dashboard-home-secondary-counts">
+                            <summary>其他目录</summary>
+                            <div id="dashboardSecondaryStats" class="dashboard-home-secondary-grid"></div>
+                          </details>
+                        </div>
+                        <div id="dashboardKnowledgeStats" class="dashboard-home-stats" role="list" aria-label="安全能力及五组基础数量"></div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div class="dashboard-home-slot dashboard-home-slot-activity">
+                    <section class="dashboard-home-panel dashboard-home-section dashboard-home-activity" data-panel="issues" aria-labelledby="dashboardIssuesHeading">
+                      <header class="dashboard-home-panel-heading dashboard-home-section-heading dashboard-home-section-heading-inline">
+                        <div>
+                          <h2 id="dashboardIssuesHeading">ISSUE 待办</h2>
+                          <p>待处理事项与最近更新</p>
+                        </div>
+                        <div class="dashboard-home-panel-heading-actions">
+                          <span id="dashboardIssueState" class="dashboard-home-section-state">读取中</span>
+
+                        </div>
+                      </header>
+                      <div class="dashboard-home-issue-count">
+                        <strong id="dashboardIssueTodoCount">—</strong>
+                        <span><b>条待处理 ISSUE</b><small id="dashboardIssueTotalCount">全部 — 条</small></span>
+                      </div>
+                      <div class="dashboard-home-issue-distribution">
+                        <div id="dashboardIssueDonut" class="dashboard-home-donut" aria-hidden="true"></div>
+                        <div id="dashboardIssueLegend" class="dashboard-home-issue-legend" role="group" aria-label="ISSUE 状态分布"></div>
+                      </div>
+                      <div class="dashboard-home-list-heading"><strong>最近更新</strong></div>
+                      <div id="dashboardRecentIssues" class="dashboard-home-record-list" role="list" aria-label="最近更新的 3 条 ISSUE" aria-live="polite"></div>
+                      <a class="dashboard-home-primary-link" href="./index.html#/workbench/annotations">打开 ISSUE 清单 <span aria-hidden="true">›</span></a>
+                    </section>
+                  </div>
+
+                  <div class="dashboard-home-slot dashboard-home-slot-mcp">
+                    <section class="dashboard-home-panel dashboard-home-section dashboard-home-quick-start dashboard-home-mcp" data-panel="mcp" aria-labelledby="dashboardQuickStartHeading">
+                      <header class="dashboard-home-panel-heading dashboard-home-section-heading">
+                        <h2 id="dashboardQuickStartHeading">MCP 快速开始</h2>
+
+                      </header>
+                      <p class="dashboard-home-mcp-description">只读连接本机 SAPD Wiki 知识内容。</p>
+                      <ol class="dashboard-home-mcp-steps" aria-label="MCP 本机连接设置步骤">
+                        <li tabindex="0"><span class="dashboard-home-step-number">1</span><span><strong>查看连接配置</strong><small>在 MCP 设置页查看本机地址与参数。</small></span></li>
+                        <li tabindex="0"><span class="dashboard-home-step-number">2</span><span><strong>添加到 AI 客户端</strong><small>按设置页说明填写本机服务配置。</small></span></li>
+                        <li tabindex="0"><span class="dashboard-home-step-number">3</span><span><strong>完成本机授权</strong><small>按提示确认访问权限后开始使用。</small></span></li>
+                      </ol>
+                      <a class="dashboard-home-primary-link" href="./index.html#/settings/ai-integration">进入 MCP 设置 <span aria-hidden="true">›</span></a>
+                      <p class="dashboard-home-mcp-note">静态设置指引；连接状态以 MCP 设置页为准。</p>
+                    </section>
+                  </div>
+
+                  <div class="dashboard-home-slot dashboard-home-slot-lifecycle">
+                    <section class="dashboard-home-panel dashboard-home-section dashboard-home-lifecycle-guide" data-panel="lifecycle" aria-labelledby="dashboardLifecycleGuideHeading">
+                      <header class="dashboard-home-panel-heading dashboard-home-section-heading dashboard-home-section-heading-inline">
+                        <div>
+                          <h2 id="dashboardLifecycleGuideHeading">生命周期与指南</h2>
+                          <p>阶段数量与指南资源分别计数</p>
+                        </div>
+
+                      </header>
+                      <div class="dashboard-home-lifecycle-guide-grid">
+                        <div class="dashboard-home-subsection">
+                          <h3>安全生命周期阶段</h3>
+                          <div id="dashboardLifecycleStats" class="dashboard-home-lifecycle-bars" role="list" aria-label="LC-AP 与 LC-DT 阶段数量"></div>
+                        </div>
+                        <div class="dashboard-home-subsection">
+                          <h3>知识指南资源</h3>
+                          <div id="dashboardGuideStats" class="dashboard-home-guide-stats" role="list" aria-label="指南与知识表达资源数量"></div>
+                          <a class="dashboard-home-section-link" href="./index.html#/guides">浏览知识指南 <span aria-hidden="true">›</span></a>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div class="dashboard-home-slot dashboard-home-slot-maturity">
+                    <section class="dashboard-home-panel dashboard-home-section dashboard-home-maturity" data-panel="maturity" aria-labelledby="dashboardMaturityHeading">
+                      <header class="dashboard-home-panel-heading dashboard-home-section-heading dashboard-home-section-heading-inline">
+                        <div>
+                          <h2 id="dashboardMaturityHeading">成熟度待办</h2>
+                          <p>进行中项目状态与最近更新</p>
+                        </div>
+                        <div class="dashboard-home-panel-heading-actions">
+                          <span id="dashboardMaturityState" class="dashboard-home-section-state">读取中</span>
+
+                        </div>
+                      </header>
+                      <div id="dashboardMaturityDistribution" class="dashboard-home-maturity-distribution" aria-live="polite"></div>
+                      <div class="dashboard-home-list-heading"><strong>最近更新</strong></div>
+                      <div id="dashboardMaturityProjects" class="dashboard-home-record-list" role="list" aria-label="最近更新的 3 个成熟度待办项目" aria-live="polite"></div>
+                      <a class="dashboard-home-section-link" href="./index.html#/workbench/maturity">进入成熟度评估 <span aria-hidden="true">›</span></a>
+                    </section>
+                  </div>
+
+              </div>
+
+              <p id="dashboardHomeMessage" class="dashboard-home-message" role="status" aria-live="polite"></p>
+            </div>
+          </main>
+        </section>
+      </div>
+    </div>
+  </body>
+</html>

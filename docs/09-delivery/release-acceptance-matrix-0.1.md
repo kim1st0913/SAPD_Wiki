@@ -2,6 +2,8 @@
 
 > 状态：active
 > 适用范围：macOS DMG `0.1.x` 内测发布、Web 5173 对照、授权版 / 无授权版双变体、带本地用户状态的桌面 App。
+>
+> 0.4.3 新增用例见[四组开发与隔离验收](../06-implementation/four-group-acceptance-0.4.3.md)。本矩阵保留原适用范围。当前打包与发布步骤见[交付手册](desktop-packaging-runbook.md)。
 
 ## 本质规则
 

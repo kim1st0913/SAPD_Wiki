@@ -327,7 +327,8 @@ const checks = [
   ),
   check(
     "workbench_issue_inspector_is_explicit_and_on_demand",
-    appJs.includes("const inspectorIssue = workbenchIssueById(state.workbenchSelectedIssueId);") &&
+    appJs.includes("state.workbenchIssueDraft?.id === state.workbenchSelectedIssueId") &&
+      appJs.includes("const inspectorIssue = draft || workbenchIssueById(state.workbenchSelectedIssueId);") &&
       appJs.includes('data-review-inspector-open="${inspectorIssue ? "true" : "false"}"') &&
       appJs.includes("function closeWorkbenchReviewInspector()") &&
       appJs.includes("data-review-inspector-close") &&
@@ -337,11 +338,12 @@ const checks = [
   check(
     "workbench_issue_zero_data_uses_single_empty_state",
     appJs.includes("function renderWorkbenchIssueZeroState") &&
-      appJs.includes("const hasNoIssueData = !isLoading && summary.total === 0;") &&
+      appJs.includes('const hasNoIssueData = issueState === "ready" && summary.total === 0 && !draft;') &&
+      appJs.includes("renderIssueReadNotice()") &&
       appJs.includes('class="workbench-route-page workbench-issues-route is-empty" aria-label="ISSUE清单"') &&
       appJs.includes("${renderWorkbenchIssueZeroState()}") &&
-      appJs.includes('exportButton.title = hasIssues ? "导出全部 Issue" : "当前没有 Issue 可导出";') &&
-      appJs.includes("const inspectorIssue = workbenchIssueById(state.workbenchSelectedIssueId);") &&
+      appJs.includes('button.title = !ready ? "请先读取 Issue" : hasIssues ? "导出全部 Issue" : "当前没有 Issue 可导出";') &&
+      appJs.includes("const inspectorIssue = draft || workbenchIssueById(state.workbenchSelectedIssueId);") &&
       !appJs.includes("renderWorkbenchIssueEmptyInspector") &&
       appJs.includes("? `${renderWorkbenchIssueQueueHead(issues)}${issues.map(renderWorkbenchIssueItem).join(\"\")}`") &&
       stylesCss.includes(".workbench-issues-route.is-empty") &&
@@ -378,10 +380,8 @@ const checks = [
   check(
     "workbench_issue_cancel_restores_saved_issue_state",
     appJs.includes("function cancelWorkbenchReviewInspector()") &&
-      appJs.includes('const wasDirty = inspector?.dataset?.dirty === "true";') &&
-      appJs.includes("renderWorkbench();") &&
-      appJs.includes('setWorkbenchReviewWarning(wasDirty ? "已恢复为上次保存内容。" : "当前 Issue 没有未保存修改。", true);') &&
-      appJs.includes("setWorkbenchReviewDirty(false);") &&
+      /function cancelWorkbenchReviewInspector\(\) \{[^}]*state\.workbenchIssueDraft = null;[^}]*renderWorkbench\(\);[^}]*setWorkbenchReviewWarning\(wasDirty/.test(appJs) &&
+      appJs.includes('setWorkbenchReviewWarning(wasDirty ? "已恢复为上次保存内容。" : "当前 Issue 没有未保存修改。");') &&
       appJs.includes("cancelWorkbenchReviewInspector();"),
     "Issue cancel must explicitly discard local inspector edits, restore the saved state, and show visible feedback instead of acting as a no-op.",
   ),
@@ -402,7 +402,8 @@ const checks = [
     appJs.includes("function workbenchIssueTagsWithPriority") &&
       dataClientJs.includes('body.status = text(payload.status).trim()') &&
       dataClientJs.includes('body.tags = list(payload.tags)') &&
-      appJs.includes("dataClient.updateUserNote(noteId, { body, status: statusValue, tags })"),
+      appJs.includes("const tags = workbenchIssueTagsWithPriority(draft.tagsList, draft.priority);") &&
+      appJs.includes("window.sapdDataClient.updateUserNote(noteId, { body, status, tags })"),
     "Priority changes must use the existing tags update contract rather than adding frontend-only state or changing the user DB schema.",
   ),
   check(

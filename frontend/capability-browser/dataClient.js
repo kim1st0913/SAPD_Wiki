@@ -37,6 +37,8 @@
   };
 
   const API_PATHS = {
+    knowledgeEvidence: "/api/v1/knowledge/evidence",
+    knowledgeVersion: "/api/v1/knowledge/version",
     dashboardKnowledgeSummary: "/api/v1/dashboard/knowledge-summary",
     capabilityWorkspaceProjection: "/api/v1/capabilities/workspace-projection",
     capabilityWorkspaceView: "/api/v1/capabilities/workspace-view",
@@ -1713,6 +1715,33 @@
       return createEnvelope(await fetchRuntimeHealth());
     },
 
+    async getKnowledgeVersion() {
+      const version = await fetchProjectionData(API_PATHS.knowledgeVersion);
+      if (!version?.knowledge_version) throw new Error("知识版本未知");
+      return createEnvelope(version);
+    },
+
+    async getSourceEvidence(reference, { byTarget = false } = {}) {
+      const ref = text(reference).trim();
+      const url = apiUrl(API_PATHS.knowledgeEvidence);
+      if (!url || !ref) throw new Error("缺少受控来源引用");
+      const query = new URLSearchParams({ [byTarget ? "target_ref" : "canonical_ref"]: ref, limit: "8" });
+      const response = await fetchWithTimeout(`${url}?${query}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("未能读取来源依据");
+      // Keep the version and page from the very same response as the evidence.
+      const payload = await response.json();
+      if (!Array.isArray(payload?.data?.items)) throw new Error("来源响应不完整");
+      const canonicalRef = byTarget ? text(payload.data.canonical_ref).trim() : ref;
+      if (!canonicalRef || payload.data.items.some((item) => item?.canonical_ref !== canonicalRef)) {
+        throw new Error("来源与当前对象无法唯一对应");
+      }
+      return createEnvelope({
+        canonicalRef,
+        items: payload.data.items,
+        knowledgeVersion: text(payload.knowledge_version), hasMore: payload.page?.has_more === true,
+      });
+    },
+
     async getMcpControlPanel() {
       return createEnvelope(await fetchMcpControlApi(API_PATHS.mcpControlPanel, { kind: "control-panel" }));
     },
@@ -1817,11 +1846,12 @@
       if (filters.page_route) query.set("page_route", text(filters.page_route).trim());
       const path = `${API_PATHS.userNotes}${query.toString() ? `?${query.toString()}` : ""}`;
       const result = await fetchUserApi(path);
+      const valid = result.ok === true && Array.isArray(result.notes);
       return createEnvelope({
-        ok: Boolean(result.ok),
-        data_state: result.data_state || (result.ok ? "ready" : "api_unavailable"),
-        notes: list(result.notes),
-        error: result.error || "",
+        ok: valid,
+        data_state: valid ? "ready" : (result.ok ? "api_error" : result.data_state || "api_unavailable"),
+        notes: valid ? result.notes : [],
+        error: valid ? "" : result.error || "未能读取 ISSUE清单，请重试。",
       });
     },
 
@@ -1906,6 +1936,7 @@
           anchor_type: text(payload?.anchor_type || "object").trim(),
           object_type: text(payload?.object_type).trim(),
           object_title: text(payload?.object_title).trim(),
+          ...(payload?.context_json ? { context_json: payload.context_json } : {}),
           tags: list(payload?.tags).map((item) => text(item).trim()).filter(Boolean),
         }),
       });

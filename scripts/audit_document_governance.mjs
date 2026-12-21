@@ -35,7 +35,7 @@ const requiredFiles = [
   "docs/07-governance/governance-index.md",
   "docs/09-delivery/packaging-directory-map.md",
   "docs/09-delivery/desktop-packaging-runbook.md",
-  "docs/09-delivery/windows-github-installer-migration-plan-2026-07-27.md",
+  "docs/05-archive/delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md",
   "apps/README.md",
   "scripts/retired/zip-alpha/README.md",
   "docs/05-archive/delivery-retired-2026-07/workflows/README.md",
@@ -54,7 +54,7 @@ const currentState = read("CURRENT_STATE.md");
 const progress = read("progress.md");
 const openIssues = read("docs/06-implementation/open-issues.md");
 const windowsMigrationPlan = read(
-  "docs/09-delivery/windows-github-installer-migration-plan-2026-07-27.md",
+  "docs/05-archive/delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md",
 );
 const progressUpdateDate = /^> 更新日期：(\d{4}-\d{2}-\d{2})$/m.exec(progress)?.[1] || "";
 const latestProgressDate = latestDatedHeading(progress);
@@ -155,6 +155,9 @@ for (const indexFile of ["docs/README.md", "docs/DOCUMENT_GOVERNANCE.md"]) {
 
 if (taskPlan.includes("Windows 交付 | `operational / internal_release_ready`")) {
   failures.push("task_plan.md claims Windows automatic delivery is operational");
+}
+if (!windowsMigrationPlan.split("\n").slice(0, 12).join("\n").includes("historical")) {
+  failures.push("Archived Windows installer plan must retain its historical status");
 }
 if (/\| W4 main watcher .*\| `complete` \|/.test(windowsMigrationPlan)) {
   failures.push("Windows migration plan still marks the blocked W4 watcher complete");

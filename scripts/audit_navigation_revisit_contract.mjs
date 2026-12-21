@@ -1,0 +1,338 @@
+// Isolated VM and component tests. No API requests, saved state or knowledge files.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { hasSearchEntryScripts, hasVersionedAsset } from "./search_entry_scripts.mjs";
+
+const require = createRequire(import.meta.url);
+globalThis.window = { addEventListener() {} };
+globalThis.document = { addEventListener() {} };
+for (const file of [
+  "viewModels", "components/AppShell", "components/RuntimeState", "components/EnvironmentTree",
+  "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
+  "components/TechnicalServiceMaintenanceTable", "components/MaintenanceDetailPanel", "components/SystemSettings",
+]) require("../frontend/capability-browser/" + file + ".js");
+const v = window.sapdViewModels;
+const c = window.sapdComponents;
+
+test("loading the current route leaves a manually opened menu intact, navigating selects the new group", (t) => {
+  const app = { dataset: { shellRoute: "/" } };
+  const summary = { classList: { toggle() {} }, setAttribute() {} };
+  const group = {
+    dataset: { navId: "workbench" }, open: true, classList: { toggle() {} },
+    querySelector: (selector) => selector.includes("summary") ? summary : null,
+  };
+  const original = { document, css: globalThis.CSS, frame: window.requestAnimationFrame };
+  t.after(() => {
+    globalThis.document = original.document;
+    globalThis.CSS = original.css;
+    window.requestAnimationFrame = original.frame;
+  });
+  globalThis.document = {
+    getElementById: (id) => id === "app" ? app : null,
+    querySelectorAll: (selector) => selector === ".navigation-group" ? [group] : [],
+    querySelector: () => null,
+  };
+  globalThis.CSS = { escape: String };
+  window.requestAnimationFrame = () => {};
+  const refresh = (activeRoute) => c.AppShell.updateApplicationShell({ activeRoute });
+  refresh("/");
+  assert.equal(group.open, true);
+  refresh("/standards/crf");
+  assert.equal(group.open, false);
+  refresh("/workbench/annotations");
+  assert.equal(group.open, true);
+});
+
+const environmentWorkbench = {
+  environment_scope_tree: ["E1", "E2"].map((id) => ({
+    id, title: id,
+    objects: [{
+      id: "shared", title: "同一信息化对象", sources: [{ sheet: id }],
+      segments: [{ id: id + "-s", title: "分段" }],
+      scope_mappings: [{
+        scope: { id: "scope-" + id, title: "作用域" },
+        services: [{ id: "service-" + id, modules: [{ id: "module-" + id }], measures: [{ id: "measure-" + id }], systems: [{ id: "system-" + id }] }],
+      }],
+    }],
+  })),
+};
+const envRequest = { selectedEnvironmentId: "E2", selectedSegmentId: "E2-s", selectedObjectId: "shared" };
+const environment = (request) => v.buildEnvironmentWorkspaceViewModel({ environmentWorkbench, ...request });
+
+test("环境树、详情、关系和来源均定位到 E2 分支", () => {
+  const m = environment(envRequest);
+  assert.deepEqual(m.selection, v.resolveEnvironmentSelection({ environmentWorkbench, ...envRequest }));
+  assert.equal(m.selection.status, "selected");
+  assert.equal(m.selectedEnvironment.id, "E2");
+  assert.equal(m.selectedSegment.id, "E2-s");
+  assert.equal(m.selectedObject.id, "shared");
+  assert.deepEqual(m.detailPanel.segments.map((s) => s.id), ["E2-s"]);
+  assert.deepEqual(m.sourceEvidence.map((s) => s.sheet), ["E2"]);
+  assert.equal(m.scopeServiceRows.length, 1);
+  const [row] = m.scopeServiceRows;
+  assert.equal(row.scope.id, "scope-E2");
+  assert.equal(row.service.id, "service-E2");
+  assert.equal(row.modules[0].id, "module-E2");
+  assert.equal(row.measures[0].id, "measure-E2");
+  assert.equal(row.securitySystems[0].id, "system-E2");
+  const html = c.EnvironmentLocalRelationMap.render({
+    viewModel: m, activeTab: "mapping", selectedEnvironmentId: "E1", expandedIds: ["E1", "E2", "E1-s", "E2-s"],
+  });
+  const active = html.match(/<button class="[^"]*environment-tree-row [^"]*active"[^>]*>/g) || [];
+  assert.equal(active.length, 1);
+  assert.match(active[0], /data-environment-id="E2" data-environment-segment-id="E2-s" data-environment-object-id="shared"/);
+  assert.equal(environment({ selectedSegmentId: "E2-s" }).selectedMode, "segment");
+  assert.equal(environment({ selectedEnvironmentId: "E2" }).selectedMode, "environment");
+  assert.equal(environment({ search: "scope-E2" }).selectionSource, "search");
+});
+
+test("过期路径、交叉分支、歧义和被筛掉的显式路径不能回退", () => {
+  for (const [request, status] of [
+    [{ selectedObjectId: "shared" }, "ambiguous"],
+    [{ selectedObjectId: "shared", search: "scope-E1" }, "ambiguous"],
+    [{ ...envRequest, selectedObjectId: "expired" }, "target_missing"],
+    [{ ...envRequest, selectedSegmentId: "E1-s" }, "target_missing"],
+    [{ ...envRequest, selectedEnvironmentId: "expired" }, "target_missing"],
+    [{ ...envRequest, search: "scope-E1" }, "target_missing"],
+  ]) {
+    const m = environment(request);
+    assert.equal(m.selection.status, status);
+    assert.equal(m.selectedObject, null);
+    assert.equal(m.selectedEnvironment, null);
+    assert.equal(m.selectedSegment, null);
+    assert.equal(m.scopeServiceRows.length, 0);
+    assert.equal(m.sourceEvidence.length, 0);
+    assert.match(c.EnvironmentLocalRelationMap.render({ viewModel: m, activeTab: "mapping" }), /重新选择/);
+  }
+  const management = structuredClone(environmentWorkbench);
+  management.environment_scope_tree[1].objects[0].segments.push({ id: "E2-other", sources: [{ sheet: "other" }] });
+  assert.equal(environment({ management, ...envRequest, selectedSegmentId: "" }).selection.status, "ambiguous");
+  const m = environment({ management, ...envRequest });
+  assert.deepEqual(m.detailPanel.segments.map((s) => s.id), ["E2-s"]);
+  assert.deepEqual(m.sourceEvidence.map((s) => s.sheet), ["E2"]);
+  management.environment_scope_tree[1].objects[0].segments = [];
+  assert.equal(environment({ management, ...envRequest, selectedSegmentId: "E2:segment:unclassified" }).selectedObject.id, "shared");
+});
+
+const tab = (id, ids) => ({ id, title: id, columns: ["数量"], rows: ids.map((key) => ({ id: key, 数量: 0 })) });
+const standards = { frameworks: [
+  { id: "F1", title: "F1", tabs: [tab("first", ["row"])] },
+  { id: "F2", title: "F2", tabs: [tab("first", ["row"]), tab("second", ["row", "other"])] },
+] };
+const standard = (request) => v.buildMaintenanceWorkspaceViewModel({ section: "standards", standards, standardFrameworkId: "F2", ...request });
+const standardHtml = (model) => c.StandardFrameworkTable.render({ ...model, activeTableId: model.activeStandardTableId });
+
+test("标准行仅在指定表选中，保留零值和超出初次渲染范围的定位目标", () => {
+  const m = standard({ standardTableId: "second", selectedId: "row" });
+  assert.equal(m.selection.status, "selected");
+  assert.equal(m.selection.row.tableId, "second");
+  assert.equal(m.detailPanel.facts[0].value, 0);
+  const html = standardHtml(m);
+  assert.match(html, /data-maintenance-detail="row" data-framework-id="F2" data-table-id="second" data-standard-row-ref="standard_control:F2:second:row"/);
+  assert.equal((html.match(/<tr class="[^"]* active"/g) || []).length, 1);
+  assert.equal(standard({ selectedId: "other" }).activeStandardTableId, "second");
+  const bigTable = tab("many", Array.from({ length: 1001 }, (_, i) => "R" + i));
+  const big = standard({ standards: { frameworks: [{ id: "F2", tabs: [bigTable] }] }, selectedId: "R1000" });
+  assert.match(standardHtml(big), /<tr class="[^"]* active" data-maintenance-id="R1000"/);
+});
+
+test("标准框架、表和行失效或歧义时显示可恢复提示，旧指南路由不改投首页", () => {
+  for (const [request, status] of [
+    [{ standardFrameworkId: "expired", standardTableId: "first", selectedId: "row" }, "target_missing"],
+    [{ standardFrameworkId: "", standardTableId: "first", selectedId: "row" }, "target_missing"],
+    [{ standardFrameworkId: "F1", standardTableId: "expired", selectedId: "row" }, "target_missing"],
+    [{ standardTableId: "expired", selectedId: "row" }, "target_missing"],
+    [{ standardTableId: "first", selectedId: "other" }, "target_missing"],
+    [{ standardTableId: "first", selectedId: "expired" }, "target_missing"],
+    [{ selectedId: "row" }, "ambiguous"],
+    [{ standards: { ...standards, loadedFrameworks: { F2: standards.frameworks[0] } }, selectedId: "row" }, "target_missing"],
+  ]) {
+    const model = standard(request);
+    assert.equal(model.selection.status, status);
+    assert.equal(model.selectedId, null);
+    assert.equal(model.detailPanel, null);
+    const html = standardHtml(model);
+    assert.match(html, /role="status"/);
+    assert.doesNotMatch(html, /<tr class="[^"]* active"/);
+    if (request.standardTableId === "expired") {
+      assert.doesNotMatch(html, /aria-selected="true"/);
+      assert.match(html, /tabindex="0"[^>]*data-tab-target="first"/);
+    }
+  }
+  const stale = c.StandardFrameworkTable.render({ ...standard({}), activeTableId: "expired", selectedId: "row" });
+  assert.doesNotMatch(stale, /aria-selected="true"/);
+  assert.match(stale, /未定位到标准表/);
+  for (const route of ["/standards/expired", "/guides/expired"]) {
+    const target = c.AppShell.getRouteTarget(route);
+    assert.equal(target.route, route);
+    assert.equal(target.targetMissing, true);
+  }
+  assert.equal(c.AppShell.getRouteTarget("/standards/workforce-reference").route, "/standards/workforce-reference");
+});
+
+test("同名同码的数据过程不共用策略，跨生命周期、缺 ID 和过期请求不回退", () => {
+  const lifecycleWorkbench = { objects: { lifecycle_stage: {
+    a: { id: "a", code: "DT-A", lifecycleType: "data", title: "同名过程" },
+    b: { id: "b", code: "DT-A", lifecycleType: "data", title: "同名过程" },
+    p: { id: "p", lifecycleType: "application_security_development", title: "开发" },
+    untyped: { id: "untyped", title: "未知" },
+    noId: { code: "NO-ID", lifecycleType: "data" },
+  } } };
+  const options = {
+    lifecycleWorkbench, lifecycleWorkbenchViewModel: v.buildLifecycleWorkbenchViewModel({ workbench: lifecycleWorkbench }),
+    lifecycle: { data_lifecycle: { processes: [{
+      id: "a", code: "DT-A", title: "同名过程",
+      data_policy_rows: [{ category: "只属于A" }, { category: "错放的策略", stage_id: "b" }],
+    }] } },
+  };
+  const dt = (selectedProcessId, search = "") => v.buildDataSecurityLifecycleViewModel({ ...options, selectedProcessId, search });
+  assert.deepEqual(dt("a").policyRows.map((row) => row.category), ["只属于A"]);
+  assert.deepEqual(dt("b").policyRows, []);
+  assert.deepEqual(dt("b", "只属于A").navigationTree.map((s) => s.id), ["a"]);
+  assert.equal(dt("b").relationshipSummary.technicalConsistencyStatus, "无法核对");
+  for (const id of ["p", "expired", "NO-ID", "untyped"]) {
+    assert.equal(dt(id).selection.status, "target_missing");
+    assert.equal(dt(id).selectedStage, null);
+  }
+  for (const id of ["b", "expired", "untyped"]) {
+    const ap = v.buildApplicationSecurityLifecycleViewModel({ ...options, selectedProcessId: id });
+    assert.equal(ap.selection.status, "target_missing");
+    assert.equal(ap.selectedStage, null);
+  }
+  const raw = v.buildDataSecurityLifecycleViewModel({ lifecycle: options.lifecycle, selectedProcessId: "a", search: "错放的策略" });
+  assert.equal(raw.navigationTree.length, 0);
+  assert.deepEqual(raw.selectedStage.dataPolicyRows.map((row) => row.category), ["只属于A"]);
+});
+
+test("技术映射核对要求两侧有可核对的标识，不以同名代替身份", () => {
+  const first = { id: "s1", code: "same", title: "同名" };
+  const other = { ...first, id: "s2" };
+  const unnamed = { title: "同名" };
+  for (const [services, policyServices, expected] of [
+    [[], [], "无法核对"], [[first], [], "无法核对"], [[], [first], "无法核对"],
+    [[unnamed], [unnamed], "无法核对"], [[first], [other], "待核对"], [[first], [first], "两表一致"],
+  ]) {
+    const stage = { id: "dt", title: "数据", order: 0, technical_services: services, data_policy_rows: [{ technical_services: policyServices }] };
+    const m = v.buildDataSecurityLifecycleViewModel({ lifecycle: { data_lifecycle: { processes: [stage] } }, selectedProcessId: "dt" });
+    assert.equal(m.selectedStage.order, 0);
+    assert.equal(m.relationshipSummary.technicalConsistencyStatus, expected);
+    assert.equal(m.relationshipSummary.serviceConsistencyDelta, expected === "无法核对" ? null : expected === "待核对" ? 2 : 0);
+  }
+});
+
+function serviceModel(fields) {
+  const service = { id: "S", code: "S1", title: "服务", sources: [{ sheet: "来源表", raw_value: "不显示原文", row: 0 }], ...fields };
+  return v.buildMaintenanceWorkspaceViewModel({
+    section: "services", selectedId: "S",
+    management: { security_technical_services: [{ service, scopes: [{ id: "scope", title: "私有云" }] }] },
+  });
+}
+
+test("服务回访展开所属分组，展示受控定义、适用范围和折叠的来源位置", () => {
+  const m = serviceModel({ description: "短摘要", definition: "受控定义" });
+  const html = c.TechnicalServiceMaintenanceTable.render({ ...m, scopeGroups: m.serviceScopeGroups });
+  assert.match(html, /data-maintenance-detail="S" data-service-code="S1"/);
+  assert.match(html, /<tr class="[^"]* active"[^>]*data-maintenance-id="S">/);
+  const detail = c.MaintenanceDetailPanel.render(m);
+  assert.match(detail, /服务定义<\/strong> 受控定义/);
+  assert.match(detail, /私有云/);
+  assert.match(detail, /data-maintenance-evidence>/);
+  assert.match(detail, /来源表.*第 0 行/);
+  assert.doesNotMatch(detail, /不显示原文/);
+  assert.match(c.MaintenanceDetailPanel.render(serviceModel({})), /待补充定义/);
+});
+
+test("来源归属错误时拦截正文和坐标，分页未完不能判定指纹已变化", () => {
+  const m = serviceModel({});
+  const item = { canonical_ref: "service:S", file_name: "/private/home/file.xlsx", source_cell: "C2", source_hash: "new", raw_value: "不显示原文" };
+  const render = (extra) => c.MaintenanceDetailPanel.render({ ...m, evidence: {
+    status: "ready", open: true, definition: "可信定义", canonicalRef: "service:S", items: [item],
+    knowledgeVersion: "V2", savedVersion: "V1", savedSourceHash: "old", ...extra,
+  } });
+  const ok = render({});
+  assert.match(ok, /可信定义/);
+  assert.match(ok, /file.xlsx.*单元格 C2/);
+  assert.match(ok, /版本已变化/);
+  assert.match(ok, /来源指纹已变化/);
+  assert.match(ok, /data-maintenance-evidence open/);
+  assert.doesNotMatch(ok, /private\/home|不显示原文/);
+  assert.match(render({ hasMore: true }), /来源指纹暂时无法核对/);
+  assert.match(render({ savedSourceHash: "new" }), /已找到记录时的来源指纹/);
+  const wrong = render({ canonicalRef: "service:other" });
+  assert.match(wrong, /与当前对象不一致/);
+  assert.doesNotMatch(wrong, /可信定义|file.xlsx|单元格 C2/);
+  const error = render({ status: "error", error: "读取失败<测试>" });
+  assert.match(error, /读取失败&lt;测试&gt;/);
+  assert.match(error, /data-maintenance-evidence-retry/);
+});
+
+const ready = { status: "ready", loadedAt: "2026-12-13T02:00:00Z" };
+const error = { status: "error", error: "读取失败<测试>" };
+const settings = (route, mcp, mcpReadState) => c.SystemSettings.render({ route: "/settings/" + route, mcp, mcpReadState });
+const ai = (service, connections, mcp) => settings("ai-integration", mcp, { service, connections });
+const privacy = (audit, read) => settings("privacy-audit", { audit }, { audit: read });
+
+test("服务与连接独立失败和恢复，状态未知时不显示已停止或启动按钮", () => {
+  const mcp = { status: { service_state: "ready" }, connections: [] };
+  const connectionFailure = ai(ready, error, mcp);
+  assert.match(connectionFailure, /已启动/);
+  assert.match(connectionFailure, /读取失败&lt;测试&gt;/);
+  assert.doesNotMatch(connectionFailure, /尚无客户端连接记录|已停止/);
+  assert.match(connectionFailure, /仅限本机连接，免认证/);
+  const serviceFailure = ai(error, ready, { status: { service_state: "stopped" }, connections: [{ display_name: "恢复的连接" }] });
+  assert.match(serviceFailure, /恢复的连接/);
+  assert.match(serviceFailure, /状态未知/);
+  assert.doesNotMatch(serviceFailure, /已停止|data-mcp-settings-action="start"/);
+  const stale = ai({ ...error, loadedAt: ready.loadedAt }, ready, mcp);
+  assert.match(stale, /上次成功读取/);
+  assert.match(stale, /上次服务状态/);
+  assert.doesNotMatch(stale, /data-mcp-settings-action="stop"/);
+  const recovered = ai(ready, ready, { status: { service_state: "stopped" }, connections: [] });
+  assert.match(recovered, /已停止/);
+  assert.match(recovered, /data-mcp-settings-action="start"/);
+  assert.match(recovered, /尚无客户端连接记录/);
+  assert.doesNotMatch(recovered, /读取失败/);
+  const paths = c.SystemSettings.render({ route: "/settings/system", pendingAction: "dataRoot" });
+  assert.equal((paths.match(/data-settings-path-action="[^"]+" disabled/g) || []).length, 3);
+});
+
+test("审计失败、未知、空集、上次快照、保留策略和分页显示互不冒充", () => {
+  const empty = { state: "ready", enabled: true, event_count: 0, recent_events: [] };
+  const unknown = privacy({ ...empty, state: "unknown", enabled: false }, ready);
+  assert.match(unknown, /状态未知/);
+  assert.doesNotMatch(unknown, /未启用|暂无审计记录|<strong>0 条/);
+  const failure = privacy(empty, error);
+  assert.match(failure, /读取失败/);
+  assert.match(failure, /data-settings-refresh/);
+  assert.doesNotMatch(failure, /未启用|暂无审计记录|<strong>0 条/);
+  const recovered = privacy(empty, ready);
+  assert.match(recovered, /暂无审计记录/);
+  assert.doesNotMatch(recovered, /30 天|已关闭|读取失败/);
+  assert.match(privacy({ ...empty, auto_prune_audit: false }, ready), /已关闭/);
+  assert.match(privacy({ ...empty, state: "disabled", enabled: false }, ready), /未启用/);
+  const audit = {
+    ...empty, event_count: 44, display_limit: 30, page: 2, page_count: 3, page_size: 10,
+    auto_prune_audit: true, retention_days: 7, retention_bytes: 1048576, max_events: 100,
+    recent_events: [{ event_type: "TOOL_CALL", tool_name: "search_knowledge", result_code: "OK", occurrence_count: 10 }],
+  };
+  const page = privacy(audit, ready);
+  assert.match(page, /原始记录 11–20，本页合并为 1 组（共存储 44 条）/);
+  assert.match(page, /第 2 \/ 3 页/);
+  assert.match(page, /7 天、100 条或 1 MB/);
+  const stale = privacy(audit, { ...error, loadedAt: ready.loadedAt });
+  assert.match(stale, /上次快照/);
+  assert.doesNotMatch(stale, /data-mcp-audit-page|记录正常/);
+});
+
+test("入口资源应唯一、带版本且顺序正确，不依赖某次构建的时间戳", () => {
+  const client = '<script defer src="./dataClient.js?v=next-1"></script>';
+  const app = '<script src="./app.js?v=next-2"></script>';
+  assert.ok(hasSearchEntryScripts(client + app));
+  assert.ok(hasVersionedAsset('<link rel="stylesheet" href="./app.css?v=3">', "app.css"));
+  for (const invalid of [
+    app + client, client + app + app, client + "<!-- " + app + " -->",
+    client + app.replace("app.js", "app.js.old"), client + app.replace("next-2", ""),
+    client + app.replace("next-2", "1&v=2"), client + app.replace("?v=next-2", ""),
+  ]) assert.equal(hasSearchEntryScripts(invalid), false);
+});

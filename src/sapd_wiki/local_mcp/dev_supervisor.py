@@ -707,6 +707,10 @@ class DevSidecarSupervisor:
             self._state_version += 1
 
     def _store_signature(self) -> str:
+        if self._anonymous_http:
+            # The v2 sidecar appends observations on a separate connection.
+            # Don't deserialize either history just to refresh service state.
+            return str(self._store.external_data_version())
         pending = self._store.list_authorization_requests()
         clients = self._store.list_client_summaries()
         audit = self._store.read_audit(limit=1000)
@@ -941,6 +945,12 @@ class DevSidecarSupervisor:
             "last_checked_at": _iso(self._last_checked_at),
             "checks": checks,
         }
+
+    def read_state_version(self) -> int:
+        """Read the control revision without requiring a process health check."""
+        with self._lock:
+            self._sync_external_version()
+            return self._state_version
 
     def read_snapshot(self) -> Mapping[str, Any]:
         with self._lock:

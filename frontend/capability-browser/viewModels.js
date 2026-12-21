@@ -41,7 +41,14 @@
     const requestedId = text(selectedId).trim();
     const selectionSource = source || (requestedId ? "explicit" : "initial_landing");
     if (requestedId) {
-      const row = allRows.find((item) => objectId(item) === requestedId) || null;
+      const matches = allRows.filter((item) => objectId(item) === requestedId);
+      if (matches.length > 1) {
+        return {
+          id: null, row: null, status: "ambiguous", source: selectionSource, grain, requestedId,
+          message: `${label || "当前对象"}“${requestedId}”存在多条记录，请重新选择。`,
+        };
+      }
+      const row = matches[0] || null;
       if (row) {
         return {
           id: objectId(row),
@@ -1248,15 +1255,18 @@
     const dataState = text(capabilityProjection.data_state || capabilityProjection.dataState || "").trim();
     if (dataState && dataState !== "ready" && dataState !== "empty") return false;
     const selected = capabilityProjection.selected || {};
-    const selectedKeys = [selected.id, selected.code].map(text).filter(Boolean);
-    const expectedKeys = [selectedDetail.id, selectedDetail.code].map(text).filter(Boolean);
-    return text(selected.type) === text(selectedDetail.type) && selectedKeys.some((key) => expectedKeys.includes(key));
+    if (text(selected.type) !== text(selectedDetail.type)) return false;
+    if (objectId(selected)) return objectId(selected) === objectId(selectedDetail);
+    return Boolean(selected.code && selected.code === selectedDetail.code);
   }
 
   function projectedLocalRelationMapFor(capabilityProjection, selectedFocusId) {
     if (!isReadyCapabilityProjection(capabilityProjection)) return null;
     const byFocusId = capabilityProjection.localRelationMapsByFocusId || capabilityProjection.local_relation_maps_by_focus_id || {};
-    if (selectedFocusId && byFocusId[selectedFocusId]) return byFocusId[selectedFocusId];
+    if (selectedFocusId && byFocusId[selectedFocusId]) {
+      const candidate = byFocusId[selectedFocusId];
+      if (!candidate.focus?.id || candidate.focus.id === selectedFocusId) return candidate;
+    }
     const maps = list(capabilityProjection.localRelationMaps || capabilityProjection.local_relation_maps);
     if (selectedFocusId) {
       const selectedMap = maps.find((item) => item?.focus?.id === selectedFocusId);
@@ -1635,7 +1645,7 @@
           requestedId: "",
           message: flattenCapabilities(capabilityTree).length ? "请选择安全能力对象" : "暂无安全能力对象数据",
         };
-    const selectedRaw = selectedResult.selected;
+    const selectedRaw = selection.row ? selectedResult.selected : null;
     const selectedCapability = compactEntity(selectedRaw);
     const selectedDetail = selectedCapability;
     const selectedId = selectedCapability?.id || null;
@@ -3205,7 +3215,7 @@
   }
 
   function serviceDefinitionText(service) {
-    return businessText(service?.description || service?.definition || service?.summary, "待补充定义");
+    return businessText(service?.definition || service?.description || service?.summary, "待补充定义");
   }
 
   function scopeKey(scope) {
@@ -3849,23 +3859,45 @@
     };
   }
 
-  function buildStandardFrameworkViewModel({ standards, search, standardFrameworkId = "mlps-level-3", standardTableId = "" }) {
+  function buildStandardFrameworkViewModel({ standards, search, standardFrameworkId, standardTableId = "", selectedId }) {
     const query = normalizeSearch(search);
     const frameworks = list(standards?.frameworks);
-    const indexedFramework = frameworks.find((framework) => framework.id === standardFrameworkId) || frameworks[0] || null;
-    const loadedFramework = standards?.loadedFrameworks?.[indexedFramework?.id];
-    const activeFramework = loadedFramework || indexedFramework || null;
-    const frameworkTables = list(activeFramework?.tabs).length
+    const frameworkId = text(standardFrameworkId).trim();
+    const requestedTableId = text(standardTableId).trim();
+    const requestedRowId = text(selectedId).trim();
+    const matchingFrameworks = frameworkId ? frameworks.filter((framework) => objectId(framework) === frameworkId) : [];
+    const indexedFramework = frameworkId
+      ? matchingFrameworks.length === 1 ? matchingFrameworks[0] : null
+      : requestedTableId || requestedRowId ? null : frameworks.find((framework) => framework.id === "mlps-level-3") || frameworks[0] || null;
+    const loadedFramework = indexedFramework && standards?.loadedFrameworks?.[indexedFramework.id];
+    const activeFramework = loadedFramework && objectId(loadedFramework) !== objectId(indexedFramework)
+      ? null : loadedFramework || indexedFramework;
+    const frameworkTables = !activeFramework ? [] : list(activeFramework.tabs).length
       ? list(activeFramework.tabs)
-      : [
-          {
-            id: activeFramework?.id || "standard",
-            title: activeFramework?.title || "标准/框架",
-            columns: list(activeFramework?.columns),
-            rows: list(activeFramework?.rows),
-          },
-        ];
-    const activeTableId = frameworkTables.some((table) => table.id === standardTableId) ? standardTableId : frameworkTables[0]?.id || "";
+      : [{ id: activeFramework.id, title: activeFramework.title, columns: list(activeFramework.columns), rows: list(activeFramework.rows) }];
+    let selectionError = null;
+    const fail = (grain, requestedId, label, ambiguous = false) => ({
+      id: null, row: null, grain, requestedId, source: "explicit", status: ambiguous ? "ambiguous" : "target_missing",
+      message: ambiguous ? `${label}“${requestedId}”对应多个位置，请重新选择。` : `未定位到${label}“${requestedId}”，请重新选择。`,
+    });
+    if (!activeFramework && (frameworkId || requestedTableId || requestedRowId)) {
+      selectionError = frameworkId ? fail("standard_framework", frameworkId, "标准框架", matchingFrameworks.length > 1)
+        : { ...fail("standard_framework", "", "标准框架"), message: "原引用缺少标准框架，请先选择框架。" };
+    }
+    let activeTableId = "";
+    if (requestedTableId && !selectionError) {
+      const matches = frameworkTables.filter((table) => objectId(table) === requestedTableId);
+      if (matches.length === 1) activeTableId = requestedTableId;
+      else selectionError = fail("standard_table", requestedTableId, "标准表", matches.length > 1);
+    } else if (requestedRowId && frameworkTables.length > 1 && !selectionError) {
+      const matches = frameworkTables.filter((table) => list(table.rows).some((row) => objectId(row) === requestedRowId));
+      const incomplete = frameworkTables.some((table) => table.dataPath && !table.loaded && !list(table.rows).length);
+      if (matches.length === 1 && !incomplete) activeTableId = objectId(matches[0]);
+      else if (incomplete) selectionError = { ...fail("standard_table", requestedRowId, "标准表", true), message: "无法确定原行所属的标准表，请先选择表格。" };
+      else selectionError = fail("standard_row", requestedRowId, "标准行", matches.length > 1);
+    } else if (!selectionError) {
+      activeTableId = objectId(frameworkTables[0]);
+    }
     const tableModels = frameworkTables.map((table, tableIndex) => {
       const columns = list(table.columns);
       const rows = list(table.rows)
@@ -3873,6 +3905,7 @@
           id: row.id || `${activeFramework?.id || "standard"}:${table.id || tableIndex}:${index}`,
           frameworkId: activeFramework?.id || "",
           tableId: table.id || `${tableIndex}`,
+          columns,
           values: row,
         }))
         .filter((row) => !query || columns.some((column) => includesSearch(query, row.values[column])));
@@ -3887,7 +3920,11 @@
         active: (table.id || `${tableIndex}`) === activeTableId,
       };
     });
-    const activeTable = tableModels.find((table) => table.active) || tableModels[0] || { columns: [], rows: [] };
+    const activeTable = tableModels.find((table) => table.active) || { columns: [], rows: [] };
+    if (!selectionError && requestedRowId) {
+      const matches = activeTable.rows.filter((row) => objectId(row) === requestedRowId);
+      if (matches.length !== 1) selectionError = fail("standard_row", requestedRowId, "标准行", matches.length > 1);
+    }
     const rows = activeTable.rows || [];
     const columns = activeTable.columns;
     const totalFrameworkRows = (framework) =>
@@ -3904,7 +3941,8 @@
         count: totalFrameworkRows(framework),
       })),
       activeFrameworkId: activeFramework?.id || "",
-      activeStandardTableId: activeTable.id || activeTableId || "",
+      activeStandardTableId: activeTableId,
+      selectionError,
       activeFrameworkTitle: activeFramework?.title || "",
       summaryBadges: list(activeFramework?.summaryBadges),
       summaryNote: activeFramework?.summaryNote || "",
@@ -3914,7 +3952,7 @@
         totalRows: frameworks.reduce((sum, framework) => sum + totalFrameworkRows(framework), 0),
       },
       dataState: standards?.data_state || "",
-      emptyState: rows.length ? "" : "暂无标准框架数据，请先执行标准框架 JSON 投影。",
+      emptyState: selectionError?.message || (rows.length ? "" : query ? "当前表没有符合搜索条件的记录。" : "当前标准表暂无记录。"),
     };
   }
 
@@ -3932,6 +3970,24 @@
           { label: "L2 安全能力", value: [row.capabilityCode, row.capabilityTitle].filter(Boolean).join(" ") || row.title },
         ],
         sections: [],
+        sourceEvidence,
+      };
+    }
+    if (section === "environment-objects") {
+      const labels = { information_environment: "信息化环境", environment_segment: "环境子类", information_object: "信息化对象" };
+      return {
+        type: labels[row.type] || "环境对象",
+        code: row.code,
+        title: row.title,
+        description: row.description,
+        facts: [
+          { label: "信息化环境", value: row.environmentTitle },
+          { label: "环境子类", value: row.segmentTitle },
+        ].filter((fact) => fact.value),
+        sections: list(row.contexts).length ? [{
+          title: "所属路径",
+          items: row.contexts.map((context) => context.contextTitle || list(context.contextPath).join(" / ")).filter(Boolean),
+        }] : [],
         sourceEvidence,
       };
     }
@@ -4051,6 +4107,7 @@
           { label: "定义状态", value: row.definition === "待补充定义" ? "待补充" : "正常" },
         ],
         sections: [
+          { title: "适用作用域", items: row.linkedScopes },
           { title: "归属安全能力 / 关注点", items: row.ownershipFocuses },
           { title: relationLabel("security_module_or_measure", "关联安全技术模块/措施"), items: row.linkedModuleMeasures },
           { title: relationLabel("security_system", "关联安全系统"), items: row.linkedSystems },
@@ -4073,21 +4130,16 @@
     }
     if (section === "standards") {
       const values = row.values || {};
-      const columns = Object.keys(values).filter((key) => key !== "id");
+      const columns = list(row.columns).filter((key) => key !== "id");
       return {
         type: "标准控制项",
-        code: values["保护措施编号"] || "",
-        title: values["名称"] || values["等保三级控制要求"] || "标准控制项",
-        description: values["描述"] || values["等保三级控制要求"] || "",
+        code: values["Safeguard ID"] || values["SCF编号"] || values["保护措施编号"] || values["控制项ID"] || values["控制ID"] || values["ID"] || values["编号"] || "",
+        title: values["名称"] || values["控制名称"] || values["保障措施域"] || values["SCF控制项"] || values["工作任务"] || values["岗位/角色"] || values["等保三级控制要求"] || "标准控制项",
+        description: values["描述"] || values["保障措施描述"] || values["任务描述"] || values["说明"] || values["等保三级控制要求"] || "",
         facts: columns
-          .filter((column) => column !== "描述" && column !== "等保三级控制要求")
-          .map((column) => ({ label: column, value: values[column] || "待处理" })),
-        sections: [
-          {
-            title: values["描述"] ? "描述" : "等保三级控制要求",
-            items: [values["描述"] || values["等保三级控制要求"] || ""].filter(Boolean),
-          },
-        ],
+          .filter((column) => !["描述", "保障措施描述", "任务描述", "说明", "等保三级控制要求"].includes(column))
+          .map((column) => ({ label: column, value: values[column] ?? "待补充" })),
+        sections: [],
         sourceEvidence,
       };
     }
@@ -4183,7 +4235,7 @@
     return [];
   }
 
-  function buildMaintenanceWorkspaceViewModel({ capabilityTree, environmentDictionary, environmentDictionaryEnabled = false, management, maintenance, lifecycle, standards, section = "scopes", selectedId, search, referenceTab = "gbt", standardFrameworkId = "mlps-level-3", standardTableId = "" }) {
+  function buildMaintenanceWorkspaceViewModel({ capabilityTree, environmentDictionary, environmentDictionaryEnabled = false, management, maintenance, lifecycle, standards, section = "scopes", selectedId, search, referenceTab = "gbt", standardFrameworkId, standardTableId = "" }) {
     const normalizedSection = ["capability-directory", "scopes", "environment-objects", "processes", "work-functions", "security-works", "services", "modules", "measures", "application-systems", "lcap-references", "references", "standards"].includes(section) ? section : "scopes";
     const normalizedReferenceTab = referenceTab === "gartner" ? "gartner" : "gbt";
     const maintenanceKnowledge = maintenance || management;
@@ -4220,12 +4272,12 @@
                 : normalizedSection === "references"
                   ? buildStandardRoleReferenceViewModel({ management: maintenanceKnowledge, search })
                   : normalizedSection === "standards"
-                    ? buildStandardFrameworkViewModel({ standards, search, standardFrameworkId, standardTableId })
+                    ? buildStandardFrameworkViewModel({ standards, search, standardFrameworkId, standardTableId, selectedId })
                   : { rows: [], summary: {}, emptyState: pageMeta.description };
     const selectableRows =
       normalizedSection === "references" ? (normalizedReferenceTab === "gartner" ? sectionViewModel.roleRows || [] : sectionViewModel.standardRows || []) : sectionViewModel.rows;
     const requestedMaintenanceId = text(selectedId).trim();
-    const selection =
+    const selection = sectionViewModel.selectionError || (
       normalizedSection === "environment-objects" && !text(selectedId).trim()
         ? {
             id: null,
@@ -4251,7 +4303,7 @@
             grain: "maintenance_object",
             requestedId: "",
             message: selectableRows.length ? "请选择知识库对象" : "暂无知识库对象数据",
-          };
+          });
     const selectedRow = selection.row;
     const sidecarSourceEvidence = selectedRow ? list(maintenanceKnowledge?.source_evidence_by_id?.[selectedRow.id]) : [];
     const sourceEvidence = sidecarSourceEvidence.length
@@ -4289,8 +4341,8 @@
       standardRows: sectionViewModel.standardRows || [],
       roleRows: sectionViewModel.roleRows || [],
       frameworkTabs: sectionViewModel.frameworkTabs || [],
-      activeFrameworkId: sectionViewModel.activeFrameworkId || standardFrameworkId,
-      activeStandardTableId: sectionViewModel.activeStandardTableId || standardTableId,
+      activeFrameworkId: sectionViewModel.activeFrameworkId ?? standardFrameworkId ?? "",
+      activeStandardTableId: sectionViewModel.activeStandardTableId ?? standardTableId,
       activeFrameworkTitle: sectionViewModel.activeFrameworkTitle || "",
       columns: sectionViewModel.columns || [],
       tables: sectionViewModel.tables || [],
@@ -4304,17 +4356,8 @@
       detailPanel: buildMaintenanceDetailPanel(selectedRow, normalizedSection, sourceEvidence),
       sourceEvidence,
       dataState: sectionViewModel.dataState || "",
-      emptyState: selection.status === "target_missing" ? selection.message : sectionViewModel.emptyState || "",
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : sectionViewModel.emptyState || "",
     };
-  }
-
-  function flattenEnvironmentObjects(management) {
-    return list(management?.environment_scope_tree).flatMap((environment) =>
-      list(environment.objects).map((object) => ({
-        environment,
-        object,
-      })),
-    );
   }
 
   function workbenchObjectRows(workbenchViewModel, type) {
@@ -4451,9 +4494,9 @@
       for (const relation of relationsOf("contains_object")) {
         const segment = entity("environment_segment", relation.sourceId);
         const object = entity("information_object", relation.targetId);
-        const environmentRelation = relationsOf("contains_segment").find((item) => item.targetId === relation.sourceId);
-        const environment = entity("information_environment", environmentRelation?.sourceId);
-        addObjectToEnvironment(environment, segment, object);
+        for (const parent of relationsOf("contains_segment").filter((item) => item.targetId === relation.sourceId)) {
+          addObjectToEnvironment(entity("information_environment", parent.sourceId), segment, object);
+        }
       }
     }
 
@@ -4553,6 +4596,15 @@
     };
   }
 
+  function environmentObjectSegments(environment, object) {
+    const segments = list(object?.segments);
+    if (!segments.length) return [{ id: `${environment.id}:segment:unclassified`, title: "未定义环境子类" }];
+    return segments.map((segment) => segment.id ? segment : {
+      ...segment,
+      id: `${environment.id}:segment:${segment.title || "unclassified"}`,
+    });
+  }
+
   function buildEnvironmentNavigationTree(management, search) {
     const query = normalizeSearch(search);
     const relationNodeKey = (item) => [item?.id, item?.code, item?.title, item?.name, item?.objectKind, item?.type].filter(Boolean).join("::");
@@ -4618,9 +4670,8 @@
           });
         const segmentsById = new Map();
         for (const object of objects) {
-          const segments = list(object.segments).length ? list(object.segments) : [{ id: `${environment.id}:segment:unclassified`, title: "未定义环境子类" }];
-          for (const segment of segments) {
-            const segmentId = segment.id || `${environment.id}:segment:${segment.title || "unclassified"}`;
+          for (const segment of environmentObjectSegments(environment, object)) {
+            const segmentId = segment.id;
             const segmentRow =
               segmentsById.get(segmentId) || {
                 id: segmentId,
@@ -4651,81 +4702,95 @@
       .filter((environment) => environment.objects.length || includesSearch(query, environment.title, environment.description));
   }
 
-  function findEnvironmentSelection(management, selectedObjectId, selectedEnvironmentId, selectedSegmentId, search) {
-    const query = normalizeSearch(search);
-    const relationNodeKey = (item) => [item?.id, item?.code, item?.title, item?.name, item?.objectKind, item?.type].filter(Boolean).join("::");
-    const environmentObjectServices = (object) => list(object?.scope_mappings).flatMap((mapping) => list(mapping.services));
-    const environmentObjectRelationNodes = (object) =>
-      uniqueBy(
-        environmentObjectServices(object).flatMap((service) => [
-          ...list(service.modules).map((module) => compactTechnicalObject(module, isSecurityTechnicalMeasure(module) ? "安全技术措施" : "安全技术模块")),
-          ...list(service.measures).map((measure) => compactTechnicalObject({ ...measure, type: "security_technical_measure" }, "安全技术措施")),
-          ...list(service.relationNodes).map((node) => compactTechnicalObject(node, isSecurityTechnicalMeasure(node) ? "安全技术措施" : "安全技术模块")),
-        ]),
-        relationNodeKey,
-      );
-    const environmentObjectSecuritySystems = (object) => {
-      const services = environmentObjectServices(object);
-      const relationNodes = environmentObjectRelationNodes(object);
-      return uniqueBy(
-        [
-          ...list(object?.securitySystems),
-          ...list(object?.systems),
-          ...list(object?.linkedSystems),
-          ...services.flatMap((service) => [...list(service.securitySystems), ...list(service.systems), ...list(service.linkedSystems)]),
-          ...relationNodes.flatMap((node) => [...list(node.securitySystems), ...list(node.systems), ...list(node.linkedSystems)]),
-        ].map(compactEntity).filter(Boolean),
-        (system) => system?.id || system?.code || system?.title,
-      );
+  // A branch belongs to a particular occurrence. Search filters must never disambiguate an old reference.
+  function environmentLocation(tree, { selectedEnvironmentId, selectedSegmentId, selectedObjectId }) {
+    const environmentId = text(selectedEnvironmentId).trim();
+    const segmentId = text(selectedSegmentId).trim();
+    const requestedObjectId = text(selectedObjectId).trim();
+    const none = { environmentId: "", segmentId: "", objectId: "" };
+    if (!environmentId && !segmentId && !requestedObjectId) return { ...none, status: "no_selection", message: "" };
+    const candidates = [];
+    for (const environment of list(tree)) {
+      if (environmentId && objectId(environment) !== environmentId) continue;
+      if (!segmentId && !requestedObjectId) {
+        candidates.push({ environment, objects: list(environment.objects), selectionType: "environment" });
+        continue;
+      }
+      const segmentObjects = [];
+      for (const object of list(environment.objects)) {
+        if (requestedObjectId && objectId(object) !== requestedObjectId) continue;
+        for (const segment of environmentObjectSegments(environment, object)) {
+          if (segmentId && objectId(segment) !== segmentId) continue;
+          const occurrence = { ...object, segments: [segment] };
+          if (requestedObjectId) {
+            candidates.push({ environment, segment, object: occurrence, objects: [occurrence], selectionType: "object" });
+          } else {
+            segmentObjects.push(occurrence);
+          }
+        }
+      }
+      if (segmentObjects.length) {
+        candidates.push({ environment, segment: segmentObjects[0].segments[0], objects: segmentObjects, selectionType: "segment" });
+      }
+    }
+    if (candidates.length !== 1) {
+      const path = [environmentId, segmentId, requestedObjectId].filter(Boolean).join(" / ");
+      return candidates.length
+        ? { ...none, status: "ambiguous", message: `“${path}”对应多个分支，请从目录重新选择环境、子类和对象。` }
+        : { ...none, status: "target_missing", message: `未定位到原环境路径“${path}”，请从目录重新选择。` };
+    }
+    const [match] = candidates;
+    return {
+      status: "selected",
+      environmentId: objectId(match.environment),
+      segmentId: objectId(match.segment),
+      objectId: objectId(match.object),
+      message: "",
+      match,
     };
-    const environmentObjectMatchesSearch = (environment, object) =>
-      includesSearch(
-        query,
-        environment?.id,
-        environment?.code,
-        environment?.title,
-        environment?.description,
-        object?.id,
-        object?.code,
-        object?.title,
-        object?.description,
-        ...list(object?.segments).flatMap((segment) => [segment?.id, segment?.code, segment?.title, segment?.description]),
-        ...list(object?.scope_mappings).flatMap((mapping) => [mapping?.scope?.id, mapping?.scope?.code, mapping?.scope?.title, mapping?.scope?.description]),
-        ...environmentObjectServices(object).flatMap((service) => [service?.id, service?.code, service?.title, service?.name, codeTitle(service)]),
-        ...environmentObjectRelationNodes(object).flatMap((node) => [node?.id, node?.code, node?.title, node?.name, node?.objectKind, node?.kind, codeTitle(node)]),
-        ...environmentObjectSecuritySystems(object).flatMap((system) => [system?.id, system?.code, system?.title, system?.name, codeTitle(system)]),
-      );
-    const environments = list(management?.environment_scope_tree)
-      .map((environment) => {
-        const objects = list(environment.objects).filter((object) => environmentObjectMatchesSearch(environment, object));
-        return { environment, objects };
-      })
-      .filter((row) => row.objects.length || includesSearch(query, row.environment.title, row.environment.description));
-    const objectSelection = environments
-      .flatMap(({ environment, objects }) => objects.map((object) => ({ selectionType: "object", environment, object, objects })))
-      .find((row) => row.object.id === selectedObjectId);
-    if (objectSelection) return { ...objectSelection, selectionSource: "explicit" };
-    const segmentSelection = environments
-      .flatMap(({ environment, objects }) =>
-        uniqueBy(list(objects).flatMap((object) => list(object.segments)), (segment) => segment?.id || segment?.title).map((segment) => ({
-          selectionType: "segment",
-          environment,
-          segment,
-          object: null,
-          objects: objects.filter((object) => list(object.segments).some((item) => (item.id || item.title) === (segment.id || segment.title))),
-        })),
-      )
-      .find((row) => (row.segment?.id || row.segment?.title) === selectedSegmentId);
-    if (segmentSelection) return { ...segmentSelection, selectionSource: "explicit" };
-    const environmentSelection = environments.find((row) => row.environment.id === selectedEnvironmentId);
-    if (environmentSelection) return { selectionType: "environment", selectionSource: "explicit", environment: environmentSelection.environment, object: null, objects: environmentSelection.objects };
-    if (!query) return null;
-    const fallback = environments[0];
-    if (!fallback) return null;
-    const object = fallback.objects[0] || null;
-    return object
-      ? { selectionType: "object", selectionSource: "search", environment: fallback.environment, object, objects: fallback.objects }
-      : { selectionType: "environment", selectionSource: "search", environment: fallback.environment, object: null, objects: fallback.objects };
+  }
+
+  function resolveEnvironmentSelection({ environmentWorkbench, environmentWorkbenchViewModel, management, ...request } = {}) {
+    const tree = management?.environment_scope_tree || environmentWorkbench?.environment_scope_tree;
+    const workbench = environmentWorkbenchViewModel || buildEnvironmentWorkbenchViewModel({ workbench: environmentWorkbench });
+    const { match, ...selection } = environmentLocation(tree || buildEnvironmentManagementFromWorkbench(workbench).environment_scope_tree, request);
+    return selection;
+  }
+
+  function findEnvironmentSelection(management, request, navigationTree, search) {
+    const query = normalizeSearch(search);
+    const tree = management?.environment_scope_tree;
+    const { match, ...selection } = environmentLocation(tree, request);
+    if (selection.status === "no_selection") {
+      if (!query) return null;
+      const environment = navigationTree[0];
+      if (!environment) return null;
+      const segment = environment.segments[0];
+      const preview = environmentLocation(tree, {
+        selectedEnvironmentId: environment.id,
+        selectedSegmentId: segment?.id,
+        selectedObjectId: segment?.objects[0]?.id,
+      });
+      const { match: previewMatch, ...previewSelection } = preview;
+      if (!previewMatch) return { selection: previewSelection, selectionSource: preview.status };
+      return { ...previewMatch, selection: previewSelection, selectionSource: "search" };
+    }
+    if (!match) return { selection, selectionSource: selection.status };
+    if (query) {
+      const visible = navigationTree.find((environment) => environment.id === selection.environmentId);
+      const visibleObjects = selection.segmentId
+        ? visible?.segments.find((segment) => segment.id === selection.segmentId)?.objects
+        : visible?.objects;
+      const visibleIds = new Set(list(visibleObjects).map(objectId));
+      if (!visibleObjects || (selection.objectId && !visibleIds.has(selection.objectId))) {
+        return {
+          selection: { status: "target_missing", message: "当前筛选未包含所选路径，请调整搜索词或重新选择。", environmentId: "", segmentId: "", objectId: "" },
+          selectionSource: "target_missing",
+        };
+      }
+      match.objects = match.objects.filter((object) => visibleIds.has(objectId(object)));
+    }
+    return { ...match, selection, selectionSource: "explicit" };
   }
 
   function buildEnvironmentScopeServiceRows(management, selectedObject, showObjectColumn, selectedEnvironment) {
@@ -5083,7 +5148,9 @@
   }
 
   function buildEnvironmentWorkspaceViewModel({ environmentWorkbench, environmentWorkbenchViewModel, management, selectedObjectId, selectedEnvironmentId, selectedSegmentId, search }) {
-    const environmentManagement = management || buildEnvironmentManagementFromWorkbench(environmentWorkbenchViewModel);
+    const environmentManagement = management || buildEnvironmentManagementFromWorkbench(
+      environmentWorkbenchViewModel || buildEnvironmentWorkbenchViewModel({ workbench: environmentWorkbench }),
+    );
     const dataSource = workbenchDataSource({
       workbench: environmentWorkbench,
       workbenchViewModel: environmentWorkbenchViewModel,
@@ -5091,8 +5158,8 @@
       fallbackName: "environment-workbench.json",
     });
     const navigationTree = buildEnvironmentNavigationTree(environmentManagement, search);
-    const topologyTree = buildEnvironmentNavigationTree(environmentManagement, "");
-    const selected = findEnvironmentSelection(environmentManagement, selectedObjectId, selectedEnvironmentId, selectedSegmentId, search);
+    const topologyTree = normalizeSearch(search) ? buildEnvironmentNavigationTree(environmentManagement, "") : navigationTree;
+    const selected = findEnvironmentSelection(environmentManagement, { selectedObjectId, selectedEnvironmentId, selectedSegmentId }, navigationTree, search);
     const selectedEnvironment = compactEntity(selected?.environment, "未命名环境");
     const selectedSegment = selected?.segment ? compactEntity(selected.segment, "未定义环境子类") : null;
     const selectedObject = selected?.object ? compactEntity(selected.object, "未命名对象") : null;
@@ -5140,6 +5207,7 @@
       selectedSegment,
       selectedObject,
       selectedMode: selected?.selectionType || "",
+      selection: selected?.selection || { status: "no_selection", environmentId: "", segmentId: "", objectId: "", message: "" },
       selectionSource,
       relationshipSummary: summary,
       scopeServiceRows,
@@ -5170,28 +5238,12 @@
     };
   }
 
-  function lifecycleSourcesFor(process, extras = []) {
-    return uniqueBy(
-      [
-        ...list(process?.sources),
-        ...list(process?.main_activities).flatMap((item) => list(item?.sources)),
-        ...list(process?.security_activities).flatMap((item) => list(item?.sources)),
-        ...list(process?.policy_requirements).flatMap((item) => list(item?.sources)),
-        ...list(process?.technical_services).flatMap((item) => list(item?.sources)),
-        ...list(process?.technology_modules).flatMap((item) => list(item?.sources)),
-        ...list(process?.technical_measures).flatMap((item) => list(item?.sources)),
-        ...list(process?.development_technical_services).flatMap((item) => list(item?.sources)),
-        ...list(process?.development_technical_modules).flatMap((item) => list(item?.sources)),
-        ...list(extras).flatMap((item) => list(item?.sources)),
-      ].filter(Boolean),
-      sourceEvidenceKey,
-    );
-  }
-
   function compactLifecycleItem(item, fallback = PENDING_TEXT) {
     const compact = compactEntity(item, fallback);
     return {
       ...compact,
+      // A display title does not establish that two technical mappings refer to the same item.
+      id: objectId(item) || text(item?.code).trim(),
       order: item?.order ?? item?.metadata?.order ?? "",
       category: businessText(item?.service_category || item?.category || item?.metadata?.service_category, ""),
       lifecycleType: item?.lifecycleType || item?.lifecycle_type || item?.metadata?.lifecycle_type || "",
@@ -5379,6 +5431,7 @@
       : [...list(row?.technology_modules || row?.technologyModules), ...list(row?.technical_measures || row?.technicalMeasures)];
     return {
       id: row?.id || `data-policy-row:${index}`,
+      stageId: text(row?.stageId || row?.stage_id || row?.processId || row?.process_id).trim(),
       category: businessText(row?.category, ""),
       sequence: businessText(row?.sequence, ""),
       policies: list(row?.policies).map(compactDataLifecyclePolicy),
@@ -5391,26 +5444,28 @@
     return list(rows).map(compactDataLifecyclePolicyRow);
   }
 
-  function findDataLifecycleProcess(lifecycle, selectedStage) {
-    if (!selectedStage) return null;
-    const candidates = list(lifecycle?.data_lifecycle?.processes);
-    return (
-      candidates.find((process) => process?.id === selectedStage.id) ||
-      candidates.find((process) => process?.code && process.code === selectedStage.code) ||
-      candidates.find((process) => titleOf(process, "") === titleOf(selectedStage, "")) ||
-      null
-    );
+  function lifecycleProcesses(group, expectedType) {
+    return list(group?.processes).filter((process) => {
+      if (!objectId(process)) return false;
+      // Legacy packages have separate AP and DT collections. An explicit type must agree with its collection.
+      const type = process.lifecycleType ?? process.lifecycle_type ?? process.metadata?.lifecycle_type;
+      return type === undefined || type === expectedType;
+    });
   }
 
   function dataPolicyRowsForStage(lifecycle, selectedStage) {
-    const workbenchRows = list(selectedStage?.dataPolicyRows || selectedStage?.data_policy_rows);
-    if (workbenchRows.length) return compactDataLifecyclePolicyRows(workbenchRows);
-    const sourceProcess = findDataLifecycleProcess(lifecycle, selectedStage);
-    return compactDataLifecyclePolicyRows(sourceProcess?.data_policy_rows || sourceProcess?.dataPolicyRows);
+    const stageId = objectId(selectedStage);
+    if (!stageId) return [];
+    let rows = list(selectedStage.dataPolicyRows || selectedStage.data_policy_rows);
+    if (!rows.length) {
+      const matches = lifecycleProcesses(lifecycle?.data_lifecycle, "data").filter((process) => objectId(process) === stageId);
+      if (matches.length !== 1) return [];
+      rows = list(matches[0].data_policy_rows || matches[0].dataPolicyRows);
+    }
+    return compactDataLifecyclePolicyRows(rows).filter((row) => !row.stageId || row.stageId === stageId);
   }
 
-  function dataLifecycleStageSearchText(lifecycleWorkbench, objectsById, lifecycle, stage) {
-    const policyRows = dataPolicyRowsForStage(lifecycle, stage);
+  function dataLifecycleStageSearchText(lifecycleWorkbench, objectsById, stage, policyRows) {
     return [
       lifecycleWorkbenchStageSearchText(lifecycleWorkbench, objectsById, stage),
       ...policyRows.flatMap((row) => [
@@ -5424,7 +5479,8 @@
   }
 
   function comparableItemKey(item) {
-    return text(item?.code || item?.title || item?.name || item).trim();
+    const key = text(item?.id || item?.code).trim();
+    return ["", "待补充", "未命名", "/", "-", "—", "不适用"].includes(key) ? "" : key;
   }
 
   function dataLifecycleTechnicalConsistency(stageRow, policyRows) {
@@ -5432,6 +5488,9 @@
     const policyServiceKeys = new Set(list(policyRows).flatMap((row) => list(row.technicalServices).map(comparableItemKey)).filter(Boolean));
     const stageModuleKeys = new Set([...list(stageRow?.technologyModules), ...list(stageRow?.technicalMeasures)].map(comparableItemKey).filter(Boolean));
     const policyModuleKeys = new Set(list(policyRows).flatMap((row) => list(row.technologyModules).map(comparableItemKey)).filter(Boolean));
+    if (!stageRow || !list(policyRows).length || !(stageServiceKeys.size + stageModuleKeys.size) || !(policyServiceKeys.size + policyModuleKeys.size)) {
+      return { status: "无法核对", serviceDelta: null, moduleDelta: null };
+    }
     const serviceDelta = [...stageServiceKeys].filter((key) => !policyServiceKeys.has(key)).length + [...policyServiceKeys].filter((key) => !stageServiceKeys.has(key)).length;
     const moduleDelta = [...stageModuleKeys].filter((key) => !policyModuleKeys.has(key)).length + [...policyModuleKeys].filter((key) => !stageModuleKeys.has(key)).length;
     return {
@@ -5441,7 +5500,7 @@
     };
   }
 
-  function buildLifecycleNavigation(processes, search) {
+  function buildLifecycleNavigation(processes, search, prefix = "AP") {
     const query = normalizeSearch(search);
     return list(processes)
       .map((process) => {
@@ -5457,7 +5516,7 @@
           ...list(process.development_technical_modules).map(titleOf),
           ...list(process.technology_modules).map(titleOf),
           ...list(process.technical_measures).map(titleOf),
-          ...list(process.data_policy_rows || process.dataPolicyRows).flatMap((row) => [
+          ...dataPolicyRowsForStage(null, process).flatMap((row) => [
             row?.category,
             row?.sequence,
             ...list(row?.policies).flatMap((policy) => [policy?.level, policy?.label, policy?.code, policy?.text, policy?.reference, policy?.status]),
@@ -5467,10 +5526,10 @@
         ].join(" ");
         return {
           id: process.id,
-          code: process.code || `AP-${String(process.order || "").padStart(2, "0")}`,
+          code: process.code || `${prefix}-${String(process.order ?? "").padStart(2, "0")}`,
           title: titleOf(process, "未命名阶段"),
           description: businessText(process.goal || process.description, ""),
-          order: process.order || process.metadata?.order || "",
+          order: process.order ?? process.metadata?.order ?? "",
           serviceCount: list(process.technical_services).length,
           moduleCount: list(process.technology_modules).length,
           measureCount: list(process.technical_measures).length,
@@ -5514,7 +5573,7 @@
   function buildLifecycleStageRows(processes) {
     return list(processes).map((process) => ({
       id: process.id,
-      order: process.order || process.metadata?.order || "",
+      order: process.order ?? process.metadata?.order ?? "",
       code: process.code || "",
       title: titleOf(process, "未命名阶段"),
       goal: businessText(process.goal || process.description),
@@ -5540,7 +5599,7 @@
         ...compactLifecycleItem(measure),
         objectKind: "安全技术措施",
       })),
-      dataPolicyRows: compactDataLifecyclePolicyRows(process.data_policy_rows || process.dataPolicyRows),
+      dataPolicyRows: dataPolicyRowsForStage(null, process),
     }));
   }
 
@@ -5560,35 +5619,6 @@
       stageMeasures: list(process?.technical_measures).map((measure) => ({ ...compactLifecycleItem(measure), objectKind: "安全技术措施" })),
       developmentModules: list(process?.development_technical_modules).map((module) => ({ ...compactLifecycleItem(module), objectKind: "开发技术模块" })),
     };
-  }
-
-  function buildLifecycleRelationRows(selectedStageRow, serviceMappingRows) {
-    if (!selectedStageRow) return [];
-    const securityServices = list(serviceMappingRows?.securityServiceRows).map((row) => ({
-      ...row.service,
-      objectKind: row.category || "安全技术服务",
-      modules: row.modules,
-    }));
-    const serviceModules = uniqueBy(
-      list(serviceMappingRows?.securityServiceRows).flatMap((row) => list(row.modules)),
-      (item) => item.id || item.code || item.title || item.name,
-    );
-    const stageModules = list(serviceMappingRows?.stageModules);
-    const technologyModules = uniqueBy([...serviceModules, ...stageModules], (item) => item.id || item.code || item.title || item.name);
-    return [
-      {
-        id: `${selectedStageRow.id}:relation-row`,
-        mainActivity: selectedStageRow.mainActivities,
-        securityActivities: selectedStageRow.securityActivities,
-        policyRequirements: selectedStageRow.policyRequirements,
-        developmentTypes: selectedStageRow.developmentTypes,
-        technicalServices: securityServices,
-        technologyModules,
-        technicalMeasures: list(serviceMappingRows?.stageMeasures),
-        developmentServices: list(serviceMappingRows?.developmentServices),
-        developmentModules: list(serviceMappingRows?.developmentModules),
-      },
-    ];
   }
 
   function buildLifecycleStageOverview(selectedStageRow, summary) {
@@ -5611,11 +5641,6 @@
     };
   }
 
-  function buildLifecycleLocalRelationNotes(selectedStageRow, serviceMappingRows) {
-    if (!selectedStageRow) return [];
-    return [];
-  }
-
   function buildLifecycleReferenceSections(applicationSecurity) {
     const softwareDevelopmentTypes = list(applicationSecurity?.software_development_types).map(compactLifecycleItem);
     const applicationSystemTypes = list(applicationSecurity?.application_system_types).map((system) => ({
@@ -5631,8 +5656,9 @@
   function buildApplicationSecurityLifecycleWorkbenchViewModel({ lifecycleWorkbench, lifecycleWorkbenchViewModel, lifecycle, selectedProcessId, search, dataSource, selectionSource }) {
     const objectsById = workbenchObjectsById(lifecycleWorkbench);
     const stages = Object.values(lifecycleWorkbench?.objects?.lifecycle_stage || {})
+      .filter((stage) => objectId(stage))
       .map((stage) => workbenchEntity(stage, "未命名阶段"))
-      .filter((stage) => !stage.lifecycleType || stage.lifecycleType === "application_security_development");
+      .filter((stage) => stage.lifecycleType === "application_security_development");
     const query = normalizeSearch(search);
     const allNavigationTree = stages.map((stage) => ({
         ...stage,
@@ -5767,21 +5793,75 @@
       sourceEvidence: [],
       dataSource,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: selection.status === "target_missing" ? selection.message : navigationTree.length ? "" : "暂无 LC-AP workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无 LC-AP workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
+    };
+  }
+
+  function buildDataLifecycleStageView({ selectedStage, selection, navigationTree, includeTechnicalFacts = false }) {
+    const policyRows = list(selectedStage?.dataPolicyRows);
+    const consistency = dataLifecycleTechnicalConsistency(selectedStage, policyRows);
+    const summary = {
+      processCount: navigationTree.length,
+      selectedProcessId: selection.id,
+      sceneCount: list(selectedStage?.scenes).length,
+      dataPolicyRowCount: policyRows.length,
+      technicalConsistencyStatus: consistency.status,
+      serviceConsistencyDelta: consistency.serviceDelta,
+      moduleConsistencyDelta: consistency.moduleDelta,
+      technicalServiceCount: list(selectedStage?.technicalServices).length,
+      technologyModuleCount: list(selectedStage?.technologyModules).length,
+      technicalMeasureCount: list(selectedStage?.technicalMeasures).length,
+    };
+    const facts = [
+      { label: "处理场景", value: summary.sceneCount },
+      { label: "策略行", value: summary.dataPolicyRowCount },
+      { label: "两表技术映射", value: summary.technicalConsistencyStatus },
+    ];
+    if (includeTechnicalFacts) {
+      facts.push(
+        { label: displayLabel("security_technical_service", "安全技术服务"), value: summary.technicalServiceCount },
+        { label: displayLabel("security_technology_module", "安全技术模块"), value: summary.technologyModuleCount },
+        { label: displayLabel("security_technical_measure", "安全技术措施"), value: summary.technicalMeasureCount },
+      );
+    }
+    return {
+      title: "LC-DT数据生命周期安全",
+      description: "按数据处理过程查看场景与分级策略，核对两表中的安全技术服务、模块及措施。",
+      selection,
+      navigationTree,
+      stageTree: navigationTree,
+      selectedProcess: selectedStage,
+      selectedStage,
+      relationshipSummary: summary,
+      stageOverview: selectedStage ? {
+        mode: "data",
+        code: selectedStage.code || "LC-DT",
+        title: selectedStage.title || PENDING_TEXT,
+        description: selectedStage.description || selectedStage.goal || PENDING_TEXT,
+        ...(includeTechnicalFacts ? { status: "当前数据过程" } : {}),
+        facts,
+      } : null,
+      relationRows: buildDataLifecycleOriginalFieldRows(selectedStage),
+      policyRows,
     };
   }
 
   function buildDataSecurityLifecycleWorkbenchViewModel({ lifecycleWorkbench, lifecycleWorkbenchViewModel, lifecycle, selectedProcessId, search, dataSource, selectionSource }) {
     const objectsById = workbenchObjectsById(lifecycleWorkbench);
     const stages = Object.values(lifecycleWorkbench?.objects?.lifecycle_stage || {})
+      .filter((stage) => objectId(stage))
       .map((stage) => workbenchEntity(stage, "未命名数据过程"))
       .filter((stage) => stage.lifecycleType === "data");
     const query = normalizeSearch(search);
-    const allNavigationTree = stages.map((stage) => ({
+    const allNavigationTree = stages.map((stage) => {
+      const dataPolicyRows = dataPolicyRowsForStage(lifecycle, stage);
+      return {
         ...stage,
         order: stage.code,
-        searchText: dataLifecycleStageSearchText(lifecycleWorkbench, objectsById, lifecycle, stage),
-      }));
+        dataPolicyRows,
+        searchText: dataLifecycleStageSearchText(lifecycleWorkbench, objectsById, stage, dataPolicyRows),
+      };
+    });
     const navigationTree = allNavigationTree.filter((stage) => includesSearch(query, stage.searchText));
     const selection = resolveCurrentObjectSelection({
       rows: allNavigationTree,
@@ -5790,70 +5870,23 @@
       label: "LC-DT 数据过程",
       source: selectionSource,
     });
-    const selectedId = selection.id;
     const selectedStage = selection.row;
     const scenes = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "contains_scene", "lifecycle_activity").map((scene) => ({ ...compactLifecycleItem(scene), objectKind: "数据处理场景" })) : [];
     const technicalServices = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "maps_to_service", "security_technical_service").map(compactLifecycleItem) : [];
     const stageModules = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "implemented_by_module", "security_technology_module").map((module) => ({ ...compactLifecycleItem(module), objectKind: "安全技术模块" })) : [];
     const technicalMeasures = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "uses_measure", "security_technical_measure").map((measure) => ({ ...compactLifecycleItem(measure), objectKind: "安全技术措施" })) : [];
     const technologyModules = uniqueBy(stageModules, (module) => module.id || module.code || module.title);
-    const summary = {
-      processCount: navigationTree.length,
-      selectedProcessId: selectedId,
-      sceneCount: scenes.length,
-      technicalServiceCount: technicalServices.length,
-      technologyModuleCount: technologyModules.length,
-      technicalMeasureCount: technicalMeasures.length,
-      dataPolicyRowCount: 0,
-      technicalConsistencyStatus: "",
-    };
     const selectedStageRow = selectedStage
-      ? {
-          ...selectedStage,
-          scenes,
-          technicalServices,
-          technologyModules,
-          technicalMeasures,
-        }
+      ? { ...selectedStage, scenes, technicalServices, technologyModules, technicalMeasures }
       : null;
-    const policyRows = dataPolicyRowsForStage(lifecycle, selectedStageRow);
-    const consistency = dataLifecycleTechnicalConsistency(selectedStageRow, policyRows);
-    summary.dataPolicyRowCount = policyRows.length;
-    summary.technicalConsistencyStatus = consistency.status;
-    summary.serviceConsistencyDelta = consistency.serviceDelta;
-    summary.moduleConsistencyDelta = consistency.moduleDelta;
-    const stageOverview = selectedStage
-      ? {
-          mode: "data",
-          code: selectedStage.code || "LC-DT",
-          title: selectedStage.title || PENDING_TEXT,
-          description: selectedStage.description || PENDING_TEXT,
-          status: "当前数据过程",
-          facts: [
-            { label: "处理场景", value: summary.sceneCount },
-            { label: "策略行", value: summary.dataPolicyRowCount },
-            { label: "两表技术映射", value: summary.technicalConsistencyStatus },
-            { label: displayLabel("security_technical_service", "安全技术服务"), value: summary.technicalServiceCount },
-            { label: displayLabel("security_technology_module", "安全技术模块"), value: summary.technologyModuleCount },
-            { label: displayLabel("security_technical_measure", "安全技术措施"), value: summary.technicalMeasureCount },
-          ],
-        }
-      : null;
-    const relationRows = buildDataLifecycleOriginalFieldRows(selectedStageRow);
+    const stageView = buildDataLifecycleStageView({
+      selectedStage: selectedStageRow, selection, navigationTree, includeTechnicalFacts: true,
+    });
+    const { policyRows } = stageView;
     return {
+      ...stageView,
       dataState: dataSource.workbenchReady ? "ready" : "empty",
-      title: "LC-DT数据生命周期安全",
-      description: "按 LC-DT 两个原始 sheet 展示数据处理场景、数据重要程度安全策略，以及同一阶段一致的安全技术服务和安全技术模块/措施。",
-      selection,
-      navigationTree,
-      stageTree: navigationTree,
-      selectedProcess: selectedStageRow,
-      selectedStage: selectedStageRow,
-      relationshipSummary: summary,
-      stageOverview,
       stageRows: navigationTree,
-      relationRows,
-      policyRows,
       serviceMappingRows: {
         securityServiceRows: technicalServices.map((service) => ({ id: service.id, category: service.category || "安全技术服务", service, modules: workbenchTargets(lifecycleWorkbench, objectsById, service.id, "implemented_by_module", "security_technology_module").map(compactLifecycleItem) })),
         stageModules,
@@ -5865,17 +5898,10 @@
       detailPanel: selectedStage
         ? {
             type: "LC-DT 数据处理过程",
-            code: selectedStage.code || "LC-DT",
-            title: selectedStage.title || PENDING_TEXT,
-            description: selectedStage.description || PENDING_TEXT,
-            facts: [
-              { label: "处理场景", value: summary.sceneCount },
-              { label: "策略行", value: summary.dataPolicyRowCount },
-              { label: "两表技术映射", value: summary.technicalConsistencyStatus },
-              { label: displayLabel("security_technical_service", "安全技术服务"), value: summary.technicalServiceCount },
-              { label: displayLabel("security_technology_module", "安全技术模块"), value: summary.technologyModuleCount },
-              { label: displayLabel("security_technical_measure", "安全技术措施"), value: summary.technicalMeasureCount },
-            ],
+            code: stageView.stageOverview.code,
+            title: stageView.stageOverview.title,
+            description: stageView.stageOverview.description,
+            facts: stageView.stageOverview.facts,
             sections: [
               { title: "数据处理场景", items: scenes },
               { title: "数据重要程度安全策略", items: policyRows.map((row) => ({ id: row.id, title: [row.category, row.sequence].filter(Boolean).join(" "), objectKind: "策略行" })) },
@@ -5889,7 +5915,7 @@
       sourceEvidence: [],
       dataSource,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: selection.status === "target_missing" ? selection.message : navigationTree.length ? "" : "暂无 LC-DT workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无 LC-DT workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
     };
   }
 
@@ -5912,9 +5938,10 @@
       });
     }
     const appSecurity = lifecycle?.application_security_development || {};
-    const dataState = lifecycle?.__data_state === "missing_file" ? "missing_file" : list(appSecurity.processes).length ? "ready" : "empty";
-    const allNavigationTree = buildLifecycleNavigation(appSecurity.processes, "");
-    const navigationTree = buildLifecycleNavigation(appSecurity.processes, search);
+    const processes = lifecycleProcesses(appSecurity, "application_security_development");
+    const dataState = lifecycle?.__data_state === "missing_file" ? "missing_file" : processes.length ? "ready" : "empty";
+    const allNavigationTree = buildLifecycleNavigation(processes, "");
+    const navigationTree = buildLifecycleNavigation(processes, search);
     const selection = resolveCurrentObjectSelection({
       rows: allNavigationTree,
       selectedId: selectedProcessId,
@@ -5923,8 +5950,8 @@
       source: selectionSource,
     });
     const selectedId = selection.id;
-    const process = list(appSecurity.processes).find((item) => item.id === selectedId) || null;
-    const allStageRows = buildLifecycleStageRows(appSecurity.processes);
+    const process = processes.find((item) => item.id === selectedId) || null;
+    const allStageRows = buildLifecycleStageRows(processes);
     const stageRows = allStageRows.filter((row) => !normalizeSearch(search) || navigationTree.some((nav) => nav.id === row.id));
     const selectedStageRow = allStageRows.find((row) => row.id === selectedId) || null;
     const serviceMappingRows = buildLifecycleServiceRows(process);
@@ -5941,7 +5968,7 @@
       technologyModuleCount: list(process?.technology_modules).length,
       technicalMeasureCount: list(process?.technical_measures).length,
       developmentModuleCount: list(process?.development_technical_modules).length,
-      softwareDevelopmentTypeCount: referenceSections.softwareDevelopmentTypes.length,
+      softwareDevelopmentTypeCount: list(selectedStageRow?.developmentTypes).length,
       applicationSystemTypeCount: referenceSections.applicationSystemTypes.length,
     };
     const softwareDefinitionMap = softwareDevelopmentTypeDefinitionMap(lifecycle);
@@ -6004,12 +6031,12 @@
       relationRows,
       referenceSections,
       referenceGroups: referenceSections,
-      localRelationNotes: buildLifecycleLocalRelationNotes(selectedStageRow, serviceMappingRows),
+      localRelationNotes: [],
       detailPanel,
       sourceEvidence: [],
       dataSource: sourceStatus,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: selection.status === "target_missing"
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status)
         ? selection.message
         : stageRows.length
         ? ""
@@ -6038,9 +6065,10 @@
       });
     }
     const dataLifecycle = lifecycle?.data_lifecycle || {};
-    const dataState = lifecycle?.__data_state === "missing_file" ? "missing_file" : list(dataLifecycle.processes).length ? "ready" : "empty";
-    const allNavigationTree = buildLifecycleNavigation(dataLifecycle.processes, "");
-    const navigationTree = buildLifecycleNavigation(dataLifecycle.processes, search);
+    const processes = lifecycleProcesses(dataLifecycle, "data");
+    const dataState = lifecycle?.__data_state === "missing_file" ? "missing_file" : processes.length ? "ready" : "empty";
+    const allNavigationTree = buildLifecycleNavigation(processes, "", "DT");
+    const navigationTree = buildLifecycleNavigation(processes, search, "DT");
     const selection = resolveCurrentObjectSelection({
       rows: allNavigationTree,
       selectedId: selectedProcessId,
@@ -6049,51 +6077,15 @@
       source: selectionSource,
     });
     const selectedId = selection.id;
-    const stageRows = buildLifecycleStageRows(dataLifecycle.processes);
+    const stageRows = buildLifecycleStageRows(processes);
     const selectedStageRow = stageRows.find((row) => row.id === selectedId) || null;
-    if (selectedStageRow) selectedStageRow.scenes = list(list(dataLifecycle.processes).find((item) => item.id === selectedStageRow.id)?.scenes).map(compactLifecycleItem);
-    const relationRows = buildDataLifecycleOriginalFieldRows(selectedStageRow);
-    const policyRows = dataPolicyRowsForStage(lifecycle, selectedStageRow);
-    const consistency = dataLifecycleTechnicalConsistency(selectedStageRow, policyRows);
+    if (selectedStageRow) selectedStageRow.scenes = list(processes.find((item) => item.id === selectedStageRow.id)?.scenes).map(compactLifecycleItem);
     return {
+      ...buildDataLifecycleStageView({ selectedStage: selectedStageRow, selection, navigationTree }),
       dataState,
-      title: "LC-DT数据生命周期安全",
-      description: "按 LC-DT 两个原始 sheet 展示数据处理场景、数据重要程度安全策略，以及同一阶段一致的安全技术服务和安全技术模块/措施。",
-      selection,
-      navigationTree,
-      stageTree: navigationTree,
-      selectedProcess: selectedStageRow,
-      selectedStage: selectedStageRow,
-      relationshipSummary: {
-        processCount: navigationTree.length,
-        selectedProcessId: selectedId,
-        sceneCount: list(selectedStageRow?.scenes).length,
-        dataPolicyRowCount: policyRows.length,
-        technicalConsistencyStatus: consistency.status,
-        serviceConsistencyDelta: consistency.serviceDelta,
-        moduleConsistencyDelta: consistency.moduleDelta,
-        technicalServiceCount: list(selectedStageRow?.technicalServices).length,
-        technologyModuleCount: list(selectedStageRow?.technologyModules).length,
-        technicalMeasureCount: list(selectedStageRow?.technicalMeasures).length,
-      },
-      stageOverview: selectedStageRow
-        ? {
-            mode: "data",
-            code: selectedStageRow.code || "LC-DT",
-            title: selectedStageRow.title || PENDING_TEXT,
-            description: selectedStageRow.description || selectedStageRow.goal || PENDING_TEXT,
-            facts: [
-              { label: "处理场景", value: list(selectedStageRow?.scenes).length },
-              { label: "策略行", value: policyRows.length },
-              { label: "两表技术映射", value: consistency.status },
-            ],
-          }
-        : null,
-      relationRows,
-      policyRows,
       dataSource: sourceStatus,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: selection.status === "target_missing"
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status)
         ? selection.message
         : navigationTree.length
         ? ""
@@ -6161,6 +6153,7 @@
     buildCapabilityWorkspaceViewModel,
     buildEnvironmentWorkbenchViewModel,
     buildEnvironmentManagementFromWorkbench,
+    resolveEnvironmentSelection,
     buildLifecycleWorkbenchViewModel,
     buildApplicationSecurityLifecycleViewModel,
     buildDataSecurityLifecycleViewModel,

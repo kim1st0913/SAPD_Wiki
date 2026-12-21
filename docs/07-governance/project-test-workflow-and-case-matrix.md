@@ -40,7 +40,7 @@
 | `data` | 是 | 字典引用、搜索索引质量、能力映射、LC-DT 策略矩阵、模块 / 措施目录审计 |
 | `frontend` | 是 | 前端治理、按需加载、路由刷新、滚动 owner、搜索状态、全局搜索锚点审计 |
 | `runtime` | 是 | 5173 服务状态、内容 smoke、搜索 / 能力 / 环境 / 生命周期 / 标准页 smoke |
-| `mcp` | 是 | MCP Core、策略签名、证书、控制面、Sidecar、OAuth/TLS、E2E 与系统设置合同 |
+| `mcp` | 是 | MCP Core、策略签名、控制面 v2、匿名回环 HTTP、双入口来源、Sidecar 和设置页合同 |
 | `user` | 是 | 用户库治理、批注锚点、批注完整性、迁移临时库、数据篮 / 导出 API smoke |
 | `delivery` | 是 | DMG / 5173 一致性、报告 manifest / 导出鉴权、离线前端包和产物验收行为回归，不构建 DMG |
 | `core-regressions` | 是 | 内容候选、内容发布、导入审批生命周期及 Electron 桌面壳层回归；包含在 `full` / `release-full` |
@@ -105,7 +105,7 @@ node scripts/run_project_test_suite.mjs --suite pre-dmg --dry-run
 | TC-028 | 首次启动体验 | 人工 UAT | 用户选择父级保存位置后创建 `SAPDWiki/import`、分类 `SAPDWiki/export` 和内部 `SAPDWiki/Runtime`；设置页可查看并在 Finder 中打开 | 打开 DMG 内 App，按首次启动流程验证 |
 | TC-029 | 授权体验 | 人工 UAT | 本轮授权变体的授权行为与合同一致；双变体范围分别验证授权版激活和无授权版无窗口 | 人工打开本轮授权变体 |
 | TC-030 | 导出体验 | 人工 UAT | 评估报告、评分表、模板、Issue 和诊断包写入设置的导出根目录及对应分类子目录，前端显示真实完成路径 | 在 DMG App 中逐类执行导出 |
-| TC-031 | MCP Web 闭环 | MCP Web 控制面、Sidecar、OAuth 或 5173 生命周期变化 | Web 只管理自有 loopback Sidecar；5173 与 Sidecar 端口隔离；SIGTERM / restart 会停止子进程并释放临时 TLS/密钥；正式数据和用户库无副作用；`full` / `release-full` 不得跳过本套件 | `node scripts/run_project_test_suite.mjs --suite mcp`（也包含在 `full` / `release-full`） |
+| TC-031 | MCP Web 闭环 | 控制面、Sidecar 或 Web 生命周期变化 | 保护稳定端口，只停止自有进程。验证有效握手登记、错误与断开零登记、服务和连接与审计各自失败恢复、重复写入键零副作用 | `node scripts/run_project_test_suite.mjs --suite mcp` |
 | TC-032 | 报告与导出回归 | manifest、用户状态或 Issue 导出变化 | 多线程及多进程报告索引不丢记录；JSON 或 schema / project / artifact 语义损坏均不覆盖；保存先鉴权且单次读取快照；普通下载不要求 Token | `delivery:user-state-regressions` |
 | TC-033 | 成熟度本地交互 | 成熟度首页、持久化、滚动或删除弹窗变化 | 受控 demo 不进入首页摘要；跨项目 debounce 不丢内容；失败后成功可恢复；删除弹窗隔离全局 Shell、约束焦点并在关闭后恢复 | `frontend:maturity-p2-regressions` |
 | TC-034 | 前端打包树一致性 | frontend-dist 或打包投影变化 | manifest 同时记录完整源码树和打包运行树摘要；任一组件漂移均使 strict current source 失败 | `delivery:bundle-artifact-regressions` + `audit_mac_dmg_browser_parity_contract.mjs --strict-current-source` |
@@ -113,6 +113,11 @@ node scripts/run_project_test_suite.mjs --suite pre-dmg --dry-run
 | TC-036 | 数据库迁移与连接资源 | migration 或数据库连接初始化 helper 变化 | 单个 migration 的 DDL、DML 与记录原子提交，失败不残留部分结构；连接 setup 失败必须关闭已分配句柄 | `data:database-resource-safety` |
 | TC-037 | 完整矩阵覆盖 | 内容候选 / 发布、导入审批或 Electron 变化，及完整回归 | `full` / `release-full` 各执行一次内容候选、内容发布、导入审批与 Electron 测试，不得漏测或重复执行；内容 / 导入 SQLite `ResourceWarning` 按错误处理 | `core-regressions:content-import` + `core-regressions:electron` |
 | TC-038 | runner 资源收尾 | 测试命令启动后台后代进程 | 直接子进程成功、失败或被中断后，POSIX 进程组均被收尾，不残留端口、锁或 Sidecar | `tests.test_delivery_release_control.DeliveryReleaseControlTests.test_runner_cleans_descendants_after_direct_child_exit` |
+| TC-039 | 审批和发布 | 暂存、重导、依赖或审批变化 | 未决人工冲突、跨表越界及预览漂移均阻断。验证审批回滚、导出失败保留旧包和内容候选版本核对 | `core-regressions:content-import` |
+| TC-040 | 工作区回访 | 批注、草稿、清单或导航变化 | RASP 第二项到 SDO-23，记录后回到同一行，再回清单检查焦点。部分失败只重试失败项。两套服务验证旧库副本与恢复 | `frontend:issue-return`、`user:note-context` 及隔离浏览器 |
+| TC-041 | 来源与分支 | 选择、来源或版本逻辑变化 | 同名对象按分支、表行与 ID 核对。目标缺失 404，冲突引用 400。版本未知、读失败、静默刷新和恢复分别验证 | `frontend:navigation-return`、`mcp:integration` 及隔离浏览器 |
+
+当前结果见 [0.4.3 四组验收](../06-implementation/four-group-acceptance-0.4.3.md)。浏览器用例、离线包内服务脚本和安装态逐项留证。
 
 ## 搜索专项用例
 

@@ -316,12 +316,12 @@
     `;
   }
 
-  function renderHierarchyObjectCard(environment, object, selectedObjectId) {
+  function renderHierarchyObjectCard(environment, segment, object, selectedObjectId) {
     const { modules, measures } = partitionRelationNodes(object.relationNodes);
     const relationCount = modules.length + measures.length;
     const target = environmentAnnotationTarget(object, "information_object", "信息化对象", object.title || "未命名对象");
     return `
-      <section class="environment-hierarchy-object-card${selectedClass(object.id, selectedObjectId)}" data-environment-id="${escape(environment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
+      <section class="environment-hierarchy-object-card${selectedClass(object.id, selectedObjectId)}" data-environment-id="${escape(environment.id || "")}" data-environment-segment-id="${escape(segment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
         <button class="environment-hierarchy-object-main" type="button">
           <span>信息化对象</span>
           <strong>${escape(object.title || "未命名对象")}</strong>
@@ -391,7 +391,7 @@
           </button>
         </div>
         <div class="environment-hierarchy-object-list">
-          ${utils.list(segment.objects).map((object) => renderHierarchyObjectCard(environment, object, selectedObjectId)).join("")}
+          ${utils.list(segment.objects).map((object) => renderHierarchyObjectCard(environment, segment, object, segment.id === selectedSegmentId ? selectedObjectId : "")).join("")}
         </div>
       </section>
     `;
@@ -411,7 +411,7 @@
           </button>
         </div>
         <div class="environment-hierarchy-object-list">
-          ${utils.list(segment.objects).map((object) => renderHierarchyObjectCard(environment, object, selectedObjectId)).join("")}
+          ${utils.list(segment.objects).map((object) => renderHierarchyObjectCard(environment, segment, object, segment.id === selectedSegmentId ? selectedObjectId : "")).join("")}
         </div>
       </section>
     `;
@@ -430,13 +430,13 @@
           </button>
         </div>
         <div class="environment-hierarchy-segment-list">
-          ${utils.list(environment.segments).map((segment) => renderHierarchySegment(environment, segment, selectedSegmentId, selectedObjectId)).join("")}
+          ${utils.list(environment.segments).map((segment) => renderHierarchySegment(environment, segment, environment.id === selectedEnvironmentId ? selectedSegmentId : "", selectedObjectId)).join("")}
         </div>
       </section>
     `;
   }
 
-  function renderObjectNode(environment, object, selectedObjectId) {
+  function renderObjectNode(environment, segment, object, selectedObjectId) {
     const badges = [
       object.scopeCount ? `${object.scopeCount} 作用域` : "",
       object.serviceCount ? `${object.serviceCount} 服务` : "",
@@ -444,7 +444,7 @@
     ].filter(Boolean);
     const target = environmentAnnotationTarget(object, "information_object", "信息化对象", object.title || "未命名对象");
     return `
-      <button class="environment-topology-node object-node${selectedClass(object.id, selectedObjectId)}" type="button" data-environment-id="${escape(environment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
+      <button class="environment-topology-node object-node${selectedClass(object.id, selectedObjectId)}" type="button" data-environment-id="${escape(environment.id || "")}" data-environment-segment-id="${escape(segment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
         <strong>${escape(object.title || "未命名对象")}</strong>
         ${badges.length ? `<span>${badges.map(escape).join(" · ")}</span>` : ""}
       </button>
@@ -460,7 +460,7 @@
           <span>${escape(utils.list(segment.objects).length)} 个对象</span>
         </button>
         <div class="environment-topology-objects">
-          ${utils.list(segment.objects).map((object) => renderObjectNode(environment, object, selectedObjectId)).join("")}
+          ${utils.list(segment.objects).map((object) => renderObjectNode(environment, segment, object, segment.id === selectedSegmentId ? selectedObjectId : "")).join("")}
         </div>
       </section>
     `;
@@ -690,13 +690,13 @@
     `;
   }
 
-  function renderSubcategoryStatisticsObject(environment, object) {
+  function renderSubcategoryStatisticsObject(environment, segment, object) {
     const { modules, measures } = partitionRelationNodes(object.relationNodes);
     const capabilityCount = modules.length + measures.length;
     const target = environmentAnnotationTarget(object, "information_object", "信息化对象", object.title || "未命名对象");
     return `
       <section class="environment-statistics-row is-object">
-        <button class="environment-statistics-entity" type="button" data-environment-id="${escape(environment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
+        <button class="environment-statistics-entity" type="button" data-environment-id="${escape(environment.id || "")}" data-environment-segment-id="${escape(segment.id || "")}" data-environment-object-id="${escape(object.id || "")}" data-annotation-prefer-target="true" ${annotationTargetAttrs(target, object.title || "未命名对象")}>
           <small>信息化对象</small>
           <strong>${escape(object.title || "未命名对象")}</strong>
           <span>${escape(object.scopeCount || 0)} 作用域种类 · ${escape(capabilityCount)} 模块/措施</span>
@@ -760,7 +760,7 @@
           })}
           <div class="environment-statistics-more-row">对象行全量滚动展示；单个对象内模块 / 措施默认展示前 6 个，点击 +N 可展开全部</div>
           <div class="environment-statistics-section">
-            ${objects.length ? objects.map((object) => renderSubcategoryStatisticsObject(environment, object)).join("") : '<div class="reference-empty">暂无信息化对象。</div>'}
+            ${objects.length ? objects.map((object) => renderSubcategoryStatisticsObject(environment, segment, object)).join("") : '<div class="reference-empty">暂无信息化对象。</div>'}
           </div>
         </div>
       </section>
@@ -826,9 +826,9 @@
             ${
               components.EnvironmentTree?.render({
                 navigationTree: viewModel?.navigationTree,
-                selectedEnvironmentId,
-                selectedSegmentId,
-                selectedObjectId,
+                selectedEnvironmentId: viewModel?.selection?.environmentId ?? selectedEnvironmentId,
+                selectedSegmentId: viewModel?.selection?.segmentId ?? selectedSegmentId,
+                selectedObjectId: viewModel?.selection?.objectId ?? selectedObjectId,
                 expandedIds,
                 search,
               }) || '<div class="reference-empty">环境对象树组件未加载。</div>'
@@ -837,7 +837,14 @@
         </aside>
         <section class="environment-tab-table-pane">
           ${
-            isSearchEmpty
+            viewModel?.selection?.message
+              ? components.RuntimeState?.render({
+                  state: "no_selection",
+                  compact: true,
+                  title: viewModel.selection.status === "ambiguous" ? "请选择具体环境分支" : "未定位到原环境对象",
+                  message: viewModel.selection.message,
+                }) || `<div class="reference-empty environment-selection-empty">${utils.escapeHtml(viewModel.selection.message)}</div>`
+              : isSearchEmpty
               ? components.RuntimeState?.render({
                   state: "empty",
                   compact: true,

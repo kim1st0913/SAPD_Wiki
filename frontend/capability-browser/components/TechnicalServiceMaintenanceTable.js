@@ -133,6 +133,7 @@
         <td>${utils.escapeHtml(displayValue(row.index))}</td>
         <td>
           <strong${annotationAttrs(displayValue(row.serviceLabel))}>${utils.escapeHtml(displayValue(row.serviceLabel))}</strong>
+          <button type="button" class="maintenance-count-bubble" data-maintenance-detail="${utils.escapeHtml(row.id)}" data-service-code="${utils.escapeHtml(row.code)}" aria-label="${utils.escapeHtml(displayValue(row.serviceLabel))}的定义与来源">详情</button>
         </td>
         <td>${ownershipList(row.ownershipFocuses, "待补充安全能力 / 关注点")}</td>
         <td>${chipList(row.linkedModuleMeasures, display.state?.("no_module_or_measure") || "/", "", true)}</td>
@@ -154,7 +155,7 @@
       .map((group, index) => {
         const id = groupId(`technical-service-scope-${index}-${group.id || group.label}`);
         const serviceRows = utils.list(group.rows);
-        const expanded = expandAll || expandedGroups.has(id);
+        const expanded = expandAll || expandedGroups.has(id) || Boolean(selectedId && serviceRows.some((row) => row.id === selectedId));
         return `
           <tr class="standard-group-row service-scope-table-group depth-0 ${expanded ? "expanded" : ""}" data-standard-group="${utils.escapeHtml(id)}">
             <td colspan="6">

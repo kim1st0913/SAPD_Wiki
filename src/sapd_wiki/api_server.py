@@ -15,13 +15,14 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import note_context
 from .content_asset_service import (
     ASSET_HASH_PATTERN,
     ContentAssetError,
@@ -34,7 +35,8 @@ from .capability_focus_projection import CapabilityFocusProjectionService
 from .capability_maintenance_projection import CapabilityMaintenanceProjectionService
 from .local_mcp.base_query_service import SCOPE, BaseKnowledgeQueryService
 from .local_mcp.dev_supervisor import DevSidecarSupervisor
-from .local_mcp.errors import McpCoreError
+from .local_mcp.errors import McpCoreError, ObjectNotAvailableError
+from .maintenance_evidence import resolve_maintenance_ref
 from .local_mcp.models import RequestContext
 from .local_mcp.web_control import build_dev_control_api
 from .projection_contract import (
@@ -2750,6 +2752,7 @@ def ensure_user_db() -> None:
                 )
                 try:
                     _initialize_user_schema(connection)
+                    note_context.enable_for_memory(connection)
                     connection.commit()
                 except Exception:
                     connection.close()
@@ -2775,18 +2778,21 @@ def close_ephemeral_user_state() -> None:
 @contextmanager
 def user_db_connection():
     ensure_user_db()
-    connection = (
-        sqlite3.connect(_EPHEMERAL_USER_DB_URI, uri=True)
-        if USER_STATE_EPHEMERAL
-        else sqlite3.connect(USER_DB_PATH)
-    )
-    try:
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        with connection:
-            yield connection
-    finally:
-        connection.close()
+    # Shared-cache in-memory SQLite reports SQLITE_LOCKED immediately on a
+    # concurrent reader. Serialize just this isolated fixture, not disk stores.
+    with _EPHEMERAL_USER_DB_LOCK if USER_STATE_EPHEMERAL else nullcontext():
+        connection = (
+            sqlite3.connect(_EPHEMERAL_USER_DB_URI, uri=True)
+            if USER_STATE_EPHEMERAL
+            else sqlite3.connect(USER_DB_PATH)
+        )
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
 
 def runtime_health_payload(*, mcp_runtime_id: str | None = None) -> dict[str, Any]:
@@ -2988,6 +2994,7 @@ def note_row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         item["tags"] = json.loads(item.get("tags_json") or "[]")
     except json.JSONDecodeError:
         item["tags"] = []
+    note_context.decode_note(item)
     item.pop("tags_json", None)
     return item
 
@@ -3007,7 +3014,7 @@ def list_user_notes(query: dict[str, list[str]]) -> dict[str, Any]:
     with user_db_connection() as connection:
         rows = connection.execute(
             f"""
-            SELECT {USER_NOTE_SELECT_COLUMNS}
+            SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS)}
             FROM user_notes
             {where}
             ORDER BY updated_at DESC
@@ -3219,9 +3226,10 @@ def create_user_note(payload: dict[str, Any]) -> dict[str, Any]:
             """,
             (note_id, target_ref, body, status, page_route, page_title, anchor_type, object_type, object_title, tags_json),
         )
+        note_context.save(connection, note_id, payload.get("context_json"))
         row = connection.execute(
             f"""
-            SELECT {USER_NOTE_SELECT_COLUMNS}
+            SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS)}
             FROM user_notes
             WHERE id = ?
             """,
@@ -3269,7 +3277,7 @@ def update_user_note(note_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
         row = connection.execute(
             f"""
-            SELECT {USER_NOTE_SELECT_COLUMNS}
+            SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS)}
             FROM user_notes
             WHERE id = ?
             """,
@@ -3304,7 +3312,7 @@ def delete_user_note(note_id: str) -> dict[str, Any]:
                 json.dumps({"id": normalized_id, "deleted": deleted}, ensure_ascii=False),
             ),
         )
-    return {"ok": True, "deleted": deleted}
+    return {"ok": True, "id": normalized_id, "deleted": deleted}
 
 
 def _title_of(value: Any, fallback: str = "未命名") -> str:
@@ -4527,13 +4535,28 @@ def content_knowledge_response(
                 cursor=(query.get("cursor") or [None])[0],
             ).to_dict()
         if path == "/api/v1/knowledge/evidence":
-            return service.get_source_evidence(
-                unquote((query.get("canonical_ref") or [""])[0]),
+            target = (query.get("target_ref") or [""])[0]
+            ref = (query.get("canonical_ref") or [""])[0]
+            if len(query.get("target_ref", [])) + len(query.get("canonical_ref", [])) != 1 or not (target or ref):
+                raise ValueError("expected a single source target")
+            if target:
+                ref = resolve_maintenance_ref(
+                    target, service=service,
+                    standards=read_data_package("standards-index") if target.startswith("standard_control:") else {},
+                    read_tables=_standard_detail_payloads,
+                )
+                if not ref:
+                    raise ObjectNotAvailableError()
+            response = service.get_source_evidence(
+                ref,
                 include_excerpt=False,
                 request=request,
                 limit=_content_limit(query, 8),
                 cursor=(query.get("cursor") or [None])[0],
             ).to_dict()
+            if target:
+                response["data"]["canonical_ref"] = ref
+            return response
         if path == "/api/v1/knowledge/version":
             return service.get_knowledge_version(request=request).to_dict()
     raise KeyError(path)
@@ -4602,6 +4625,11 @@ def content_asset_list_response(query: dict[str, list[str]]) -> dict[str, Any]:
         "content_trust": "untrusted_reference",
         "data": {"items": items},
     }
+
+
+class LocalWebServer(ThreadingHTTPServer):
+    # A fresh shell loads more assets concurrently than the default backlog of five.
+    request_queue_size = 64
 
 
 class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
@@ -5300,7 +5328,7 @@ def serve(args: argparse.Namespace) -> None:
         ephemeral_user_state=bool(getattr(args, "ephemeral_user_state", False)),
     )
     handler = lambda *handler_args, **kwargs: SapdWikiRequestHandler(*handler_args, directory=str(static_dir), **kwargs)
-    server = ThreadingHTTPServer((args.host, args.port), handler)
+    server = LocalWebServer((args.host, args.port), handler)
     server.sapd_session_token = secrets.token_urlsafe(32)
     actual_port = int(server.server_address[1])
     expected_host = f"{args.host}:{actual_port}"

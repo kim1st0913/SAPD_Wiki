@@ -567,7 +567,12 @@ def main() -> int:
     require(all(token in batch_block for token in ("hasAnyScore", "hasAnyTarget", "hasAllScores", "hasAllTargets", "current:", "target:", "hasAll:", "canApply", "canClear", "清空后可重新统一设置")), "child current and target initialization must lock, complete and clear independently")
     require('model.focusBatchOpen = !batch.target.hasAll' in component and 'model.focusBatchOpen = !batch.current.hasAll' in component and component.count("model.focusBatchOpen = false") == 1, "applying the first child current or target batch must keep settings open and only the second completed batch may close them")
     require('.maturity-v9-score-slider-track > input[type="range"]:disabled { cursor: not-allowed; opacity: 1; }' in styles, "disabled batch slider thumbs must remain opaque so the track and tick cannot show through the circular center")
-    require('data-maturity-action="toggle-focus-batch"' in scoring_block and ">下级评估设置</button>" in scoring_block and "focusBatch.allowed ?" not in scoring_block and 'model.focusBatchOpen && sourceMode === "CHILD_ROLLUP"' in scoring_block, "child assessment settings must remain openable regardless of whether child scores already exist")
+    require(
+        all(token not in scoring_block for token in ("toggle-focus-batch", "下级评估设置", "renderFocusBatchControls(", "model.focusBatchOpen"))
+        and all(token in scoring_block for token in ("renderHierarchyStatistics(", "renderScoreInspector(", "directFocusAssessment"))
+        and all(token in component for token in ("data-maturity-l2-uniform-mode", "data-maturity-l2-clear-side", "data-capability-applicability-toggle")),
+        "focus scoring must retain direct and service inspectors without the retired batch entry; L2 owns applicability and uniform scoring",
+    )
     require(all(token in component for token in ("request-clear-focus-scores", "confirm-clear-focus-scores", "cancel-clear-focus-scores", 'entry.elements = {};', 'entry.reviewElements = {};', 'scope: "FOCUS_CLEAR"')) and 'item.itemType === "SERVICE"' in component, "clearing child scores must be a confirmed service-item action that removes only self and review dimension scores")
     require(all(token in component for token in ("request-clear-focus-targets", "confirm-clear-focus-targets", "cancel-clear-focus-targets", 'entry.targetElements = {};', 'entry.targetDimensionNotes = {};', 'scope: "FOCUS_TARGET_CLEAR"')), "clearing child targets must be confirmed and must not remove current scores")
     require('entry.lastUpdateScope = scope' in component and 'entry.lastUpdateScope = "ITEM"' in component and 'delete entry.focusBatchSourceId' in component, "focus initialization, clearing and later item overrides must remain distinguishable")
@@ -582,7 +587,14 @@ def main() -> int:
     require("差距" not in l2_summary_block and "评估维度均值" in l2_summary_block and "适用评估点" in l2_summary_block and "grid-template-columns: repeat(3" in styles and "grid-template-rows: 18px minmax(50px, 1fr)" in styles, "L2 execution summary must remove the gap metric, align all remaining rows and name the four-dimension aggregate as assessment-dimension mean")
     require('const visibleLevel = level === "FOCUS" ? "关注点" : level' in component and '<span class="maturity-v1-row-status is-muted">关注点</span>' in component and '<span class="maturity-v1-row-status is-muted">FOCUS</span>' not in component, "FOCUS may remain an internal object type but all execution-page type labels must read 关注点")
     require("maturity-v1-demo-notice" not in component and "受控 demo" not in component and "演示项目" not in app_shell and "演示项目" not in app_js, "customer-facing maturity UI must not expose demo banners or demo project labels")
-    require("lastSavedAt" in component and "localSaveState" in component and "result: detail.result" in component, "browser-local score persistence must include save state and the matching aggregate result")
+    persist_block = component.split("function persistDetail(detail)", 1)[1].split("function persistenceFailureFeedback", 1)[0]
+    require(
+        all(token in persist_block for token in (
+            "scoreEntries: detail.scoreEntries", "report: detail.report", "result: null", "resultStale: true",
+            'detail.localSaveState = saved ? "saved" : "error"', "detail.lastSavedAt = savedAt",
+        )) and "|| !stored.result" in component and "refreshHydratedAssessments(" in component,
+        "local saves must preserve scoring inputs, report and save feedback, then rebuild omitted aggregates after hydration",
+    )
     require(all(token in component for token in ("function normalizeTargetFields", 'hasOwnProperty.call(entry, "targetElements")', "entry.targetLevel", 'hasOwnProperty.call(entry, "targetDimensionNotes")', "entry.targetReason", "normalizeScoreEntries")), "legacy browser-local target level and reason must hydrate into four target dimensions without replacing existing new fields")
     require("target-dimensions-20260720-1" in (ROOT / "frontend" / "capability-browser" / "index.html").read_text(encoding="utf-8"), "the paired current/target workbench assets must use a fresh shared cache version")
     require("保存并转到下一项" in component and "保存并刷新试算" not in component, "inline scoring must use autosave semantics instead of implying a single-row authoritative calculation")

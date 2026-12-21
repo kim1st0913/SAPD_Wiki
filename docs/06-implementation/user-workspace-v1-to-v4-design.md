@@ -6,6 +6,10 @@
 
 ## 1. 设计结论
 
+**0.4.3 回访字段**　`/api/v1/user/notes` 创建记录可携带 `context_json` 对象。仅在内存环境和升级演练副本保存新增列。原 `user_schema_0.3` 缺列时仍用原字段读写，不自动扩表。前端依据实际返回的记录判断可恢复范围。
+
+版本 `v=1` 至少附一个白名单坐标。允许对象、环境分段、框架、表、行列、文档页、过程、页签、能力或关注点 ID，以及已核验的知识版本、来源指纹。限制为 4096 字节。禁止写入原文、URL 与个人路径。非法输入整次回滚，已存异常坐标返回 `context_invalid`，停止自动定位。精确约束见 [note_context.py](../../src/sapd_wiki/note_context.py)，操作场景见[批注回归矩阵](global-annotation-requirements-and-regression-matrix.md)。
+
 当前系统应采用“基础库只读 + 用户库叠加”的工作区模型：
 
 - 基础数据仍来自后端 ETL / 数据包 / base DB，页面只读展示。

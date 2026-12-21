@@ -187,7 +187,9 @@ const checks = [
       appJs.includes('autocomplete="off" data-search-history-kind="workbench-issues" data-review-filter-control="search"') &&
       appJs.includes("workbench-review-active-filters") &&
       appJs.includes("workbench-review-filter-chip") &&
-      appJs.includes("scheduleSearchHistoryCommit(filterControl, filterControl.value)"),
+      appJs.includes("changeIssueFilters({ workbenchIssueSearch: filterControl.value") &&
+      appJs.includes("{ searchInput: filterControl }") &&
+      appJs.includes("scheduleSearchHistoryCommit(searchInput, changes.workbenchIssueSearch)"),
     message: "workbench Issue search must disable native autocomplete, use its own workbench-issues history scope, and render filter chips.",
   },
   {

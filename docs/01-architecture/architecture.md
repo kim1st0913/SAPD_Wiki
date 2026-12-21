@@ -2,7 +2,7 @@
 
 > 状态：`active / current architecture overview`
 >
-> 更新日期：2026-07-28
+> 更新日期：2026-12-13
 
 本页描述当前已经采用的系统分层和边界。字段、路由、数据包和平台细节以对应专项合同
 及实际代码为准。
@@ -23,8 +23,8 @@ SAPD Wiki 需要同时满足：
 体验与集成层
 ├─ Web 关系工作台
 ├─ macOS Swift / WKWebView App
-├─ Windows Electron / NSIS App
-└─ HTTPS + OAuth MCP 五工具
+├─ Windows Electron App
+└─ 本机回环 HTTP MCP 五工具
 
 应用与投影层
 ├─ 本地 /api/v1/*
@@ -94,24 +94,21 @@ API 细节见
 
 - SwiftPM + Swift / WKWebView 壳承载共享前端和本地后端。
 - 在正式 Mac 主工作区执行 pre-DMG、本地打包和实包验证。
-- 正式外部分发按范围执行签名、notarization、证书、OAuth 和首次路径 UAT。
+- 正式外部分发按范围执行签名、notarization、本机 MCP 连接和首次路径 UAT。
 
 ### Windows
 
-- Electron + NSIS 承载共享前端和 Windows 后端。
-- 公开 `main` 提供精确源码 SHA；私有交付仓提供批准的 Delivery Data。
-- 私有 `windows-2022` Runner 生成、校验并上传最终 `Setup.exe`。
-
-两端安装包都只能携带受控基础数据和空用户库模板，不能携带开发者真实用户库。
+- Electron 承载共享前端，Windows 后端使用与源码输入匹配的构建产物。需要云构建时，手动触发的 [Windows 工作流](../../.github/workflows/windows-code-bundle.yml)只生成后端。
+- 维护者用本地受控只读数据组装 x64 ZIP。两端产物只携带批准的基础数据和空用户库模板。具体步骤见[交付手册](../09-delivery/desktop-packaging-runbook.md)。
 
 ## 7. MCP 边界
 
-- 只监听 `127.0.0.1`，使用 HTTPS、OAuth/PKCE 和 CurrentUser 证书信任。
+- 产品入口固定为 `http://127.0.0.1:28775/mcp`，仅监听本机。Web 控制操作另行校验当前会话。
 - 提供搜索、对象读取、关系读取、来源证据和版本查询五个只读工具。
 - 不通过 MCP 导入、审批或修改知识。
-- Runtime 必须绑定明确的基础库、内容资产库、release 和持久授权资源身份。
+- Runtime 明确绑定基础库、内容资产库和发布版本。服务读数、连接记录和审计事件分别取证。
 
-MCP 合同见 [`contracts/mcp/`](contracts/mcp/)。
+现行约束见[本机 HTTP v2 合同](contracts/mcp/loopback-http-v2/README.md)。新协议与 Agent 协作仍在[独立实施草案](../06-implementation/protocol-acp-rollout-0.4.3.md)中。
 
 ## 8. 权威顺序
 

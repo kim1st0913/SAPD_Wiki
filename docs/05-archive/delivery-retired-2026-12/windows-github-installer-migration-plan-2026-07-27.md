@@ -1,12 +1,12 @@
 # Windows GitHub Installer 迁移计划
 
-> 状态：`W0-W3 + W5 complete / W4 watcher repair pending / W6 real Windows UAT pending / W7 formal promotion pending`
+> 状态：`historical` · 旧版安装器方案。当前后端构建和本地 ZIP 流程见[打包手册](../../09-delivery/desktop-packaging-runbook.md)。以下阶段及待办保留原时点记录。
 >
 > 日期：2026-07-27
 >
 > 目标产物：Windows x64 NSIS `Setup.exe`
 >
-> 当前日常操作入口：[`desktop-packaging-runbook.md`](desktop-packaging-runbook.md)
+> 当前操作请参阅 [`desktop-packaging-runbook.md`](../../09-delivery/desktop-packaging-runbook.md)
 
 ## 1. 冻结决策
 

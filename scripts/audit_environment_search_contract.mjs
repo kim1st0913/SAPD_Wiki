@@ -153,9 +153,9 @@ const staticChecks = [
     ok:
       appSource.includes("function revealEnvironmentCatalogSelection") &&
       appSource.includes('const root = $("environmentTree")') &&
-      appSource.includes('"data-environment-object-id"') &&
-      appSource.includes('"data-environment-segment-id"') &&
-      appSource.includes('"data-environment-id"') &&
+      appSource.includes('row.dataset.environmentObjectId || "") === selected.objectId') &&
+      appSource.includes('row.dataset.environmentSegmentId || "") === selected.segmentId') &&
+      appSource.includes("row.dataset.environmentId === selected.environmentId") &&
       appSource.includes("state.environmentCatalogCollapsed = false") &&
       appSource.includes("revealEnvironmentCatalogSelection(result)"),
     message: "全局搜索定位环境关系节点时，必须同步滚动左侧环境对象树到选中对象。",

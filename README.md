@@ -13,7 +13,7 @@ MCP 接口提供统一查询。
 - LC-AP 安全开发生命周期和 LC-DT 数据生命周期工作台
 - 知识字典、标准 / 框架、来源证据和全文检索
 - 成熟度评估、批注、待复核、数据篮和本地工作区
-- 基于 HTTPS、OAuth 的五个只读 MCP 知识工具
+- 基于[本机 HTTP v2](docs/01-architecture/contracts/mcp/loopback-http-v2/README.md)的五个只读 MCP 知识工具
 
 ## 设计原则
 
@@ -29,9 +29,7 @@ MCP 接口提供统一查询。
 
 ## 当前状态
 
-核心关系工作台、搜索、增量发布、MCP 和 Windows 自动构建链路已经可用。Windows
-安装包由私有 Runner 生成；macOS DMG 在正式 Mac 工作区本地生成。成熟度 Rubric
-正式映射和跨平台实包 UAT 仍按业务裁定与发布门禁推进。
+0.4.2 已冻结。0.4.3 的现行 MCP、知识审批、用户工作区与跨模块回访已完成[首批开发和隔离验收](docs/06-implementation/four-group-acceptance-0.4.3.md)。正式用户库迁移、成熟度专项、全应用新界面和安装包验收分别推进。
 
 详细状态见 [CURRENT_STATE.md](CURRENT_STATE.md) 和 [task_plan.md](task_plan.md)。
 

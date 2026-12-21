@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 import tempfile
@@ -883,7 +884,7 @@ class BusinessRelatedProjectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="sapd-related-business-") as temp:
             root = Path(temp)
             database = create_dev_formal_base(root)
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute(
                     """
                     INSERT INTO knowledge_relations (

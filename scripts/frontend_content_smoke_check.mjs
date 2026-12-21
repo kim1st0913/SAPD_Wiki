@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
-import { hasSearchEntryScripts } from "./search_entry_scripts.mjs";
+import { hasSearchEntryScripts, hasVersionedAsset } from "./search_entry_scripts.mjs";
 import { join } from "node:path";
 import vm from "node:vm";
 
@@ -257,22 +257,21 @@ function validateLocalPackages() {
     standardMapping: groupCount(capabilityWorkbench, "standard-mapping"),
   };
 
-  const cacheVersion = "p0-baseline-canonical-correction-20260615-1";
-  const technicalServiceOrderVisibilityVersion = "technical-service-order-visibility-20260615-2-oi166-reverse-env-20260704-1";
-  const searchStateIsolationVersion = "global-search-20260617-9";
-  const globalSearchVersion = "global-search-20260617-9";
-  assert(hasSearchEntryScripts(indexHtml), "index.html must load the current dataClient.js and app.js cache versions");
-  assert(indexHtml.includes(`viewModels.js?v=${searchStateIsolationVersion}`), "index.html does not cache-bust viewModels.js for search state isolation fix");
-  assert(indexHtml.includes(`StandardRoleReferenceTable.js?v=${cacheVersion}`), "index.html does not cache-bust security work table component for P0 capability work recovery");
-  assert(indexHtml.includes(`AppShell.js?v=${globalSearchVersion}`), "index.html does not cache-bust AppShell.js for global search implementation");
-  assert(indexHtml.includes(`styles.css?v=${globalSearchVersion}`), "index.html does not cache-bust styles.css for global search implementation");
-  assert(indexHtml.includes(`ApplicationSecurityLifecycle.js?v=${globalSearchVersion}`), "index.html does not cache-bust ApplicationSecurityLifecycle.js for lifecycle search implementation");
-  assert(indexHtml.includes(`StandardFrameworkTable.js?v=${globalSearchVersion}`), "index.html does not cache-bust StandardFrameworkTable.js for standard search reveal anchors");
-  assert(indexHtml.includes(`TechnicalServiceMaintenanceTable.js?v=${technicalServiceOrderVisibilityVersion}`), "index.html does not cache-bust TechnicalServiceMaintenanceTable.js for technical service order visibility fix");
-  assert(indexHtml.includes("CapabilityDirectoryMaintenanceTable.js?v=capability-directory-definitions-20260702-1"), "index.html does not cache-bust CapabilityDirectoryMaintenanceTable.js for L0/L1 definition display");
+  assert(hasSearchEntryScripts(indexHtml), "index.html must load one versioned dataClient.js before app.js");
+  for (const asset of [
+    "styles.css", "viewModels.js", "components/AppShell.js", "components/StandardRoleReferenceTable.js",
+    "components/ApplicationSecurityLifecycle.js", "components/StandardFrameworkTable.js",
+    "components/TechnicalServiceMaintenanceTable.js", "components/CapabilityDirectoryMaintenanceTable.js",
+    "components/EnvironmentTree.js", "components/EnvironmentBasemapViewer.js",
+  ]) {
+    assert(hasVersionedAsset(indexHtml, asset), `index.html must load exactly one versioned ${asset}`);
+  }
   const viewModelsSource = readFrontendFile("viewModels.js");
   const appSource = readFrontendFile("app.js");
   const appShellSource = readFrontendFile("components/AppShell.js");
+  const shellWindow = {};
+  vm.runInNewContext(appShellSource, { window: shellWindow }, { filename: "AppShell.js" });
+  const shell = shellWindow.sapdComponents.AppShell;
   const lifecycleComponentSource = readFrontendFile("components/ApplicationSecurityLifecycle.js");
   const environmentTreeSource = readFrontendFile("components/EnvironmentTree.js");
   const environmentLocalRelationMapSource = readFrontendFile("components/EnvironmentLocalRelationMap.js");
@@ -287,7 +286,9 @@ function validateLocalPackages() {
       appShellSource.includes('id: "workbench-maturity"') &&
       appShellSource.includes('route: "/workbench/maturity"') &&
       appShellSource.includes('"/sapd-maturity-assessment": { view: "workbench", canonicalRoute: "/workbench/maturity" }') &&
-      indexHtml.includes("maturity-directory-remove-20260704-1"),
+      hasVersionedAsset(indexHtml, "components/AppShell.js") &&
+      shell.getRouteTarget("/sapd-maturity-assessment").route === "/workbench/maturity" &&
+      shell.getRouteTarget("/workbench/maturity").view === "workbench",
     "SAPD maturity assessment must be removed from the top-level directory while remaining available under workbench maturity",
   );
   assert(!/\b(?:sortOrder|sourceOrder|order)\b[\s\S]{0,80}\|\|\s*(?:999999|Infinity|0|null)/.test(technicalServiceComparator), "technical service comparator must not use truthy OR fallback for order fields");
@@ -418,21 +419,10 @@ function validateLocalPackages() {
         )
         .includes("activeEnvironmentTab =") &&
       !environmentLocalRelationMapSource.includes("source-catalog-tools page-search-control") &&
-      indexHtml.includes("oi154-search-second-pass-20260703-1") &&
-      indexHtml.includes("oi154-search-final-pass-20260703-1") &&
-      indexHtml.includes("oi154-search-p6-20260703-1") &&
-      indexHtml.includes("oi154-search-p7-20260703-1") &&
-      indexHtml.includes("oi154-search-p8-20260703-1") &&
-      indexHtml.includes("oi154-local-search-baseline-20260703-1") &&
-      indexHtml.includes("oi154-all-local-search-baseline-20260703-1") &&
-      indexHtml.includes("oi154-search-toolbar-align-20260703-1") &&
-      appSource.includes("oi154-search-toolbar-align-20260703-1") &&
-      indexHtml.includes("oi154-env-search-tab-preserve-20260703-1") &&
-      appSource.includes("oi154-basemap-search-remove-20260703-1") &&
-      appSource.includes("oi154-default-shell-20260704-1") &&
-      indexHtml.includes("oi154-default-shell-20260704-1") &&
-      appSource.includes("oi154-single-tab-state-20260704-1") &&
-      indexHtml.includes("oi154-single-tab-state-20260704-1"),
+      shell.getRouteTarget("/environment-mapping").view === "environment" &&
+      hasVersionedAsset(indexHtml, "components/EnvironmentTree.js") &&
+      hasVersionedAsset(indexHtml, "components/EnvironmentBasemapViewer.js") &&
+      /await\s+loadScriptOnce\(\s*["']\.\/components\/EnvironmentLocalRelationMap\.js\?v=[^"'?\s&]+["']\s*,\s*\(\)\s*=>\s*Boolean\(window\.sapdComponents\?\.EnvironmentLocalRelationMap\)/.test(appSource),
     "environment page search must index object services, modules, measures and security systems, expose tree anchors, keep safety-tech local search, remove basemap-tab local search, keep the default basemap/catalog shell, keep a single tab state source, and cache-bust the changed resources",
   );
   assert(
@@ -478,14 +468,14 @@ function validateLocalPackages() {
   assert(
     !appSource.includes("覆盖率来源矩阵") &&
       !appSource.includes("dashboard-panel-table") &&
-      indexHtml.includes("dashboard-coverage-matrix-remove-20260703-1"),
+      shell.getRouteTarget("/").view === "overview",
     "dashboard must not render the coverage source matrix panel.",
   );
   assert(
     !appSource.includes("工作入口关系图") &&
       !appSource.includes("dashboard-grid-secondary") &&
       !appSource.includes("dashboard-package-list") &&
-      indexHtml.includes("dashboard-entry-panels-remove-20260703-1"),
+      hasSearchEntryScripts(indexHtml),
     "dashboard must not render the entry relation graph and analysis entry panels.",
   );
   assert(
@@ -496,7 +486,7 @@ function validateLocalPackages() {
       stylesSource.includes("-webkit-user-select: text") &&
       stylesSource.includes("[data-copy-text]") &&
       stylesSource.includes(".global-search-page-result") &&
-      indexHtml.includes("text-selection-copy-20260703-1"),
+      hasVersionedAsset(indexHtml, "styles.css"),
     "frontend business text must remain selectable and selection clicks must not trigger row rerenders.",
   );
   assert(
@@ -512,7 +502,7 @@ function validateLocalPackages() {
       stylesSource.includes("position: sticky") &&
       stylesSource.includes(".global-search-pagination") &&
       stylesSource.includes(".global-search-pagination.is-top") &&
-      indexHtml.includes("oi181-search-results-memory-offset-20260705-1"),
+      shell.getRouteTarget("/search?q=RASP").view === "search",
     "global search result page must keep sticky query/facet context and API-offset 20-row pagination with jump controls.",
   );
   assert(
@@ -529,7 +519,7 @@ function validateLocalPackages() {
       appSource.includes("#workbenchIssueSearchInput") &&
       appSource.includes('id="workbenchIssueSearchInput"') &&
       appSource.includes('autocomplete="off" data-search-history-kind="workbench-issues" data-review-filter-control="search"') &&
-      appSource.includes("scheduleSearchHistoryCommit(filterControl, filterControl.value)") &&
+      appSource.includes("scheduleSearchHistoryCommit(searchInput, changes.workbenchIssueSearch)") &&
       indexHtml.includes('data-search-history-kind="capability"') &&
       indexHtml.includes('data-search-history-kind="lc-ap"') &&
       indexHtml.includes('data-search-history-kind="lc-dt"') &&
@@ -541,7 +531,7 @@ function validateLocalPackages() {
       stylesSource.includes(".global-search-pagination-button.is-boundary") &&
       stylesSource.includes(".global-search-page-results > .pane-head .global-search-pagination-button") &&
       stylesSource.includes("white-space: nowrap") &&
-      indexHtml.includes("oi182-search-history-pagination-20260705-1"),
+      hasVersionedAsset(indexHtml, "styles.css") && hasSearchEntryScripts(indexHtml),
     "search pagination previous/next buttons must keep text-button width and cache-bust the fixed CSS/JS.",
   );
   const standardFrameworkTableSource = readFrontendFile("components/StandardFrameworkTable.js");
@@ -572,7 +562,7 @@ function validateLocalPackages() {
       stylesSource.includes("gap: 20px") &&
       stylesSource.includes("min-height: 44px") &&
       stylesSource.includes("font-size: 12.5px") &&
-      indexHtml.includes("workforce-reference-tab-groups-20260703-4"),
+      shell.getRouteTarget("/standards/workforce-reference").standardFramework === "workforce-reference-standards",
     "workforce reference tabs must render grouped source sections for GB/T and Gartner.",
   );
   assert(indexHtml.includes('id="globalSearchActionButton"'), "global search shortcut affordance must be an actionable button");

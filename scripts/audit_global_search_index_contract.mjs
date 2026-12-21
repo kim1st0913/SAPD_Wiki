@@ -288,7 +288,9 @@ const checks = [
     ok:
       appJs.includes("function revealEnvironmentCatalogSelection") &&
       appJs.includes('const root = $("environmentTree")') &&
-      appJs.includes('"data-environment-object-id"') &&
+      appJs.includes("row.dataset.environmentObjectId") &&
+      appJs.includes("row.dataset.environmentSegmentId") &&
+      appJs.includes("row.dataset.environmentId === selected.environmentId") &&
       appJs.includes("state.environmentCatalogCollapsed = false") &&
       appJs.includes("revealEnvironmentCatalogSelection(result)") &&
       appJs.indexOf("revealEnvironmentCatalogSelection(result)") > appJs.indexOf("renderEnvironment();"),
@@ -544,7 +546,7 @@ const checks = [
       appJs.includes('id="workbenchIssueSearchInput"') &&
       appJs.includes('autocomplete="off" data-search-history-kind="workbench-issues" data-review-filter-control="search"') &&
       appJs.includes("scheduleSearchHistoryCommit(event.target, event.target.value)") &&
-      appJs.includes("scheduleSearchHistoryCommit(filterControl, filterControl.value)") &&
+      appJs.includes("scheduleSearchHistoryCommit(searchInput, changes.workbenchIssueSearch)") &&
       indexHtml.includes('data-search-history-kind="capability"') &&
       indexHtml.includes('data-search-history-kind="lc-ap"') &&
       indexHtml.includes('data-search-history-kind="lc-dt"') &&

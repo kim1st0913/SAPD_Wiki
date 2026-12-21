@@ -43,6 +43,9 @@ const state = {
   settingsSystem: null,
   settingsPathPending: "",
   mcpControlSnapshot: null,
+  mcpReadState: Object.fromEntries(["service", "connections", "audit"].map((key) => [
+    key, { status: "idle", loadedAt: "", error: "" },
+  ])),
   mcpControlLoading: false,
   mcpControlLoaded: false,
   mcpControlError: "",
@@ -71,6 +74,7 @@ const state = {
   devLifecycleStageSearch: "",
   dataLifecycleStageSearch: "",
   selectedMaintenanceId: null,
+  maintenanceDetail: null,
   capabilityDirectoryRevealSelection: false,
   selectedContentId: null,
   selectedContentSlideIndex: 0,
@@ -99,6 +103,11 @@ const state = {
   userNotes: [],
   userNoteIndex: null,
   userNotesLoaded: false,
+  userNotesLoadError: "",
+  userNotesRevision: 0,
+  annotationSwitchSaving: false,
+  userNoteWriteError: "",
+  userNoteDeleteId: "",
   userNotesLoadPromise: null,
   userNotesExporting: false,
   userNotesExportStatus: null,
@@ -114,11 +123,17 @@ const state = {
   workbenchIssueSortDirection: "desc",
   workbenchPendingDeleteIssueId: "",
   workbenchIssueSaving: false,
+  workbenchIssueDraft: null,
+  workbenchIssueReturn: null,
+  workbenchIssueNotice: null,
+  workbenchIssueRestore: null,
   activeUserTarget: null,
   activePageAnnotationTarget: null,
   userAnnotationDrawerOpen: false,
   userAnnotationDraft: "",
   annotationDraftTarget: null,
+  annotationDraftPage: null,
+  annotationDraftContext: null,
   userAnnotationExpandedNoteIds: new Set(),
   userAnnotationEditingNoteId: "",
   userAnnotationEditDraft: "",
@@ -154,6 +169,7 @@ const state = {
   globalSearchPageRequestSeq: 0,
   globalSearchPageFilter: "全部",
   globalSearchPageSelectedKey: "",
+  globalSearchRestoreFocus: false,
   globalSearchPageIndex: 1,
   globalSearchPageScrollPositions: {},
   searchHistoryExpandedKind: "",
@@ -1390,7 +1406,7 @@ function flattenStandardSearchItems(standards) {
         const values = row?.values || row;
         const code = text(row?.controlId || row?.controlCode || values?.["Safeguard ID"] || values?.["SCF编号"] || values?.["控制项"] || values?.["控制编号"] || values?.["控制ID"] || values?.["控制项ID"] || values?.["保护措施编号"] || values?.["等保控制项"] || values?.["编号"] || row?.code).trim();
         const title = text(row?.title || values?.["SCF控制项"] || values?.["保障措施描述"] || values?.["名称"] || values?.["控制项名称"] || values?.["安全控制项名称"] || values?.["等保三级控制要求"] || values?.["描述"] || values?.["保障措施域"] || values?.["SCF域"] || code || `control:${index}`).trim();
-        const id = text(row?.id || [frameworkId, tableTitle, code || index].filter(Boolean).join(":")).trim();
+        const id = text(row?.id || `${frameworkId}:${tableId || frameworkId}:${index}`).trim();
         if (!title && !code) return;
         rows.push({
           id,
@@ -1568,7 +1584,7 @@ function normalizeGlobalSearchIndexResult(result = {}) {
       if (objectType === "environment_segment") normalized.selectedEnvironmentSegmentId = normalized.selectedEnvironmentSegmentId || objectId;
       if (objectType === "information_object") normalized.selectedEnvironmentObjectId = normalized.selectedEnvironmentObjectId || objectId;
     }
-    const parentSelection = environmentSelectionForObjectId(normalized.selectedEnvironmentObjectId);
+    const parentSelection = environmentSelectionForObjectId(normalized.selectedEnvironmentObjectId, normalized.selectedEnvironmentId, normalized.selectedEnvironmentSegmentId);
     if (parentSelection) {
       normalized.selectedEnvironmentId = normalized.selectedEnvironmentId || parentSelection.environmentId;
       normalized.selectedEnvironmentSegmentId = normalized.selectedEnvironmentSegmentId || parentSelection.segmentId;
@@ -1808,6 +1824,7 @@ function resetGlobalSearchPageResults() {
   state.globalSearchPageLoadedFilter = "全部";
   state.globalSearchPageLoadedIndex = 0;
   state.globalSearchPageSelectedKey = "";
+  state.globalSearchRestoreFocus = false;
 }
 
 function globalSearchPageWindowMatches(query = state.globalSearch, filter = state.globalSearchPageFilter, pageIndex = state.globalSearchPageIndex) {
@@ -2195,7 +2212,7 @@ function flushPageSearchReveal() {
 
 function movePageSearchMatch(delta = 1, scope = searchScopeForCurrentState()) {
   const query = pageSearchQueryForScope(scope);
-  if (!query) return;
+  if (!query || deferIssueNavigation(() => movePageSearchMatch(delta, scope), "下一处匹配")) return;
   if (scope === "workbench:/workbench/annotations" && moveWorkbenchIssueSearchMatch(delta, query)) return;
   if (scope === "development-security" || scope === "data-security") {
     moveLifecyclePageSearchMatch(scope === "data-security" ? "data" : "dev", delta, query);
@@ -2498,7 +2515,14 @@ function restoreGlobalSearchPageScroll() {
   const top = Math.max(0, Number(state.globalSearchPageScrollPositions?.[key]) || 0);
   requestAnimationFrame(() => {
     const host = globalSearchPageScrollHost();
-    if (host && globalSearchPageStateKey() === key) host.scrollTop = top;
+    if (!host || state.activeView !== "search" || globalSearchPageStateKey() !== key) return;
+    host.scrollTop = top;
+    if (!state.globalSearchRestoreFocus || state.globalSearchPageLoading || !globalSearchPageWindowMatches(state.globalSearch, state.globalSearchPageFilter, state.globalSearchPageIndex)) return;
+    state.globalSearchRestoreFocus = false;
+    const selected = Array.from(host.querySelectorAll("[data-search-page-result]"))
+      .find((row) => row.dataset.searchPageResult === state.globalSearchPageSelectedKey);
+    if (selected) selected.focus({ preventScroll: true });
+    else if (state.globalSearchPageSelectedKey) announceAppStatus("原搜索结果已不在本页，请重新选择。");
   });
 }
 
@@ -2579,7 +2603,8 @@ function capabilitySearchValueTargetElement(result = {}) {
 function environmentSearchValueTargetElement(result = {}) {
   const targetText = text(result.targetText || result.title).trim();
   if (!targetText) return null;
-  const root = $("environmentDetail") || document;
+  const root = $("environmentDetail")?.querySelector(".environment-tab-table-pane");
+  if (!root || !environmentSelectionForObjectId(result.selectedEnvironmentObjectId, result.selectedEnvironmentId, result.selectedEnvironmentSegmentId)) return null;
   const candidates = Array.from(root.querySelectorAll("[data-copy-text]"));
   const exact = candidates.find((node) => text(node.getAttribute("data-copy-text")).trim() === targetText);
   if (exact) return exact;
@@ -2590,13 +2615,12 @@ function environmentSearchValueTargetElement(result = {}) {
 function standardSearchTargetElement(result = {}) {
   const targetRef = text(result.targetRef || result.target_ref).trim();
   const rowId = standardSearchRowId(result, targetRef);
-  const rowCode = text(result.code || result.targetText || result.target_text || "").trim();
-  const selectors = [targetRef && ["data-standard-target-ref", targetRef], rowId && ["data-standard-row-id", rowId], rowId && ["data-maintenance-id", rowId], rowCode && ["data-standard-row-code", rowCode]].filter(Boolean);
-  for (const [attributeName, value] of selectors) {
-    const target = findElementByDataAttr(attributeName, value);
-    if (target) return target;
-  }
-  return null;
+  if (result.standardFramework && result.standardFramework !== state.activeStandardFramework) return null;
+  if (result.standardTableId && result.standardTableId !== state.activeStandardTableId) return null;
+  const rows = Array.from($("sourceList")?.querySelectorAll("[data-standard-row-id]") || []);
+  const matches = rows.filter((row) => (!rowId || row.dataset.standardRowId === rowId)
+    && (!targetRef || row.dataset.standardTargetRef === targetRef));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function standardSearchRowId(result = {}, targetRef = text(result.targetRef || result.target_ref).trim()) {
@@ -2612,8 +2636,7 @@ function globalSearchPageRevealOptions(result = {}) {
 
 function globalSearchTargetElement(result = {}) {
   if (text(result.targetRef || result.target_ref).trim().startsWith("standard_control:")) {
-    const target = standardSearchTargetElement(result);
-    if (target) return target;
+    return standardSearchTargetElement(result);
   }
   if (result.selectedCapabilityId) {
     if (/^capability_relation:/.test(text(result.targetRef || result.target_ref))) {
@@ -2637,8 +2660,10 @@ function globalSearchTargetElement(result = {}) {
   if (result.selectedEnvironmentObjectId) {
     const valueTarget = environmentSearchValueTargetElement(result);
     if (valueTarget) return valueTarget;
-    const target = findElementByDataAttr("data-environment-object-id", result.selectedEnvironmentObjectId);
-    if (target) return target;
+    const location = environmentSelectionForObjectId(result.selectedEnvironmentObjectId, result.selectedEnvironmentId, result.selectedEnvironmentSegmentId);
+    return location && Array.from(document.querySelectorAll("#environmentTree [data-environment-object-id]")).find((node) =>
+      node.dataset.environmentObjectId === location.objectId && node.dataset.environmentId === location.environmentId
+      && (node.dataset.environmentSegmentId || "") === (location.segmentId || ""));
   }
   if (result.selectedEnvironmentSegmentId) {
     const target = findElementByDataAttr("data-environment-segment-id", result.selectedEnvironmentSegmentId);
@@ -2676,16 +2701,17 @@ function revealEnvironmentCatalogSelection(result = {}, attempt = 0) {
     if (attempt < 14) window.setTimeout(() => revealEnvironmentCatalogSelection(result, attempt + 1), attempt < 4 ? 120 : 260);
     return false;
   }
-  const candidates = [
-    ["data-environment-object-id", result.selectedEnvironmentObjectId || result.selected_environment_object_id],
-    ["data-environment-segment-id", result.selectedEnvironmentSegmentId || result.selected_environment_segment_id],
-    ["data-environment-id", result.selectedEnvironmentId || result.selected_environment_id],
-  ];
-  for (const [attributeName, value] of candidates) {
-    const expected = text(value).trim();
-    if (!expected) continue;
-    const target = Array.from(root.querySelectorAll(`[${attributeName}]`)).find((node) => text(node.getAttribute(attributeName)).trim() === expected);
-    if (target) {
+  const selected = environmentSelectionForObjectId(
+    result.selectedEnvironmentObjectId || result.selected_environment_object_id,
+    result.selectedEnvironmentId || result.selected_environment_id,
+    result.selectedEnvironmentSegmentId || result.selected_environment_segment_id,
+  );
+  if (selected && state.activeRoute === "/environment-mapping") {
+    const matches = Array.from(root.querySelectorAll(".environment-tree-row.active")).filter((row) =>
+      row.dataset.environmentId === selected.environmentId && (row.dataset.environmentSegmentId || "") === selected.segmentId
+      && (row.dataset.environmentObjectId || "") === selected.objectId);
+    if (matches.length === 1) {
+      const [target] = matches;
       target.scrollIntoView({ block: "center", inline: "nearest", behavior: attempt ? "auto" : "smooth" });
       target.classList.add("global-search-target-highlight");
       window.setTimeout(() => target.classList.remove("global-search-target-highlight"), 2200);
@@ -2715,7 +2741,15 @@ function expandCapabilityAncestors(targetId) {
 
 function activateGlobalSearchResult(result) {
   if (!result?.route) return;
-  rememberGlobalSearchPageScroll();
+  if (deferIssueNavigation(() => activateGlobalSearchResult(result), result.title || result.route)) return;
+  if (state.activeView === "search") {
+    rememberGlobalSearchPageScroll();
+    const index = globalSearchPageResults().indexOf(result);
+    if (index >= 0) {
+      state.globalSearchPageSelectedKey = globalSearchResultKey(result, index);
+      state.globalSearchRestoreFocus = true;
+    }
+  }
   const activationQuery = searchTextForActivatedResult(result);
   clearGlobalSearchPanel({ keepQuery: true });
   activateRoute(result.route);
@@ -2766,7 +2800,7 @@ function activateGlobalSearchResult(result) {
     renderContent();
   }
   if (result.selectedEnvironmentId || result.selectedEnvironmentSegmentId || result.selectedEnvironmentObjectId) {
-    const parentSelection = environmentSelectionForObjectId(result.selectedEnvironmentObjectId);
+    const parentSelection = environmentSelectionForObjectId(result.selectedEnvironmentObjectId, result.selectedEnvironmentId, result.selectedEnvironmentSegmentId);
     state.activeEnvironmentTab = "mapping";
     state.environmentCatalogCollapsed = false;
     state.selectedEnvironmentId = result.selectedEnvironmentId || parentSelection?.environmentId || null;
@@ -4120,41 +4154,33 @@ function guideSlideTargetMetaFromNote(note = {}) {
   const stableKey = targetRef.replace(/^base:security_guide_slide:/, "");
   const hashIndex = stableKey.lastIndexOf("#");
   const contentId = hashIndex >= 0 ? stableKey.slice(0, hashIndex) : stableKey;
-  const titlePageMatch = text(note?.object_title).match(/第\s*(\d+)\s*页/u);
-  const pageNumber = Number(hashIndex >= 0 ? stableKey.slice(hashIndex + 1) : titlePageMatch?.[1]);
-  if (!contentId || !Number.isFinite(pageNumber) || pageNumber < 1) return null;
-  return {
-    contentId,
-    pageNumber,
-    slideIndex: Math.max(0, pageNumber - 1),
-  };
+  const rawPage = hashIndex < 0 ? "" : stableKey.slice(hashIndex + 1);
+  const pageNumber = Number(rawPage);
+  if (!contentId || !/^[1-9]\d*$/.test(rawPage) || !Number.isSafeInteger(pageNumber) || pageNumber > 1000000) return null;
+  const context = note.context_json || {};
+  if ((context.document_id && context.document_id !== contentId) || (context.page_number && context.page_number !== pageNumber)) return null;
+  return { contentId, pageNumber };
+}
+
+function guideSlideLocation(note) {
+  const target = guideSlideTargetMetaFromNote(note);
+  if (!target) return null;
+  const rows = contentRows().filter((row) => [row.id, row.route, row.guide_id, row.code].includes(target.contentId));
+  if (rows.length !== 1) return null;
+  const slides = contentSlides(rows[0]);
+  const matches = slides.filter((slide) => slide.pageNumber === target.pageNumber);
+  if (matches.length !== 1) return null;
+  return { id: rows[0].id, index: slides.indexOf(matches[0]) };
 }
 
 function restoreGuideSlideContextFromNote(note = {}) {
-  const slideTarget = guideSlideTargetMetaFromNote(note);
-  if (!slideTarget) return false;
-  let changed = false;
-  if (state.activeContentPage !== "html") {
-    state.activeContentPage = "html";
-    changed = true;
-  }
-  const rows = contentRows();
-  const matchedRow = rows.find((row) =>
-    [row?.id, row?.route, row?.guide_id, row?.code]
-      .map((value) => text(value).trim())
-      .some((value) => value && value === slideTarget.contentId),
-  );
-  const nextContentId = matchedRow?.id || slideTarget.contentId;
-  if (nextContentId && nextContentId !== state.selectedContentId) {
-    state.selectedContentId = nextContentId;
-    changed = true;
-  }
-  if (slideTarget.slideIndex !== state.selectedContentSlideIndex) {
-    state.selectedContentSlideIndex = slideTarget.slideIndex;
-    changed = true;
-  }
-  if (changed) state.contentSlideScrollMode = "active";
-  return changed;
+  const location = guideSlideLocation(note);
+  if (!location) return false;
+  state.activeContentPage = "html";
+  state.selectedContentId = location.id;
+  state.selectedContentSlideIndex = location.index;
+  state.contentSlideScrollMode = "active";
+  return true;
 }
 
 function candidateFromLegacyCoordinate(note, { includeHidden = false } = {}) {
@@ -4231,118 +4257,13 @@ function annotationTargetRefStableKey(targetRef = "") {
   return parts.slice(2).join(":");
 }
 
-function annotationQueryValuesForNote(note = {}) {
-  return uniqueAnnotationTextVariants([
-    annotationTargetRefStableKey(note.target_ref),
-    note.object_code,
-    note.object_title,
-    note.body && text(note.body).length <= 80 ? note.body : "",
-  ]);
-}
-
-function environmentItemMatchesAnnotationQueries(item = {}, queries = []) {
-  if (!item || !queries.length) return false;
-  const values = uniqueAnnotationTextVariants([
-    item.id,
-    item.code,
-    item.serviceCode,
-    item.scopeCode,
-    item.title,
-    item.name,
-    codeTitle(item || {}),
-  ]).map(compactAnnotationLookupText);
-  return queries.map(compactAnnotationLookupText).some((query) => query && values.some((value) => value && (value === query || value.includes(query) || query.includes(value))));
-}
-
-function environmentObjectServicesForAnnotation(object = {}) {
-  return [
-    ...list(object.services),
-    ...list(object.securityTechnicalServices),
-    ...list(object.security_technical_services),
-    ...list(object.technicalServices),
-    ...list(object.scope_mappings).flatMap((mapping) => list(mapping.services)),
-    ...list(object.scopeMappings).flatMap((mapping) => list(mapping.services)),
-  ];
-}
-
-function environmentRelationNodesForAnnotation(object = {}) {
-  const services = environmentObjectServicesForAnnotation(object);
-  return [
-    ...list(object.relationNodes),
-    ...list(object.modules),
-    ...list(object.measures),
-    ...list(object.securityTechnicalModules),
-    ...list(object.securityTechnicalMeasures),
-    ...services.flatMap((service) => list(service.modules)),
-    ...services.flatMap((service) => list(service.measures)),
-    ...services.flatMap((service) => list(service.relationNodes)),
-  ];
-}
-
-function environmentSystemsForAnnotation(object = {}) {
-  const services = environmentObjectServicesForAnnotation(object);
-  const relationNodes = environmentRelationNodesForAnnotation(object);
-  const rows = [
-    ...list(object.securitySystems),
-    ...list(object.systems),
-    ...list(object.linkedSystems),
-    ...list(object.security_systems),
-    ...services.flatMap((service) => list(service.securitySystems)),
-    ...services.flatMap((service) => list(service.systems)),
-    ...services.flatMap((service) => list(service.linkedSystems)),
-    ...services.flatMap((service) => list(service.security_systems)),
-  ];
-  for (const node of relationNodes) {
-    rows.push(...list(node.securitySystems), ...list(node.systems), ...list(node.linkedSystems), ...list(node.security_systems));
-  }
-  return rows;
-}
-
-function environmentAnnotationObjectSelections(environment = {}) {
-  const rows = [];
-  const environmentId = environment.id || "";
-  for (const segment of list(environment.segments)) {
-    const segmentId = segment.id || "";
-    for (const object of list(segment.objects)) {
-      rows.push({ environmentId, segmentId, objectId: object.id || "", object, segment });
-    }
-  }
-  for (const object of list(environment.objects)) {
-    const objectSegments = list(object.segments);
-    if (!objectSegments.length) {
-      rows.push({ environmentId, segmentId: "", objectId: object.id || "", object, segment: null });
-      continue;
-    }
-    objectSegments.forEach((segment) => {
-      rows.push({ environmentId, segmentId: segment.id || "", objectId: object.id || "", object, segment });
-    });
-  }
-  return uniqueBy(rows, (row) => [row.environmentId, row.segmentId, row.objectId].join("::"));
-}
-
-function environmentSelectionForObjectId(objectId = "") {
-  const id = text(objectId).trim();
-  if (!id) return null;
-  const tree = list(
-    state.environmentWorkbench?.environment_scope_tree ||
-      state.environmentWorkbench?.environments ||
-      state.environmentWorkbench?.navigator?.tree ||
-      state.environmentWorkbench?.navigationTree ||
-      state.environmentWorkbench?.tree,
-  );
-  for (const environment of tree) {
-    for (const row of environmentAnnotationObjectSelections(environment)) {
-      const candidateIds = [row.objectId, row.object?.id, row.object?.code, row.object?.title].map(text).map((value) => value.trim()).filter(Boolean);
-      if (candidateIds.includes(id)) {
-        return {
-          environmentId: row.environmentId || environment.id || "",
-          segmentId: row.segmentId || "",
-          objectId: row.objectId || id,
-        };
-      }
-    }
-  }
-  return null;
+function environmentSelectionForObjectId(objectId = "", environmentId = "", segmentId = "") {
+  const selection = window.sapdViewModels?.resolveEnvironmentSelection?.({
+    environmentWorkbench: state.environmentWorkbench,
+    environmentWorkbenchViewModel: state.environmentWorkbenchViewModel,
+    selectedEnvironmentId: environmentId, selectedSegmentId: segmentId, selectedObjectId: objectId,
+  });
+  return selection?.status === "selected" ? selection : null;
 }
 
 function annotationNoteMatchesEnvironmentSearch(note = {}) {
@@ -4360,39 +4281,16 @@ function annotationNoteMatchesEnvironmentSearch(note = {}) {
 function environmentAnnotationSelectionForNote(note = {}) {
   const route = canonicalAnnotationRoute(note.page_route || "");
   if (route && route !== "/environment-mapping") return null;
-  const objectType = annotationTargetRefObjectType(note.target_ref);
-  const queries = annotationQueryValuesForNote(note);
-  const tree = list(
-    state.environmentWorkbench?.environment_scope_tree ||
-      state.environmentWorkbench?.environments ||
-      state.environmentWorkbench?.navigator?.tree ||
-      state.environmentWorkbench?.navigationTree ||
-      state.environmentWorkbench?.tree,
-  );
-  if (!tree.length || !queries.length) return null;
-  let fuzzySelection = null;
-  for (const environment of tree) {
-    const environmentSelection = { environmentId: environment.id || "", segmentId: "", objectId: "" };
-    if (objectType === "information_environment" && environmentItemMatchesAnnotationQueries(environment, queries)) return environmentSelection;
-    for (const segment of list(environment.segments)) {
-      const segmentSelection = { environmentId: environment.id || "", segmentId: segment.id || "", objectId: "" };
-      if (objectType === "environment_segment" && environmentItemMatchesAnnotationQueries(segment, queries)) return segmentSelection;
-    }
-    for (const row of environmentAnnotationObjectSelections(environment)) {
-      const object = row.object;
-      const objectSelection = { environmentId: row.environmentId, segmentId: row.segmentId, objectId: row.objectId };
-      if (objectType === "information_object" && environmentItemMatchesAnnotationQueries(object, queries)) return objectSelection;
-      const serviceMatch = environmentObjectServicesForAnnotation(object).some((service) => environmentItemMatchesAnnotationQueries(service, queries));
-      const relationMatch = environmentRelationNodesForAnnotation(object).some((node) => environmentItemMatchesAnnotationQueries(node, queries));
-      const systemMatch = environmentSystemsForAnnotation(object).some((system) => environmentItemMatchesAnnotationQueries(system, queries));
-      if (serviceMatch && objectType === "security_technical_service") return objectSelection;
-      if (relationMatch && (objectType === "security_technology_module" || objectType === "security_technical_measure")) return objectSelection;
-      if (systemMatch && objectType === "security_system") return objectSelection;
-      if (objectType === "field_value" && (serviceMatch || relationMatch || systemMatch)) return objectSelection;
-      if (!fuzzySelection && (environmentItemMatchesAnnotationQueries(object, queries) || serviceMatch || relationMatch || systemMatch)) fuzzySelection = objectSelection;
-    }
+  const ctx = note.context_json || {};
+  if (ctx.object_id || ctx.segment_id || ctx.environment_id) {
+    return environmentSelectionForObjectId(ctx.object_id, ctx.environment_id, ctx.segment_id);
   }
-  return fuzzySelection;
+  const key = annotationTargetRefStableKey(note.target_ref);
+  const type = annotationTargetRefObjectType(note.target_ref);
+  if (!key) return null;
+  if (type === "information_environment") return environmentSelectionForObjectId("", key);
+  if (type === "environment_segment") return environmentSelectionForObjectId("", "", key);
+  return type === "information_object" ? environmentSelectionForObjectId(key) : null;
 }
 
 function restoreEnvironmentContextFromNote(note = {}) {
@@ -4408,20 +4306,14 @@ function restoreEnvironmentContextFromNote(note = {}) {
     state.search = "";
     changed = true;
   }
-  if (selection.environmentId && selection.environmentId !== state.selectedEnvironmentId) {
-    state.selectedEnvironmentId = selection.environmentId;
-    state.expandedEnvironmentIds.add(selection.environmentId);
-    changed = true;
-  }
-  if (selection.segmentId && selection.segmentId !== state.selectedEnvironmentSegmentId) {
-    state.selectedEnvironmentSegmentId = selection.segmentId;
-    state.expandedEnvironmentIds.add(selection.segmentId);
-    changed = true;
-  }
-  if (selection.objectId && selection.objectId !== state.selectedEnvironmentObjectId) {
-    state.selectedEnvironmentObjectId = selection.objectId;
-    changed = true;
-  }
+  const before = [state.selectedEnvironmentId, state.selectedEnvironmentSegmentId, state.selectedEnvironmentObjectId];
+  state.selectedEnvironmentId = selection.environmentId || null;
+  state.selectedEnvironmentSegmentId = selection.segmentId || null;
+  state.selectedEnvironmentObjectId = selection.objectId || null;
+  if (selection.environmentId) state.expandedEnvironmentIds.add(selection.environmentId);
+  if (selection.segmentId) state.expandedEnvironmentIds.add(selection.segmentId);
+  changed ||= before[0] !== state.selectedEnvironmentId || before[1] !== state.selectedEnvironmentSegmentId
+    || before[2] !== state.selectedEnvironmentObjectId;
   return changed;
 }
 
@@ -4562,7 +4454,9 @@ function maintenanceUserObjectType(section, row) {
 function maintenanceRowCode(row = {}, section = "") {
   if (section === "standards") {
     const values = row.values || {};
-    return values["保护措施编号"] || values["控制ID"] || values["控制项ID"] || values["ID"] || row.id;
+    return values["Safeguard ID"] || values["SCF编号"] || values["控制项"] || values["控制编号"]
+      || values["控制ID"] || values["控制项ID"] || values["保护措施编号"] || values["等保控制项"]
+      || values["编号"] || values["ID"] || row.id;
   }
   return row.code || row.displayCode || row.serviceCode || row.id;
 }
@@ -4658,6 +4552,17 @@ function hydrateMaintenanceAnnotationTargets(viewModel) {
       anchorType: "object",
     });
     applyAnnotationTargetDataset(node, target, { title: maintenanceRowTitle(row, viewModel.section) });
+    if (!node.querySelector("[data-maintenance-detail]") && !node.matches("button, a")) {
+      const cell = node.querySelector("td:not([rowspan])") || node.querySelector("td");
+      if (!cell) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "maintenance-count-bubble";
+      button.dataset.maintenanceDetail = id;
+      button.setAttribute("aria-label", maintenanceRowTitle(row, viewModel.section) + "的详情与来源");
+      button.textContent = "详情";
+      cell.append(button);
+    }
   });
 }
 
@@ -4756,37 +4661,13 @@ function lifecycleViewModelForAnnotation(kind = "", { selectedProcessId = null, 
   return null;
 }
 
-function lifecycleAnnotationProcessMatchScore(row = {}, note = {}) {
-  const rowText = compactAnnotationLookupText([row.id, row.code, row.order, row.title, row.name, row.searchText].filter(Boolean).join(" "));
-  if (!rowText) return 0;
-  let score = 0;
-  for (const noteText of noteLookupTextVariants(note)) {
-    const compactNote = compactAnnotationLookupText(noteText);
-    if (!compactNote || compactNote.length < 2) continue;
-    if (rowText === compactNote) score = Math.max(score, 260);
-    else if (rowText.includes(compactNote)) score = Math.max(score, 110 + Math.min(compactNote.length, 80));
-    else if (compactNote.includes(rowText) && rowText.length >= 3) score = Math.max(score, 76);
-  }
-  return score;
-}
-
 function lifecycleAnnotationProcessIdForNote(note = {}, view = "", preferredProcessId = "") {
   const kind = lifecycleAnnotationKindFromView(view);
   if (!kind) return "";
   const viewModel = lifecycleViewModelForAnnotation(kind, { selectedProcessId: null, search: "" });
   const rows = list(viewModel?.stageTree || viewModel?.navigationTree);
-  const preferred = text(preferredProcessId).trim();
-  if (preferred && preferred !== "_" && rows.some((row) => text(row.id).trim() === preferred)) return preferred;
-  let bestRow = null;
-  let bestScore = 0;
-  for (const row of rows) {
-    const score = lifecycleAnnotationProcessMatchScore(row, note);
-    if (score > bestScore) {
-      bestRow = row;
-      bestScore = score;
-    }
-  }
-  return bestScore >= 90 ? text(bestRow?.id).trim() : "";
+  const preferred = text(note.context_json?.process_id || preferredProcessId).trim();
+  return preferred && preferred !== "_" && rows.filter((row) => text(row.id).trim() === preferred).length === 1 ? preferred : "";
 }
 
 function lifecycleSearchIncludesProcess(kind = "", processId = "", search = "") {
@@ -4820,6 +4701,48 @@ function renderActiveUserActionScope() {
     return;
   }
   renderCapabilities();
+}
+
+function buildUserNoteContext(target, pageTarget, node = null) {
+  if (!target || target.objectType === "page") return null;
+  if (target.returnContext) return target.returnContext;
+  const ctx = { v: 1 };
+  const put = (key, value) => {
+    const id = text(value).trim();
+    if (/^[\p{L}\p{N}_.:@+()（）#｜|·-]{1,256}$/u.test(id)) ctx[key] = id;
+  };
+  if (state.activeView === "maintenance") {
+    if (state.activeMaintenancePage === "standards") {
+      put("framework_id", state.activeStandardFramework);
+      put("table_id", state.activeStandardTableId);
+    } else if (state.activeMaintenancePage === "references") put("reference_tab", state.activeReferenceTab);
+    const row = node?.closest?.("[data-maintenance-id]");
+    put("row_id", row?.dataset.maintenanceId || (target.anchorType === "object" ? target.id : null));
+    put("object_id", row?.dataset.standardRowCode);
+    const cell = node?.closest?.("td,th");
+    if (row && cell && cell.closest("tr") === row && cell.cellIndex >= 0) put("column_id", String(cell.cellIndex));
+    const evidence = state.maintenanceDetail?.evidence;
+    if (ctx.row_id && state.maintenanceDetail?.id === ctx.row_id && evidence?.status === "ready") {
+      put("knowledge_version", evidence.knowledgeVersion);
+      if (evidence.items?.length === 1 && !evidence.hasMore) put("source_hash", evidence.items[0].source_hash);
+    }
+  } else if (state.activeView === "environment" || state.activeRoute === "/environment-mapping") {
+    const row = node?.closest?.(".environment-tree-row");
+    put("environment_id", row ? row.dataset.environmentId : state.selectedEnvironmentId);
+    put("segment_id", row ? row.dataset.environmentSegmentId : state.selectedEnvironmentSegmentId);
+    put("object_id", row ? row.dataset.environmentObjectId : state.selectedEnvironmentObjectId);
+  } else if (state.activeView === "content") {
+    const slide = guideSlideTargetMetaFromNote({ target_ref: target.targetRef });
+    put("document_id", slide?.contentId || state.selectedContentId);
+    if (slide) ctx.page_number = slide.pageNumber;
+  } else if (state.activeView === "capabilities") {
+    put("capability_id", node?.closest?.("[data-capability-id]")?.dataset.capabilityId || state.selectedCapabilityId);
+    put("reference_tab", state.activeCapabilityRelationTab);
+  } else if (state.activeView === "dev-lifecycle" || state.activeView === "data-lifecycle") {
+    put("process_id", node?.closest?.("[data-lifecycle-id]")?.dataset.lifecycleId
+      || (state.activeView === "dev-lifecycle" ? state.selectedDevProcessId : state.selectedDataProcessId));
+  }
+  return Object.keys(ctx).length > 1 ? ctx : null;
 }
 
 function currentPageAnnotationTarget(pageTitleOverride = "") {
@@ -5141,13 +5064,16 @@ function applyAnnotationAnchorMarkers({ refreshIndex = true, fallbackText = true
 
   for (const [targetRef, entries] of index.refs) {
     if (!noteCounts.has(targetRef)) continue;
-    entries.forEach((entry) => mark(entry.node, targetRef, entry.anchorType));
+    const owners = notes.filter((note) => note.target_ref === targetRef);
+    entries.forEach((entry) => {
+      if (owners.some((note) => noteMatchesBranch(note, entry.node))) mark(entry.node, targetRef, entry.anchorType);
+    });
   }
   for (const note of notes) {
     const targetRef = text(note.target_ref).trim();
     if (!targetRef || targetRef.startsWith("page:") || markedTargetRefs.has(targetRef)) continue;
     if (!annotationTargetContextMatchesCurrent(note)) continue;
-    if (!fallbackText) continue;
+    if (!fallbackText || note.context_json || note.context_invalid) continue;
     if (textFallbackCount >= ANNOTATION_MARKER_MAX_TEXT_FALLBACKS || annotationPerfNow() - markerStartedAt > ANNOTATION_MARKER_TEXT_FALLBACK_TIMEOUT_MS) break;
     textFallbackCount += 1;
     const fallbackAnchor = candidateFromLegacyCoordinate(note) || findAnnotationAnchorElementByNoteText(note);
@@ -5158,11 +5084,38 @@ function applyAnnotationAnchorMarkers({ refreshIndex = true, fallbackText = true
   markActiveAnnotationTargetFromState();
 }
 
+function noteMatchesBranch(note, node) {
+  const ctx = note.context_json || {};
+  if (note.context_invalid) return false;
+  if (ctx.framework_id && ctx.framework_id !== state.activeStandardFramework) return false;
+  if (ctx.table_id && ctx.table_id !== state.activeStandardTableId) return false;
+  if (ctx.row_id) {
+    const row = node.closest?.("[data-maintenance-id]");
+    if (row?.dataset.maintenanceId !== ctx.row_id) return false;
+    if (ctx.object_id && row.dataset.standardRowCode !== ctx.object_id) return false;
+    if (ctx.column_id && String(node.closest?.("td,th")?.cellIndex) !== ctx.column_id) return false;
+  }
+  if (ctx.environment_id) {
+    const treeRow = node.closest?.(".environment-tree-row");
+    if ((treeRow ? treeRow.dataset.environmentId : state.selectedEnvironmentId) !== ctx.environment_id) return false;
+    if (ctx.segment_id && (treeRow ? treeRow.dataset.environmentSegmentId : state.selectedEnvironmentSegmentId) !== ctx.segment_id) return false;
+    if (ctx.object_id && (treeRow ? treeRow.dataset.environmentObjectId : state.selectedEnvironmentObjectId) !== ctx.object_id) return false;
+  }
+  if (ctx.document_id && state.selectedContentId !== ctx.document_id) return false;
+  if (ctx.process_id && ctx.process_id !== (state.activeView === "dev-lifecycle" ? state.selectedDevProcessId : state.selectedDataProcessId)) return false;
+  if (ctx.capability_id && ctx.capability_id !== state.selectedCapabilityId) return false;
+  return true;
+}
+
 function findAnnotationAnchorElement(note, { includeHidden = false } = {}) {
   const targetRef = text(note?.target_ref).trim();
   if (!targetRef || targetRef.startsWith("page:")) return null;
-  const exactIndexMatch = annotationIndexEntriesForTargetRef(targetRef, { includeHidden }).find((entry) => includeHidden || isAnnotationAnchorVisible(entry.node));
-  if (exactIndexMatch?.node) return annotationAnchorElementForNote(exactIndexMatch.node, note);
+  const ctx = note.context_json || {};
+  const nodes = new Set(annotationIndexEntriesForTargetRef(targetRef, { includeHidden })
+    .map((entry) => entry.node)
+    .filter((node) => (includeHidden || isAnnotationAnchorVisible(node)) && noteMatchesBranch(note, node)));
+  if (nodes.size === 1) return annotationAnchorElementForNote([...nodes][0], note);
+  if (nodes.size > 1 || note.context_invalid || ctx.row_id || ctx.environment_id || ctx.document_id) return null;
   if (targetRef.startsWith("base:capability:")) {
     const legacyCapabilityKey = targetRef.replace(/^base:capability:/, "");
     const item = capabilityItemByCodeOrTitle(legacyCapabilityKey || note?.object_title);
@@ -5206,7 +5159,8 @@ function findAnnotationAnchorElement(note, { includeHidden = false } = {}) {
     if (`base:table_row:${rowAnnotationId(node, label)}` === targetRef) return node;
   }
   if (!annotationTargetContextMatchesCurrent(note)) return null;
-  return annotationAnchorElementForNote(candidateFromLegacyCoordinate(note, { includeHidden }) || findAnnotationAnchorElementByNoteText(note, { includeHidden }), note);
+  // A label match does not prove that a moved or retired row is the original.
+  return annotationAnchorElementForNote(candidateFromLegacyCoordinate(note, { includeHidden }), note);
 }
 
 function restoreAnnotationContextFromNote(note) {
@@ -5218,7 +5172,7 @@ function restoreAnnotationContextFromNote(note) {
   const environmentChanged = restoreEnvironmentContextFromNote(note);
   if (environmentChanged) return true;
   if (parts[2] !== "v2") {
-    if (state.activeView !== "capabilities") return false;
+    if (state.activeView !== "capabilities" || note.context_json?.capability_id) return false;
     const item = capabilityItemByCodeOrTitle(parts.slice(2).join(":") || note?.object_title);
     if (!item?.id || item.id === state.selectedCapabilityId) return false;
     state.selectedCapabilityId = item.id;
@@ -5489,6 +5443,9 @@ function annotationJumpBudgetStatus(startedAt, attempt) {
 }
 
 function annotationJumpFailureMessage(reason) {
+  if (reason === "version_unknown") return "暂时无法核对记录时的知识版本，请稍后重试定位。";
+  if (reason === "version_changed") return "知识版本已变，无法仅凭旧行号确认原对象。请核对来源后重新检索。";
+  if (reason === "target_missing") return "原对象、页码或分支已失效或无法唯一确认。请保留此 Issue，核对原引用后重新检索。";
   if (reason === "timeout") return "定位超过时间预算，目标可能还未加载。已停止自动重试，可点击重试定位。";
   if (reason === "route_changed") return "页面已切换，已停止本次定位。可回到目标页面后重试定位。";
   return "目标未加载或当前筛选未展开。已停止自动重试，可点击重试定位。";
@@ -5515,10 +5472,93 @@ function clearAnnotationJumpFailure(noteId = "") {
   return true;
 }
 
+async function prepareNoteLocation(note, current) {
+  const ctx = note.context_json || {};
+  const ref = text(note.target_ref).trim();
+  const meta = legacyAnnotationTargetMeta(ref);
+  if (!ref || note.context_invalid || resolveRouteTarget(state.activeRoute).targetMissing) return false;
+  if (meta && (meta.view !== state.activeView || canonicalAnnotationRoute(meta.route) !== canonicalAnnotationRoute(state.activeRoute))) return false;
+  await ensureRoutePackages({ rerender: false });
+  if (!current()) return false;
+  if (ref.startsWith("page:")) return canonicalAnnotationRoute(ref.slice(5)) === canonicalAnnotationRoute(state.activeRoute);
+  if (state.activeView === "maintenance") {
+    if (meta && meta.context[2] !== state.activeMaintenancePage) return false;
+    if (state.activeMaintenancePage === "standards") {
+      if (ctx.row_id && !ctx.object_id && ctx.knowledge_version) {
+        const release = await window.sapdDataClient.getKnowledgeVersion().catch(() => null);
+        if (!current()) return false;
+        const version = release?.data?.knowledge_version;
+        if (!version) return "version_unknown";
+        if (version !== ctx.knowledge_version) return "version_changed";
+      }
+      const frameworkId = ctx.framework_id || meta?.context[4] || state.activeStandardFramework;
+      const tableId = ctx.table_id || meta?.context[5] || "";
+      if (!frameworkId || frameworkId !== state.activeStandardFramework || !standardFrameworkIndexById(frameworkId)) return false;
+      if (meta && ((ctx.table_id && meta.context[5] !== ctx.table_id) || (ctx.framework_id && meta.context[4] !== ctx.framework_id))) return false;
+      state.activeStandardTableId = tableId;
+      state.selectedMaintenanceId = null;
+      renderMaintenance();
+      await state.standardFrameworkLoads.get(frameworkId);
+      if (!current()) return false;
+      const framework = loadedStandardFramework(frameworkId);
+      const tables = standardTablesForFramework(framework);
+      const candidates = tableId ? tables.filter((table) => table.id === tableId) : tables;
+      if (candidates.length !== 1) return false;
+      state.activeStandardTableId = candidates[0].id;
+      ensureStandardFrameworkTableLoaded(frameworkId, candidates[0].id);
+      await state.standardFrameworkLoads.get(frameworkId + ":" + candidates[0].id);
+      if (!current()) return false;
+    }
+    if (ctx.reference_tab) state.activeReferenceTab = ctx.reference_tab;
+    // Apply the row only after checking its stable code against the current table.
+    state.selectedMaintenanceId = null;
+    state.search = "";
+    renderMaintenance();
+    if (ctx.row_id) {
+      const matches = Array.from($("sourceList").querySelectorAll("[data-maintenance-id]"))
+        .filter((row) => row.dataset.maintenanceId === ctx.row_id);
+      if (matches.length !== 1 || (ctx.object_id && matches[0].dataset.standardRowCode !== ctx.object_id)) return false;
+      state.selectedMaintenanceId = ctx.row_id;
+    }
+  } else if (state.activeRoute === "/environment-mapping") {
+    if (!environmentAnnotationSelectionForNote(note)) return false;
+  } else if (state.activeView === "content") {
+    if (ref.startsWith("base:security_guide_slide:")) return Boolean(guideSlideLocation(note));
+    if (ctx.document_id || meta?.context[3]) {
+      const id = ctx.document_id || meta.context[3];
+      const rows = contentRows().filter((row) => row.id === id);
+      if (rows.length !== 1 || (meta && id !== meta.context[3])) return false;
+      const index = Number(meta?.context[4] || 0);
+      if (!Number.isSafeInteger(index) || index < 0 || index >= Math.max(1, contentSlides(rows[0]).length)) return false;
+      state.selectedContentId = id;
+    }
+  } else if (state.activeView === "dev-lifecycle" || state.activeView === "data-lifecycle") {
+    const process = lifecycleAnnotationProcessIdForNote(note, state.activeView, meta?.context[2] || annotationTargetRefStableKey(ref));
+    if (!process || (meta && process !== meta.context[2])) return false;
+    if (state.activeView === "dev-lifecycle") state.selectedDevProcessId = process;
+    else state.selectedDataProcessId = process;
+  } else if (state.activeView === "capabilities" && ctx.capability_id) {
+    if (!capabilityItemById(ctx.capability_id) || (meta && ctx.capability_id !== meta.context[2])) return false;
+    state.selectedCapabilityId = ctx.capability_id;
+    expandCapabilityAncestors(ctx.capability_id);
+    if (ctx.reference_tab) state.activeCapabilityRelationTab = ctx.reference_tab;
+  }
+  return current();
+}
+
 function jumpToUserNote(noteId) {
   const note = userNoteById(noteId);
   if (!note) return;
   const route = text(note.page_route).trim();
+  const destination = resolveRouteTarget(route);
+  if (!route || destination.targetMissing || !destination.route || (destination.route === "/" && route !== "/")) {
+    setAnnotationJumpFailure(note, "target_missing");
+    return;
+  }
+  if (route !== state.activeRoute) activateRoute(route);
+  if (state.activeRoute !== destination.route) return;
+  const jumpToken = ++state.annotationJumpToken;
+  const isCurrentJump = () => jumpToken === state.annotationJumpToken && state.activeRoute === destination.route;
   const failureWasVisible = clearAnnotationJumpFailure(note.id);
   if (failureWasVisible && state.userAnnotationDrawerOpen) renderUserAnnotationDrawer({ preserveScroll: true });
   state.activeUserNoteId = text(note.id).trim();
@@ -5561,6 +5601,10 @@ function jumpToUserNote(noteId) {
     clearAnnotationActiveAnchorState();
     markAnnotationAnchorContext(activeAnchorElementForNote(anchor, note), "active", anchorType, note);
     const scrollTarget = annotationRevealScrollElement(anchor, note);
+    if (scrollTarget instanceof HTMLElement) {
+      if (!scrollTarget.hasAttribute("tabindex")) scrollTarget.tabIndex = -1;
+      scrollTarget.focus({ preventScroll: true });
+    }
     scrollEnvironmentGraphViewportToAnchor(scrollTarget);
     scrollTarget?.scrollIntoView?.({ behavior: "smooth", block: "center", inline: "nearest" });
     if (state.userAnnotationDrawerOpen) scrollAnnotationDrawerNoteIntoView(note.id, { attempts: 4 });
@@ -5574,8 +5618,11 @@ function jumpToUserNote(noteId) {
     });
   };
   const doJump = () => {
-    const jumpToken = ++state.annotationJumpToken;
-    const isCurrentJump = () => jumpToken === state.annotationJumpToken;
+    if (!isCurrentJump()) return;
+    if (text(note.target_ref).startsWith("page:")) {
+      document.querySelector(".workspace-stage")?.scrollIntoView?.({ block: "start" });
+      return;
+    }
     const changed = restoreAnnotationContextFromNote(note);
     if (changed) renderActiveView();
     const pendingContextLoad = annotationContextLoadPromiseForNote(note);
@@ -5647,12 +5694,14 @@ function jumpToUserNote(noteId) {
       contextPending = false;
     });
   };
-  if (route && route !== state.activeRoute) {
-    activateRoute(route);
-    window.setTimeout(doJump, 260);
-    return;
-  }
-  doJump();
+  promiseWithTimeout(prepareNoteLocation(note, isCurrentJump), 8000).then((ready) => {
+    if (!isCurrentJump()) return;
+    if (ready === true) doJump();
+    else {
+      state.annotationJumpToken += 1;
+      setAnnotationJumpFailure(note, typeof ready === "string" ? ready : ready === false ? "target_missing" : "timeout");
+    }
+  });
 }
 
 function annotationTooltipTextFromTarget(target) {
@@ -5741,22 +5790,63 @@ function setCurrentAnnotationTarget(target, options = {}) {
   scheduleAnnotationAnchorMarkers("set-current-annotation-target");
 }
 
+function hasUnsavedNoteEdit() {
+  const noteId = state.userAnnotationEditingNoteId;
+  return Boolean(noteId && text(state.userAnnotationEditDraft) !== text(userNoteById(noteId)?.body));
+}
+
 function hasUnsavedAnnotationDraft() {
-  return Boolean(text(state.userAnnotationDraft).trim());
+  return Boolean(state.workbenchIssueDraft || text(state.userAnnotationDraft).trim() || hasUnsavedNoteEdit());
+}
+
+function issueWritePending() {
+  return Boolean(state.annotationSwitchSaving || state.userWriteStatus.savingNote || state.workbenchIssueSaving);
+}
+
+// The navigation callback owns *all* route, selection and filter changes.
+function deferIssueNavigation(action, label) {
+  if (issueWritePending() || state.pendingAnnotationAction) return true;
+  if (!hasUnsavedAnnotationDraft()) {
+    // Opening a context menu without typing must not pin the next issue to the old object.
+    if (state.annotationDraftTarget) clearNewIssueDraft();
+    return false;
+  }
+  requestAnnotationContextSwitch(action, label);
+  return true;
+}
+
+function navigateWithIssueGuard(action, label) {
+  if (!deferIssueNavigation(action, label)) action();
+}
+
+function clearNewIssueDraft() {
+  state.userAnnotationDraft = "";
+  state.annotationDraftTarget = null;
+  state.annotationDraftPage = null;
+  state.annotationDraftContext = null;
+}
+
+function captureNewIssueTarget(target) {
+  const page = state.activePageAnnotationTarget || currentPageAnnotationTarget();
+  state.annotationDraftTarget = target || page;
+  state.annotationDraftPage = page;
+  state.annotationDraftContext = typeof buildUserNoteContext === "function" ? buildUserNoteContext(state.annotationDraftTarget, page) : null;
 }
 
 function resetAnnotationInteraction({ collapse = false, clearDraft = false } = {}) {
   state.annotationJumpToken += 1;
   if (collapse) state.userAnnotationDrawerOpen = false;
   if (clearDraft) {
-    state.userAnnotationDraft = "";
-    state.annotationDraftTarget = null;
+    clearNewIssueDraft();
+    state.workbenchIssueDraft = null;
     state.pendingAnnotationAction = null;
     state.pendingAnnotationTargetLabel = "";
   }
   state.annotationContextMenu = null;
   state.userAnnotationEditingNoteId = "";
   state.userAnnotationEditDraft = "";
+  state.userNoteDeleteId = "";
+  state.userNoteWriteError = "";
   state.userWriteStatus = { ...state.userWriteStatus, draftGuard: false };
   state.annotationJumpFailure = null;
   state.activeUserNoteId = "";
@@ -5766,6 +5856,7 @@ function resetAnnotationInteraction({ collapse = false, clearDraft = false } = {
 }
 
 function requestAnnotationContextSwitch(action, label = "新页面") {
+  if (issueWritePending() || state.pendingAnnotationAction) return false;
   if (!hasUnsavedAnnotationDraft()) {
     resetAnnotationInteraction({ collapse: true, clearDraft: true });
     action();
@@ -5773,41 +5864,34 @@ function requestAnnotationContextSwitch(action, label = "新页面") {
   }
   state.pendingAnnotationAction = action;
   state.pendingAnnotationTargetLabel = label;
-  state.userAnnotationDrawerOpen = true;
   state.userWriteStatus = { ...state.userWriteStatus, draftGuard: true };
-  renderUserAnnotationDrawer();
+  if (state.workbenchIssueDraft) renderWorkbench();
+  else {
+    state.userAnnotationDrawerOpen = true;
+    renderUserAnnotationDrawer();
+  }
   return false;
 }
 
 function runPendingAnnotationAction() {
   const action = state.pendingAnnotationAction;
-  state.pendingAnnotationAction = null;
-  state.pendingAnnotationTargetLabel = "";
-  state.userWriteStatus = { ...state.userWriteStatus, draftGuard: false };
-  state.userAnnotationDrawerOpen = false;
-  state.userAnnotationDraft = "";
-  state.userAnnotationEditingNoteId = "";
-  state.userAnnotationEditDraft = "";
-  if (typeof action === "function") action();
-  else renderUserAnnotationDrawer();
+  if (typeof action !== "function" || issueWritePending()) return;
+  resetAnnotationInteraction({ collapse: true, clearDraft: true });
+  renderUserAnnotationDrawer();
+  action();
 }
 
 function openAnnotationTarget(target) {
   if (!target?.targetRef) return;
   const action = () => {
-    state.annotationDraftTarget = target;
+    captureNewIssueTarget(target);
     setCurrentAnnotationTarget(target);
     state.userAnnotationDrawerOpen = true;
     state.annotationContextMenu = null;
     renderUserAnnotationDrawer();
     requestAnimationFrame(() => document.querySelector("[data-user-note-draft]")?.focus?.());
   };
-  const currentRef = text(state.activeUserTarget?.targetRef).trim();
-  if (hasUnsavedAnnotationDraft() && currentRef && currentRef !== text(target.targetRef).trim()) {
-    requestAnnotationContextSwitch(action, target.title || target.code || "当前选择");
-    return;
-  }
-  action();
+  if (!deferIssueNavigation(action, target.title || target.code || "当前选择")) action();
 }
 
 function openAnnotationContextMenu(event) {
@@ -5818,6 +5902,7 @@ function openAnnotationContextMenu(event) {
   const anchorNode =
     event.target.closest?.(ANNOTATION_CONTEXT_SELECTOR) || event.target;
   anchorNode?.setAttribute?.("data-annotation-anchor-selected", "true");
+  target.returnContext = buildUserNoteContext(target, state.activePageAnnotationTarget, event.target);
   state.annotationContextMenu = { x: event.clientX, y: event.clientY, target };
   renderUserAnnotationDrawer();
   return true;
@@ -5832,7 +5917,7 @@ function ensureUserFavoritesLoaded() {
   if (state.userFavoriteLoadPromise) return state.userFavoriteLoadPromise;
   const dataClient = window.sapdDataClient;
   if (!dataClient?.getUserFavorites) {
-    state.userWriteStatus = { state: "api_unavailable", savingTargetRef: "" };
+    state.userWriteStatus = { ...state.userWriteStatus, state: "api_unavailable", savingTargetRef: "" };
     state.userFavoritesLoaded = true;
     return Promise.resolve();
   }
@@ -5843,12 +5928,12 @@ function ensureUserFavoritesLoaded() {
       const data = envelope?.data || {};
       state.userFavorites = list(data.favorites);
       refreshUserFavoritesMap();
-      state.userWriteStatus = { state: data.ok === false ? data.data_state || "api_unavailable" : "ready", savingTargetRef: "" };
+      state.userWriteStatus = { ...state.userWriteStatus, state: data.ok === false ? data.data_state || "api_unavailable" : "ready", savingTargetRef: "" };
       state.userFavoritesLoaded = true;
     })
     .catch((error) => {
       console.warn("用户收藏加载失败", error);
-      state.userWriteStatus = { state: "api_unavailable", savingTargetRef: "" };
+      state.userWriteStatus = { ...state.userWriteStatus, state: "api_unavailable", savingTargetRef: "" };
       state.userFavoritesLoaded = true;
     })
     .finally(() => {
@@ -5858,32 +5943,48 @@ function ensureUserFavoritesLoaded() {
   return state.userFavoriteLoadPromise;
 }
 
-function ensureUserNotesLoaded() {
-  if (state.userNotesLoaded) return Promise.resolve();
-  if (state.userNotesLoadPromise) return state.userNotesLoadPromise;
-  const dataClient = window.sapdDataClient;
-  if (!dataClient?.getUserNotes) {
-    state.userWriteStatus = { ...state.userWriteStatus, state: "api_unavailable", savingNote: false };
-    state.userNotesLoaded = true;
-    return Promise.resolve();
+function userNotesDataState() {
+  if (state.userNotesLoadError) return "error";
+  return state.userNotesLoaded && !state.userNotesLoadPromise ? "ready" : "loading";
+}
+
+function requireNoteResponse(envelope) {
+  const data = envelope?.data;
+  if (envelope?.ok === false || !data || data.ok === false || (data.ok !== true && envelope.ok !== true)) {
+    throw new Error(data?.error?.message || data?.error || envelope?.error?.message || "未收到有效的 Issue 回执，请重试。");
   }
-  state.userWriteStatus = { ...state.userWriteStatus, state: "loading" };
-  state.userNotesLoadPromise = dataClient
-    .getUserNotes()
-    .then((envelope) => {
-      const data = envelope?.data || {};
-      state.userNotes = list(data.notes);
+  return data;
+}
+
+async function readUserNotes() {
+  const dataClient = window.sapdDataClient;
+  if (!dataClient?.getUserNotes) throw new Error("当前运行环境未提供 Issue 读取服务。");
+  const data = requireNoteResponse(await dataClient.getUserNotes());
+  if (!Array.isArray(data.notes)) throw new Error("ISSUE清单数据不完整。");
+  return data.notes;
+}
+
+function ensureUserNotesLoaded({ force = false } = {}) {
+  if (state.userNotesLoadPromise) return state.userNotesLoadPromise;
+  if (!force && (state.userNotesLoaded || state.userNotesLoadError)) return Promise.resolve(!state.userNotesLoadError);
+  state.userNotesLoadError = "";
+  const revision = state.userNotesRevision;
+  state.userNotesLoadPromise = readUserNotes()
+    .then((notes) => {
+      // A completed write must never be overwritten by an earlier list response.
+      if (revision !== state.userNotesRevision) return false;
+      state.userNotes = notes;
       refreshUserNoteRuntimeIndex();
-      state.userWriteStatus = { ...state.userWriteStatus, state: data.ok === false ? data.data_state || "api_unavailable" : "ready", savingNote: false };
       state.userNotesLoaded = true;
+      return true;
     })
     .catch((error) => {
-      console.warn("用户 Issue 加载失败", error);
-      state.userWriteStatus = { ...state.userWriteStatus, state: "api_unavailable", savingNote: false };
-      state.userNotesLoaded = true;
+      state.userNotesLoadError = text(error?.message || "暂时无法读取本地 Issue。");
+      return false;
     })
     .finally(() => {
       state.userNotesLoadPromise = null;
+      if (revision !== state.userNotesRevision) return ensureUserNotesLoaded({ force: true });
       renderUserAnnotationDrawer();
       if (state.activeView === "workbench" || state.activeView === "overview") renderActiveView();
       scheduleAnnotationAnchorMarkers("user-notes-loaded");
@@ -5934,9 +6035,19 @@ function issueExportSuccessState(result, labels = {}) {
   };
 }
 
-function syncUserNotesExportButton() { document.querySelectorAll("[data-user-notes-export]").forEach((exportButton) => { const hasIssues = workbenchAllIssueRows().length > 0; exportButton.disabled = Boolean(state.userNotesExporting || !hasIssues); exportButton.textContent = state.userNotesExporting ? "导出中..." : "导出全部"; exportButton.title = hasIssues ? "导出全部 Issue" : "当前没有 Issue 可导出"; exportButton.classList.toggle("is-exporting", Boolean(state.userNotesExporting)); }); }
+function syncUserNotesExportButton() {
+  document.querySelectorAll("[data-user-notes-export]").forEach((button) => {
+    const ready = userNotesDataState() === "ready";
+    const hasIssues = state.userNotes.length > 0;
+    button.disabled = !ready || issueWritePending() || state.userNotesExporting || !hasIssues;
+    button.textContent = state.userNotesExporting ? "导出中..." : "导出全部";
+    button.title = !ready ? "请先读取 Issue" : hasIssues ? "导出全部 Issue" : "当前没有 Issue 可导出";
+    button.classList.toggle("is-exporting", Boolean(state.userNotesExporting));
+  });
+}
 
 async function handleUserNotesExport() {
+  if (userNotesDataState() !== "ready" || state.userNotesExporting || issueWritePending()) return;
   const dataClient = window.sapdDataClient;
   if (!dataClient?.exportUserNotes) {
     window.alert("当前运行环境未提供 Issue 导出能力。");
@@ -6000,6 +6111,7 @@ function workbenchIssueExportFilename(prefix = "sapd-issues-selected") {
 }
 
 async function handleWorkbenchIssueSelectedExport() {
+  if (userNotesDataState() !== "ready" || state.workbenchIssueExporting || issueWritePending()) return;
   const rows = workbenchSelectedIssueRows();
   if (!rows.length) {
     setWorkbenchReviewWarning("请先勾选需要导出的 Issue。", true);
@@ -6057,12 +6169,14 @@ function removeFavoriteFromState(targetRef) {
 
 function upsertNoteInState(note) {
   if (!note?.id) return;
+  state.userNotesRevision += 1;
   const rows = list(state.userNotes).filter((row) => text(row.id).trim() !== text(note.id).trim());
   state.userNotes = [note, ...rows];
   refreshUserNoteRuntimeIndex();
 }
 
 function removeNoteFromState(noteId) {
+  state.userNotesRevision += 1;
   const normalized = text(noteId).trim();
   state.userNotes = list(state.userNotes).filter((row) => text(row.id).trim() !== normalized);
   refreshUserNoteRuntimeIndex();
@@ -6274,8 +6388,8 @@ function renderUserAnnotationDrawer(options = {}) {
   const previousPanelScrollTop = options.preserveScroll ? mount.querySelector(".annotation-drawer-scroll")?.scrollTop || 0 : 0;
   const focusNoteId = annotationDrawerFocusNoteId(options);
   if (focusNoteId) state.userAnnotationExpandedNoteIds.add(focusNoteId);
-  const target = state.activeUserTarget || state.activePageAnnotationTarget || currentPageAnnotationTarget();
-  const pageTarget = state.activePageAnnotationTarget || currentPageAnnotationTarget();
+  const target = state.annotationDraftTarget || state.activeUserTarget || state.activePageAnnotationTarget || currentPageAnnotationTarget();
+  const pageTarget = state.annotationDraftPage || state.activePageAnnotationTarget || currentPageAnnotationTarget();
   setHtml(
     "userAnnotationMount",
     components.UserAnnotationDrawer.render({
@@ -6285,7 +6399,15 @@ function renderUserAnnotationDrawer(options = {}) {
       notes: state.userNotes,
       noteContexts: annotationNoteContextsForDrawer(userNotesForPageRoute(pageTarget?.code || state.activeRoute || "/")),
       favorite: favoriteForTarget(target?.targetRef),
-      status: state.userWriteStatus,
+      status: {
+        ...state.userWriteStatus,
+        noteDataState: userNotesDataState(),
+        noteError: state.userNoteWriteError,
+        savingNote: issueWritePending(),
+        draftGuard: Boolean(state.pendingAnnotationAction && !state.workbenchIssueDraft),
+      },
+      returnToIssueId: state.workbenchIssueReturn?.noteId,
+      deleteNoteId: state.userNoteDeleteId,
       draft: state.userAnnotationDraft,
       editingNoteId: state.userAnnotationEditingNoteId,
       editDraft: state.userAnnotationEditDraft,
@@ -6319,15 +6441,59 @@ function renderUserAnnotationDrawer(options = {}) {
   });
 }
 
+function noteFromWriteResponse(envelope, { noteId, targetRef, status } = {}) {
+  const note = requireNoteResponse(envelope).note;
+  const returnedId = text(note?.id).trim();
+  if (!returnedId || (noteId && returnedId !== noteId) || (targetRef && note.target_ref !== targetRef)) {
+    throw new Error("保存回执与原 Issue 不匹配，请重新读取清单核对。");
+  }
+  if (status && note.status !== status) throw new Error("状态未更新，请重试。");
+  return note;
+}
+
+async function deleteVerifiedUserNote(noteId) {
+  const data = requireNoteResponse(await window.sapdDataClient.deleteUserNote(noteId));
+  if (data.deleted !== 1 || (data.id != null && text(data.id).trim() !== noteId)) {
+    throw new Error(data.deleted === 0 ? "原 Issue 已不存在，请重新读取清单核对。" : "删除回执与原 Issue 不匹配，请重新读取清单核对。");
+  }
+  // Older services only report the row count. Verify the exact ID is absent.
+  if (data.id == null && (await readUserNotes()).some((note) => text(note.id).trim() === noteId)) {
+    throw new Error("重新读取后原 Issue 仍存在，请核对后重试。");
+  }
+  removeNoteFromState(noteId);
+}
+
+async function writeDrawerIssue(action, errorLabel) {
+  if (state.userWriteStatus.savingNote || state.workbenchIssueSaving) return false;
+  state.userWriteStatus = { ...state.userWriteStatus, savingNote: true };
+  state.userNoteWriteError = "";
+  renderUserAnnotationDrawer({ preserveScroll: true });
+  try {
+    await action();
+    if (state.activeRoute === "/workbench/annotations" || state.activeRoute === "/workbench") renderWorkbench();
+    if (state.activeView === "overview") renderOverview();
+    return true;
+  } catch (error) {
+    state.userNoteWriteError = `${errorLabel}。${text(error?.message || "请稍后重试。")}`;
+    return false;
+  } finally {
+    state.userWriteStatus = { ...state.userWriteStatus, savingNote: false };
+    renderUserAnnotationDrawer({ preserveScroll: true });
+  }
+}
+
 async function handleUserNoteCreate() {
   const dataClient = window.sapdDataClient;
-  const target = state.annotationDraftTarget || state.activeUserTarget || state.activePageAnnotationTarget || currentPageAnnotationTarget();
-  const pageTarget = state.activePageAnnotationTarget || currentPageAnnotationTarget();
+  if (!state.annotationDraftTarget) captureNewIssueTarget(state.activeUserTarget);
+  const target = state.annotationDraftTarget;
+  const pageTarget = state.annotationDraftPage || state.activePageAnnotationTarget || currentPageAnnotationTarget();
   const body = text(state.userAnnotationDraft).trim();
-  if (!target?.targetRef || !body || !dataClient?.createUserNote) return false;
-  state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: true };
-  renderUserAnnotationDrawer();
-  try {
+  if (!target?.targetRef || !body || !dataClient?.createUserNote) {
+    state.userNoteWriteError = !body ? "请填写 Issue 内容。" : "当前无法保存，请核对原对象和本地服务。";
+    renderUserAnnotationDrawer({ preserveScroll: true });
+    return false;
+  }
+  return writeDrawerIssue(async () => {
     const envelope = await dataClient.createUserNote({
       target_ref: target.targetRef,
       body,
@@ -6338,42 +6504,30 @@ async function handleUserNoteCreate() {
       object_type: target.objectType,
       object_title: target.title,
       tags: [target.objectLabel, pageTarget.title].filter(Boolean),
+      ...(state.annotationDraftContext ? { context_json: state.annotationDraftContext } : {}),
     });
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "create note failed");
-    upsertNoteInState(envelope?.data?.note);
-    state.userAnnotationDraft = "";
-    state.annotationDraftTarget = null;
-    state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: false, draftGuard: false };
-    renderUserAnnotationDrawer();
-    return true;
-  } catch (error) {
-    console.warn("用户 Issue 保存失败", error);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "api_error", savingNote: false, draftGuard: false };
-  }
-  renderUserAnnotationDrawer();
-  return false;
+    const note = noteFromWriteResponse(envelope, { targetRef: target.targetRef });
+    upsertNoteInState(note);
+    clearNewIssueDraft();
+    state.activeUserNoteId = text(note.id).trim();
+    state.userAnnotationExpandedNoteIds.add(state.activeUserNoteId);
+  }, "Issue 保存失败");
 }
 
 async function handleUserNoteStatus(noteId, status) {
-  const dataClient = window.sapdDataClient;
-  if (!noteId || !dataClient?.updateUserNote) return;
-  state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: true };
-  renderUserAnnotationDrawer({ preserveScroll: true });
-  try {
-    const envelope = await dataClient.updateUserNote(noteId, { status });
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "update note failed");
-    upsertNoteInState(envelope?.data?.note);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: false };
-  } catch (error) {
-    console.warn("用户 Issue 状态保存失败", error);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "api_error", savingNote: false };
-  }
-  renderUserAnnotationDrawer({ preserveScroll: true });
+  if (!noteId || issueWritePending()) return false;
+  return writeDrawerIssue(async () => {
+    const response = await window.sapdDataClient.updateUserNote(noteId, { status });
+    upsertNoteInState(noteFromWriteResponse(response, { noteId, status }));
+  }, "状态更新失败");
 }
 
 function handleUserNoteEditStart(noteId) {
-  const note = list(state.userNotes).find((row) => text(row.id).trim() === text(noteId).trim());
+  if (state.userAnnotationEditingNoteId === noteId) return;
+  if (deferIssueNavigation(() => handleUserNoteEditStart(noteId), "编辑 Issue")) return;
+  const note = userNoteById(noteId);
   if (!note) return;
+  state.userAnnotationDrawerOpen = true;
   state.userAnnotationEditingNoteId = note.id;
   state.userAnnotationEditDraft = text(note.body);
   state.userAnnotationExpandedNoteIds.add(text(note.id).trim());
@@ -6381,51 +6535,61 @@ function handleUserNoteEditStart(noteId) {
 }
 
 async function handleUserNoteEditSave(noteId) {
-  const dataClient = window.sapdDataClient;
   const body = text(state.userAnnotationEditDraft).trim();
-  if (!noteId || !body || !dataClient?.updateUserNote) return;
-  state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: true };
-  renderUserAnnotationDrawer({ preserveScroll: true });
-  try {
-    const envelope = await dataClient.updateUserNote(noteId, { body });
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "update note failed");
-    upsertNoteInState(envelope?.data?.note);
+  if (!noteId || noteId !== state.userAnnotationEditingNoteId || !body) {
+    state.userNoteWriteError = "请填写 Issue 内容。";
+    renderUserAnnotationDrawer({ preserveScroll: true });
+    return false;
+  }
+  return writeDrawerIssue(async () => {
+    const response = await window.sapdDataClient.updateUserNote(noteId, { body });
+    upsertNoteInState(noteFromWriteResponse(response, { noteId }));
     state.userAnnotationEditingNoteId = "";
     state.userAnnotationEditDraft = "";
-    state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: false };
-  } catch (error) {
-    console.warn("用户 Issue 修改失败", error);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "api_error", savingNote: false };
-  }
-  renderUserAnnotationDrawer({ preserveScroll: true });
+  }, "Issue 修改失败");
 }
 
 function handleUserNoteEditCancel() {
+  if (issueWritePending()) return;
   state.userAnnotationEditingNoteId = "";
   state.userAnnotationEditDraft = "";
+  state.userNoteWriteError = "";
   renderUserAnnotationDrawer({ preserveScroll: true });
 }
 
 async function handleUserNoteDelete(noteId) {
-  const dataClient = window.sapdDataClient;
-  if (!noteId || !dataClient?.deleteUserNote) return;
-  state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: true };
-  renderUserAnnotationDrawer();
-  try {
-    const envelope = await dataClient.deleteUserNote(noteId);
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "delete note failed");
-    removeNoteFromState(noteId);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "ready", savingNote: false };
-  } catch (error) {
-    console.warn("用户 Issue 删除失败", error);
-    state.userWriteStatus = { ...state.userWriteStatus, state: "api_error", savingNote: false };
+  if (!noteId || issueWritePending() || !userNoteById(noteId)) return;
+  if (state.userNoteDeleteId !== noteId) {
+    state.userNoteDeleteId = noteId;
+    renderUserAnnotationDrawer({ preserveScroll: true });
+    return;
   }
-  renderUserAnnotationDrawer();
+  state.userNoteDeleteId = "";
+  const deleted = await writeDrawerIssue(() => deleteVerifiedUserNote(noteId), "删除失败");
+  if (!deleted) return;
+  if (state.userAnnotationEditingNoteId === noteId) handleUserNoteEditCancel();
+  if (state.activeUserNoteId === noteId) state.activeUserNoteId = "";
+  announceAppStatus("Issue 已删除。");
 }
 
 async function handleAnnotationDraftSaveAndSwitch() {
-  const saved = await handleUserNoteCreate();
-  if (saved) runPendingAnnotationAction();
+  if (!state.pendingAnnotationAction || issueWritePending()) return;
+  state.annotationSwitchSaving = true;
+  let saved = false;
+  try {
+    if (state.workbenchIssueDraft && !await saveWorkbenchReviewInspector()) return;
+    if (hasUnsavedNoteEdit() && !await handleUserNoteEditSave(state.userAnnotationEditingNoteId)) return;
+    if (text(state.userAnnotationDraft).trim() && !await handleUserNoteCreate()) return;
+    saved = true;
+  } finally {
+    state.annotationSwitchSaving = false;
+    if (saved) runPendingAnnotationAction();
+    else if (state.workbenchIssueDraft) renderWorkbench();
+    else {
+      state.userAnnotationDrawerOpen = true;
+      renderUserAnnotationDrawer({ preserveScroll: true });
+    }
+  }
 }
 
 function handleAnnotationDraftDiscardAndSwitch() {
@@ -6433,11 +6597,19 @@ function handleAnnotationDraftDiscardAndSwitch() {
 }
 
 function handleAnnotationDraftCancelSwitch() {
+  if (issueWritePending()) return;
   state.pendingAnnotationAction = null;
   state.pendingAnnotationTargetLabel = "";
   state.userWriteStatus = { ...state.userWriteStatus, draftGuard: false };
-  state.userAnnotationDrawerOpen = true;
-  renderUserAnnotationDrawer();
+  if (state.workbenchIssueDraft) {
+    renderWorkbench();
+    activeWorkbenchReviewPage()?.querySelector('[data-review-field="body"]')?.focus({ preventScroll: true });
+  } else {
+    state.userAnnotationDrawerOpen = true;
+    renderUserAnnotationDrawer({ preserveScroll: true });
+    const selector = hasUnsavedNoteEdit() ? "[data-user-note-edit-draft]" : "[data-user-note-draft]";
+    document.querySelector(selector)?.focus({ preventScroll: true });
+  }
 }
 
 function mergeSharedLookups(payload) {
@@ -6745,9 +6917,10 @@ function standardTableHasRows(table) {
 
 function activeStandardTableIdForFramework(framework) {
   const tables = standardTablesForFramework(framework);
-  if (!tables.length) return "";
-  const current = tables.find((table) => table.id === state.activeStandardTableId);
-  return current?.id || tables[0].id || "";
+  if (!tables.length) return state.activeStandardTableId || "";
+  if (state.activeStandardTableId) return state.activeStandardTableId;
+  if (state.selectedMaintenanceId && tables.length > 1) return "";
+  return tables[0].id || "";
 }
 
 function standardTableById(framework, tableId) {
@@ -7127,7 +7300,7 @@ function preloadContentSlideImage(slide) {
     image.loading = "eager";
     image.decoding = "async";
     image.alt = text(slide?.title);
-    const finish = () => resolve(image);
+    const finish = () => resolve(image.naturalWidth > 0 ? image : null);
     image.addEventListener("load", async () => {
       try {
         await image.decode?.();
@@ -7141,6 +7314,9 @@ function preloadContentSlideImage(slide) {
     if (image.complete) finish();
   });
   contentSlideImageCache.set(src, request);
+  request.then((image) => {
+    if (!image && contentSlideImageCache.get(src) === request) contentSlideImageCache.delete(src);
+  });
   while (contentSlideImageCache.size > CONTENT_SLIDE_IMAGE_CACHE_LIMIT) {
     contentSlideImageCache.delete(contentSlideImageCache.keys().next().value);
   }
@@ -7185,7 +7361,13 @@ function updateContentSlideChrome(row, slides, nextIndex, scrollMode) {
   return stage;
 }
 
+function showGuideImageFailure(stage) {
+  if (!stage?.isConnected) return;
+  stage.innerHTML = '<div class="runtime-state" role="alert">本页图片加载失败。<button type="button" data-guide-image-retry>重新加载</button></div>';
+}
+
 function selectContentSlide(nextIndex, scrollMode = "active") {
+  if (deferIssueNavigation(() => selectContentSlide(nextIndex, scrollMode), "其他幻灯片")) return;
   const selected = contentRows().find((row) => row.id === state.selectedContentId);
   const slides = contentSlides(selected);
   if (!slides.length) return;
@@ -7199,19 +7381,18 @@ function selectContentSlide(nextIndex, scrollMode = "active") {
   }
 
   const requestToken = ++contentSlideImageRequestToken;
+  stage.textContent = "正在加载本页图片…";
   preloadContentSlideImage(slides[clampedIndex]).then((loadedImage) => {
     if (
       requestToken !== contentSlideImageRequestToken ||
       state.selectedContentId !== selected.id ||
       clampSlideIndex(slides) !== clampedIndex
     ) return;
-    const currentImage = stage.querySelector("img");
     if (loadedImage?.naturalWidth > 0) {
       loadedImage.alt = text(slides[clampedIndex].title);
-      currentImage?.replaceWith(loadedImage);
-    } else if (currentImage) {
-      currentImage.src = text(slides[clampedIndex].image);
-      currentImage.alt = text(slides[clampedIndex].title);
+      stage.replaceChildren(loadedImage);
+    } else {
+      showGuideImageFailure(stage);
     }
     warmAdjacentContentSlides(slides, clampedIndex);
   });
@@ -8154,7 +8335,7 @@ function findEnvironmentBasemapIgnoredNode(details, mxId) {
 }
 
 async function selectEnvironmentBasemapNode(node) {
-  if (!node) return;
+  if (!node || deferIssueNavigation(() => selectEnvironmentBasemapNode(node), "其他环境对象")) return;
   document.querySelectorAll(".basemap-node.is-selected").forEach((item) => {
     if (item !== node) item.classList.remove("is-selected");
   });
@@ -8766,19 +8947,16 @@ function renderOverview() {
   if (!state.userNotesLoaded && !state.userNotesLoadPromise) ensureUserNotesLoaded();
   const issueRows = workbenchAllIssueRows();
   const issueSummary = workbenchIssueSummary(issueRows);
-  const recentIssues = workbenchRecentIssueRows(issueRows, 5);
+  const recentIssues = issueSummary.activeGroup?.recent || [];
   const maturityComponent = window.sapdComponents?.MaturityAssessmentWorkbench;
   const maturitySummary = maturityComponent?.dashboardSnapshot?.(3) || { dataState: "loading", total: 0, projects: [] };
-  setHtml(
-    "overviewWorkspace",
-    window.sapdComponents?.P2ProductWorkspace?.render({
-      summary,
-      issueSummary,
-      recentIssues,
-      issueDataState: state.userNotesLoaded ? "ready" : "loading",
-      maturitySummary,
-    }) || "",
-  );
+  window.sapdComponents?.P2ProductWorkspace?.mount($("overviewWorkspace"), {
+    summary,
+    issueSummary,
+    recentIssues,
+    issueDataState: userNotesDataState(),
+    maturitySummary,
+  });
 }
 
 function workbenchRouteType(route = state.activeRoute) {
@@ -8793,7 +8971,8 @@ function renderWorkbenchHome() {
   if (!state.userNotesLoaded && !state.userNotesLoadPromise) ensureUserNotesLoaded();
   const issueRows = workbenchAllIssueRows();
   const issueSummary = workbenchIssueSummary(issueRows);
-  const recentIssues = issueRows.slice(0, 3);
+  const recentIssues = workbenchRecentIssueRows(issueRows, 3);
+  const issueState = userNotesDataState();
   const maturitySummary = window.sapdComponents?.MaturityAssessmentWorkbench?.dashboardSnapshot?.(3)
     || { dataState: "summary_unavailable", total: null, resultReadyCount: null, projects: [] };
   const maturitySummaryReady = maturitySummary.dataState === "ready";
@@ -8824,25 +9003,28 @@ function renderWorkbenchHome() {
         <button class="workbench-prototype-card is-entry" type="button" data-app-route="/workbench/annotations">
           <span class="workbench-prototype-pill">ISSUE清单</span>
           <h3>处理全局 Issue</h3>
-          <p>汇总本地用户库中的真实 Issue，支持状态筛选、页面分组、详情查看和导出占位。</p>
+          <p>汇总本地 Issue，支持按状态和页面筛选、查看详情及导出。</p>
           <div class="workbench-prototype-chip-row">
-            <span class="workbench-prototype-pill is-warn">${escapeHtml(formatNumber(issueSummary.todoCount))} 待处理</span>
-            <span class="workbench-prototype-pill">${escapeHtml(formatNumber(issueSummary.total))} 全部</span>
+            ${issueState === "ready"
+              ? `<span class="workbench-prototype-pill is-warn">${escapeHtml(formatNumber(issueSummary.todoCount))} 待处理</span>
+                 <span class="workbench-prototype-pill">${escapeHtml(formatNumber(issueSummary.total))} 全部</span>`
+              : `<span class="workbench-prototype-pill is-warn">${issueState === "error" ? "读取失败" : "正在读取"}</span>`}
           </div>
         </button>
       </div>
       <div class="workbench-prototype-grid is-two">
         <section class="workbench-prototype-panel">
-          <div class="workbench-section-title"><h3>最近 Issue</h3><span>只展示摘要</span></div>
+          <div class="workbench-section-title"><h3>最近 Issue</h3><span>按更新时间</span></div>
+          ${issueState !== "ready" ? renderIssueReadNotice() : ""}
           ${
             recentIssues.length
               ? recentIssues
                   .map(
-                    (issue, index) =>
-                      `<button class="workbench-prototype-row ${index === 0 ? "is-active" : ""}" type="button" data-app-route="/workbench/annotations"><span>${escapeHtml(issue.page)}</span><strong>${escapeHtml(issue.title)}</strong></button>`,
+                    (issue) =>
+                      `<button class="workbench-prototype-row" type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${escapeHtml(issue.id)}"><span>${escapeHtml(issue.page)}</span><strong>${escapeHtml(issue.title)}</strong></button>`,
                   )
                   .join("")
-              : `<div class="workbench-review-empty">当前没有真实 Issue。</div>`
+              : issueState === "ready" ? `<div class="workbench-review-empty">当前没有 Issue。</div>` : ""
           }
         </section>
         <section class="workbench-prototype-panel">
@@ -8898,12 +9080,12 @@ const WORKBENCH_ISSUE_SORT_COLUMN_MAP = Object.fromEntries(WORKBENCH_ISSUE_SORT_
 
 function workbenchIssueStatusLabel(status = "") {
   const normalized = text(status || "todo").trim();
-  return WORKBENCH_ISSUE_STATUS_LABELS[normalized] || WORKBENCH_ISSUE_STATUS_LABELS.todo;
+  return WORKBENCH_ISSUE_STATUS_LABELS[normalized] || "状态待核";
 }
 
 function workbenchIssueStatusValue(labelOrValue = "") {
   const normalized = text(labelOrValue || "todo").trim();
-  return WORKBENCH_ISSUE_STATUS_LABELS[normalized] ? normalized : WORKBENCH_ISSUE_STATUS_BY_LABEL[normalized] || "todo";
+  return WORKBENCH_ISSUE_STATUS_LABELS[normalized] ? normalized : WORKBENCH_ISSUE_STATUS_BY_LABEL[normalized] || "unknown";
 }
 
 function workbenchIssueShortText(value = "", maxLength = 72) {
@@ -9081,7 +9263,7 @@ function workbenchIssueRows() {
   const rows = workbenchAllIssueRows();
   const filteredRows = rows.filter(workbenchIssueMatchesFilters);
   const selectedStillVisible = filteredRows.some((issue) => issue.id === state.workbenchSelectedIssueId);
-  if (!selectedStillVisible) state.workbenchSelectedIssueId = "";
+  if (!selectedStillVisible && state.userNotesLoaded && !state.workbenchIssueDraft) state.workbenchSelectedIssueId = "";
   const visibleIds = new Set(filteredRows.map((issue) => issue.id));
   for (const noteId of Array.from(state.workbenchSelectedIssueIds || [])) {
     if (!visibleIds.has(noteId)) state.workbenchSelectedIssueIds.delete(noteId);
@@ -9117,8 +9299,10 @@ function moveWorkbenchIssueSearchMatch(delta = 1, query = state.workbenchIssueSe
     syncWorkbenchIssueSearchNavigation(rows);
     return false;
   }
-  const currentIndex = Math.max(0, rows.findIndex((issue) => issue.id === state.workbenchSelectedIssueId));
-  const nextIndex = ((currentIndex + Number(delta || 1)) % rows.length + rows.length) % rows.length;
+  if (deferIssueNavigation(() => moveWorkbenchIssueSearchMatch(delta, query), "其他匹配项")) return true;
+  const currentIndex = rows.findIndex((issue) => issue.id === state.workbenchSelectedIssueId);
+  const origin = currentIndex < 0 && delta < 0 ? 0 : currentIndex;
+  const nextIndex = ((origin + Number(delta || 1)) % rows.length + rows.length) % rows.length;
   state.workbenchSelectedIssueId = rows[nextIndex].id;
   state.workbenchPendingDeleteIssueId = "";
   renderWorkbench();
@@ -9137,7 +9321,14 @@ function moveWorkbenchIssueSearchMatch(delta = 1, query = state.workbenchIssueSe
 function workbenchIssueSummary(rows = workbenchAllIssueRows()) {
   const statusCount = (statusLabel) => rows.filter((issue) => issue.status === statusLabel).length;
   const highCount = rows.filter((issue) => issue.priority === "高").length;
+  const groups = ["todo", "reviewing", "waiting_confirm"].map((status) => {
+    const matching = rows.filter((issue) => issue.statusValue === status);
+    return { status, label: WORKBENCH_ISSUE_STATUS_LABELS[status], count: matching.length, recent: workbenchRecentIssueRows(matching, 3) };
+  });
   return {
+    groups,
+    activeGroup: groups.find((group) => group.count > 0) || null,
+    unknownCount: rows.filter((issue) => issue.statusValue === "unknown").length,
     total: rows.length,
     todoCount: statusCount("待处理"),
     reviewingCount: statusCount("处理中"),
@@ -9146,7 +9337,7 @@ function workbenchIssueSummary(rows = workbenchAllIssueRows()) {
     closedCount: statusCount("已关闭"),
     waitingCount: statusCount("待确认"),
     highCount,
-    latestIssue: rows[0] || null,
+    latestIssue: workbenchRecentIssueRows(rows, 1)[0] || null,
   };
 }
 
@@ -9184,10 +9375,10 @@ function syncWorkbenchIssueHeaderControls() {
     if (actionsHost) actionsHost.innerHTML = "";
     return;
   }
-  if (statsHost) statsHost.innerHTML = renderWorkbenchIssueStatusCapsules(workbenchIssueSummary(workbenchAllIssueRows()));
+  if (statsHost) statsHost.innerHTML = userNotesDataState() === "ready" ? renderWorkbenchIssueStatusCapsules(workbenchIssueSummary(workbenchAllIssueRows())) : "";
   if (actionsHost) {
     const selectedCount = state.workbenchSelectedIssueIds?.size || 0;
-    const exporting = Boolean(state.userNotesExporting || state.workbenchIssueExporting);
+    const exporting = Boolean(state.userNotesExporting || state.workbenchIssueExporting || issueWritePending() || userNotesDataState() !== "ready");
     const selectedLabel = state.workbenchIssueExporting ? "导出中..." : `导出所选${selectedCount ? ` ${escapeHtml(formatNumber(selectedCount))}` : ""}`;
     actionsHost.innerHTML = `
       <button class="workbench-prototype-action" type="button" data-user-notes-export>导出全部</button>
@@ -9286,7 +9477,9 @@ function workbenchIssuePageObjectLabel(issue = {}) {
 }
 
 function renderWorkbenchIssueStatusOptions(activeStatusValue = "todo") {
-  return Object.entries(WORKBENCH_ISSUE_STATUS_LABELS)
+  const options = Object.entries(WORKBENCH_ISSUE_STATUS_LABELS);
+  if (activeStatusValue === "unknown") options.unshift(["unknown", "状态待核"]);
+  return options
     .map(([value, label]) => `<option value="${escapeHtml(value)}"${value === activeStatusValue ? " selected" : ""}>${escapeHtml(label)}</option>`)
     .join("");
 }
@@ -9313,7 +9506,11 @@ function renderWorkbenchIssueDetailInspector(issue = {}) {
         <div class="workbench-review-field"><label>状态</label><select class="workbench-review-select" data-review-field="status">${renderWorkbenchIssueStatusOptions(issue.statusValue)}</select></div>
         <div class="workbench-review-field"><label>优先级</label><select class="workbench-review-select" data-review-field="priority">${renderWorkbenchIssuePriorityOptions(issue.priority)}</select></div>
       </div>
-      <div class="workbench-review-field"><label>关联页面/对象</label><span class="workbench-review-field-value" data-review-field="pageObject">${escapeHtml(workbenchIssuePageObjectLabel(issue))}</span></div>
+      <div class="workbench-review-field">
+        <label>关联页面/对象</label>
+        <span class="workbench-review-field-value" data-review-field="pageObject">${escapeHtml(workbenchIssuePageObjectLabel(issue))}</span>
+        <button class="workbench-prototype-action is-secondary" type="button" data-review-jump="${escapeHtml(issue.id)}">回到原对象</button>
+      </div>
       <div class="workbench-review-field"><label>标签</label><span class="workbench-review-field-value" data-review-field="tags">${escapeHtml(issue.tags)}</span></div>
       <div class="workbench-review-field">
         <label>状态流转记录</label>
@@ -9357,7 +9554,41 @@ function renderWorkbenchIssueBatchActions() {
   return `<div class="workbench-review-inspector-actions is-batch"><button class="workbench-prototype-action is-secondary" type="button" data-review-bulk-status="closed">全部关闭</button><button class="workbench-prototype-action is-secondary" type="button" data-review-bulk-status="reviewing">改为处理中</button><button class="workbench-prototype-action is-secondary" type="button" data-review-bulk-status="deferred">全部忽略</button><button class="workbench-prototype-action is-secondary" type="button" data-review-bulk-status="confirmed">标记已采纳</button><button class="workbench-prototype-action is-secondary" type="button" data-review-clear-selection>清除选择</button></div>`;
 }
 
-function renderWorkbenchIssueZeroState() { return `<div class="workbench-review-zero-state" role="status" aria-live="polite"><span class="workbench-prototype-pill is-muted">0 条</span><h3>暂无 Issue</h3><p>当前用户库没有需要处理的 Issue。</p></div>`; }
+function renderIssueReadNotice() {
+  if (state.userNotesLoadError) {
+    return `<div class="workbench-review-warning" role="alert">Issue 读取失败。${state.userNotes.length ? "仍显示上次读取的记录。" : ""}
+      <button type="button" class="workbench-prototype-action is-secondary" data-user-notes-retry>重新读取</button></div>`;
+  }
+  return `<div class="workbench-review-loading" role="status">正在读取本地 Issue...</div>`;
+}
+
+function renderWorkbenchIssueNotice() {
+  const notice = state.workbenchIssueNotice;
+  if (!notice?.message) return "";
+  const showIssue = notice.noteId && userNoteById(notice.noteId);
+  return `<div class="workbench-review-warning" role="status" data-review-notice>
+    ${escapeHtml(notice.message)}
+    ${showIssue ? `<button class="workbench-prototype-action is-secondary" type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${escapeHtml(notice.noteId)}">查看该条</button>` : ""}
+    ${notice.retryRead ? `<button class="workbench-prototype-action is-secondary" type="button" data-user-notes-retry>重新读取</button>` : ""}
+  </div>`;
+}
+
+function renderWorkbenchDraftGuard() {
+  if (!state.pendingAnnotationAction || !state.workbenchIssueDraft) return "";
+  const disabled = issueWritePending() ? " disabled" : "";
+  return `<div class="workbench-review-dialog-backdrop"><section class="workbench-review-dialog" role="alertdialog" aria-modal="true" aria-labelledby="workbenchDraftTitle">
+    <h3 id="workbenchDraftTitle">当前 Issue 尚未保存</h3>
+    <p>将切换到${escapeHtml(state.pendingAnnotationTargetLabel)}。是否保存当前修改？</p>
+    ${state.workbenchIssueDraft.error ? `<p role="alert">${escapeHtml(state.workbenchIssueDraft.error)}</p>` : ""}
+    <div class="workbench-review-dialog-actions">
+      <button class="workbench-prototype-action" type="button" data-annotation-draft-save-switch${disabled}>保存并切换</button>
+      <button class="workbench-prototype-action is-secondary" type="button" data-annotation-draft-discard-switch${disabled}>放弃并切换</button>
+      <button class="workbench-prototype-action is-secondary" type="button" data-annotation-draft-cancel-switch${disabled}>继续编辑</button>
+    </div>
+  </section></div>`;
+}
+
+function renderWorkbenchIssueZeroState() { return `<div class="workbench-review-zero-state" role="status" aria-live="polite">${renderWorkbenchIssueNotice()}<span class="workbench-prototype-pill is-muted">0 条</span><h3>暂无 Issue</h3><p>当前用户库没有需要处理的 Issue。</p></div>`; }
 
 function renderWorkbenchIssueInspectorContent(issue) { return issue ? renderWorkbenchIssueDetailInspector(issue) : ""; }
 
@@ -9369,7 +9600,10 @@ function renderWorkbenchIssues() {
   const issues = workbenchIssueRows();
   const summary = workbenchIssueSummary(allIssues);
   const pageGroups = workbenchIssuePageGroups(allIssues);
-  const isLoading = state.userWriteStatus.state === "loading" && !state.userNotesLoaded;
+  const issueState = userNotesDataState();
+  if (issueState !== "ready" && !allIssues.length && !state.workbenchIssueDraft) {
+    return `<section class="workbench-route-page workbench-issues-route is-empty" aria-label="ISSUE清单">${renderIssueReadNotice()}</section>`;
+  }
   const statusOptions = [
     ["全部", "全部状态"],
     ["待处理", "待处理"],
@@ -9383,8 +9617,9 @@ function renderWorkbenchIssues() {
   const activeStatusFilter = state.workbenchIssueStatusFilter || "全部";
   const activePageFilter = state.workbenchIssuePageFilter || "全部";
   const activePriorityFilter = state.workbenchIssuePriorityFilter || "全部";
-  const inspectorIssue = workbenchIssueById(state.workbenchSelectedIssueId);
-  const hasNoIssueData = !isLoading && summary.total === 0;
+  const draft = state.workbenchIssueDraft?.id === state.workbenchSelectedIssueId ? state.workbenchIssueDraft : null;
+  const inspectorIssue = draft || workbenchIssueById(state.workbenchSelectedIssueId);
+  const hasNoIssueData = issueState === "ready" && summary.total === 0 && !draft;
   const filterChips = [
     activeStatusFilter !== "全部" ? { label: "状态", value: activeStatusFilter } : null,
     activePriorityFilter !== "全部" ? { label: "优先级", value: activePriorityFilter } : null,
@@ -9392,7 +9627,7 @@ function renderWorkbenchIssues() {
   ].filter(Boolean);
   const queueContext = `${formatNumber(issues.length)} / ${formatNumber(summary.total)} 条`;
   if (hasNoIssueData) return `<section class="workbench-route-page workbench-issues-route is-empty" aria-label="ISSUE清单">${renderWorkbenchIssueZeroState()}${renderWorkbenchIssueDeleteDialog()}</section>`;
-  const queueRowsMarkup = isLoading ? `<div class="workbench-review-loading">正在读取本地 Issue...</div>` : issues.length ? `${renderWorkbenchIssueQueueHead(issues)}${issues.map(renderWorkbenchIssueItem).join("")}` : `<div class="workbench-review-empty">当前筛选下没有 Issue。</div>`;
+  const queueRowsMarkup = issues.length ? `${renderWorkbenchIssueQueueHead(issues)}${issues.map(renderWorkbenchIssueItem).join("")}` : `<div class="workbench-review-empty">当前筛选下没有 Issue。</div>`;
   return `
     <section class="workbench-route-page workbench-issues-route" aria-label="ISSUE清单">
       <div class="workbench-review-toolbar" aria-label="Issue 筛选工具条">
@@ -9447,14 +9682,16 @@ function renderWorkbenchIssues() {
         <div class="workspace-resizer workbench-issue-pane-resizer" data-workspace-resize-index="0" role="separator" aria-orientation="vertical" aria-label="调整 Issue 范围和处理队列宽度" title="拖动调整宽度"></div>
         <section class="workbench-review-queue" aria-label="Issue 处理队列">
           <div class="workbench-review-panel-title">Issue 处理队列 <span class="workbench-prototype-pill is-muted" data-review-queue-context>${escapeHtml(queueContext)}</span></div>
+          ${issueState === "ready" ? "" : renderIssueReadNotice()}
+          ${renderWorkbenchIssueNotice()}
           ${queueRowsMarkup}
         </section>
         ${
           inspectorIssue
             ? `<div class="workspace-resizer workbench-issue-pane-resizer" data-workspace-resize-index="1" role="separator" aria-orientation="vertical" aria-label="调整处理队列和选中 Issue 宽度" title="拖动调整宽度"></div>
-              <aside class="workbench-review-inspector" aria-label="Issue 编辑面板" data-review-inspector data-dirty="false" data-note-id="${escapeHtml(inspectorIssue.id)}">
-                <div class="workbench-review-panel-title"><span>选中 Issue <span class="workbench-prototype-pill is-good" data-review-dirty>已保存</span></span><button class="workbench-prototype-action is-secondary" type="button" data-review-inspector-close>关闭详情</button></div>
-                <div class="workbench-review-warning" data-review-warning hidden>切换 Issue 前，如有未保存内容，需要提示确认。</div>
+              <aside class="workbench-review-inspector" aria-label="Issue 编辑面板" data-review-inspector data-dirty="${Boolean(draft)}" data-note-id="${escapeHtml(inspectorIssue.id)}">
+                <div class="workbench-review-panel-title"><span>选中 Issue <span class="workbench-prototype-pill ${draft ? "is-warn" : "is-good"}" data-review-dirty>${draft ? "未保存" : "已保存"}</span></span><button class="workbench-prototype-action is-secondary" type="button" data-review-inspector-close>关闭详情</button></div>
+                <div class="workbench-review-warning" data-review-warning role="status"${draft?.error ? "" : " hidden"}>${escapeHtml(draft?.error || "")}</div>
                 ${renderWorkbenchIssueInspectorActions(inspectorIssue)}
                 <div class="workbench-review-inspector-content" data-review-inspector-scroll>${renderWorkbenchIssueInspectorContent(inspectorIssue)}</div>
               </aside>`
@@ -9462,6 +9699,7 @@ function renderWorkbenchIssues() {
         }
       </div>
       ${renderWorkbenchIssueDeleteDialog()}
+      ${renderWorkbenchDraftGuard()}
     </section>
   `;
 }
@@ -9474,8 +9712,90 @@ function renderWorkbenchProject() {
   return renderWorkbenchMaturity();
 }
 
+function workbenchPanePositions() {
+  const page = activeWorkbenchReviewPage();
+  if (!page) return null;
+  return {
+    queue: page.querySelector(".workbench-review-queue")?.scrollTop || 0,
+    scope: page.querySelector(".workbench-review-scope")?.scrollTop || 0,
+    inspector: page.querySelector("[data-review-inspector-scroll]")?.scrollTop || 0,
+  };
+}
+
+function restoreWorkbenchPanes(positions, noteId = "") {
+  const page = activeWorkbenchReviewPage();
+  if (!page || state.activeRoute !== "/workbench/annotations") return;
+  if (positions) {
+    for (const [key, selector] of [["queue", ".workbench-review-queue"], ["scope", ".workbench-review-scope"], ["inspector", "[data-review-inspector-scroll]"]]) {
+      const pane = page.querySelector(selector);
+      if (pane) pane.scrollTop = positions[key];
+    }
+  }
+  if (!noteId || state.workbenchSelectedIssueId !== noteId) return;
+  const item = activeWorkbenchReviewItem();
+  if (item?.dataset.noteId !== noteId) return;
+  item.focus({ preventScroll: true });
+  if (!positions) item.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function revisitWorkbenchIssue(noteId) {
+  if (!noteId || noteId !== state.workbenchSelectedIssueId) return;
+  const snapshot = {
+    noteId,
+    positions: workbenchPanePositions(),
+    status: state.workbenchIssueStatusFilter,
+    page: state.workbenchIssuePageFilter,
+    priority: state.workbenchIssuePriorityFilter,
+    search: state.workbenchIssueSearch,
+    sort: state.workbenchIssueSortKey,
+    direction: state.workbenchIssueSortDirection,
+    checked: [...state.workbenchSelectedIssueIds],
+  };
+  const visit = () => {
+    const note = userNoteById(noteId);
+    if (!note?.target_ref || !note.page_route || !note.anchor_type) {
+      state.workbenchIssueNotice = { message: "原对象定位信息不完整，请核对 Issue 或重新检索。", retryRead: true };
+      renderWorkbench();
+      return;
+    }
+    state.workbenchIssueReturn = snapshot;
+    jumpToUserNote(note.id);
+  };
+  if (!deferIssueNavigation(visit, "原对象")) visit();
+}
+
+function enterWorkbenchIssues(options) {
+  const noteId = text(options.workbenchIssueId).trim();
+  const group = WORKBENCH_ISSUE_STATUS_LABELS[options.workbenchIssueStatus];
+  const previous = noteId || group || options.resetIssueFilters ? null : state.workbenchIssueReturn;
+  state.workbenchIssueReturn = null;
+  state.workbenchIssueNotice = null;
+  state.workbenchPendingDeleteIssueId = "";
+  state.workbenchSelectedIssueIds = new Set(previous?.checked || []);
+  state.workbenchSelectedIssueId = previous?.noteId || noteId;
+  if (previous || noteId || group || options.resetIssueFilters) {
+    state.workbenchIssueStatusFilter = previous?.status || group || "全部";
+    state.workbenchIssuePageFilter = previous?.page || "全部";
+    state.workbenchIssuePriorityFilter = previous?.priority || "全部";
+    state.workbenchIssueSearch = previous?.search || "";
+    state.workbenchIssueSortKey = previous?.sort || "updated";
+    state.workbenchIssueSortDirection = previous?.direction || "desc";
+  }
+  state.workbenchIssueRestore = previous || { noteId };
+}
+
 function renderWorkbench() {
   const routeType = workbenchRouteType();
+  const restoring = routeType === "issues" && state.workbenchIssueRestore;
+  const positions = routeType === "issues" && !restoring ? workbenchPanePositions() : null;
+  const focusedId = positions && document.activeElement?.closest?.("[data-review-item]")?.dataset.noteId;
+  if (restoring?.noteId && state.userNotesLoaded) {
+    const issue = workbenchIssueById(restoring.noteId);
+    if (!issue) state.workbenchIssueNotice = { message: "原 Issue 已不存在，请重新读取清单核对。", retryRead: true };
+    else if (!workbenchIssueMatchesFilters(issue)) {
+      state.workbenchIssueNotice = { message: "原 Issue 已不符合当前筛选条件。", noteId: issue.id };
+    }
+  }
   const templates = {
     home: renderWorkbenchHome,
     issues: renderWorkbenchIssues,
@@ -9491,7 +9811,19 @@ function renderWorkbench() {
       navigate: activateRoute,
     });
   }
-  if (routeType === "issues") syncWorkbenchIssueSearchNavigation();
+  if (routeType === "issues") {
+    syncWorkbenchIssueSearchNavigation();
+    if (state.workbenchIssueSaving) {
+      activeWorkbenchReviewPage()?.querySelectorAll("button, input, select, textarea").forEach((control) => { control.disabled = true; });
+    }
+    if (restoring && state.userNotesLoaded) {
+      state.workbenchIssueRestore = null;
+      restoreWorkbenchPanes(restoring.positions, restoring.noteId);
+    } else if (positions) restoreWorkbenchPanes(positions, focusedId);
+    if (state.pendingAnnotationAction && state.workbenchIssueDraft) {
+      activeWorkbenchReviewPage()?.querySelector("[data-annotation-draft-cancel-switch]")?.focus({ preventScroll: true });
+    }
+  }
   updateWorkbenchReviewSelection();
   syncWorkbenchIssueHeaderControls();
   requestAnimationFrame(updateWorkbenchPaneScrollAffordance);
@@ -9581,9 +9913,25 @@ function updateWorkbenchReviewSelection() {
   updateWorkbenchPaneScrollAffordance();
 }
 
+function workbenchDraftFromInspector(inspector) {
+  const id = text(inspector?.dataset.noteId).trim();
+  if (!id || id !== state.workbenchSelectedIssueId) return null;
+  const issue = state.workbenchIssueDraft?.id === id ? state.workbenchIssueDraft : workbenchIssueById(id);
+  if (!issue) return null;
+  const field = (key) => inspector.querySelector(`[data-review-field="${key}"]`)?.value;
+  return {
+    ...issue,
+    body: field("body") ?? issue.body,
+    statusValue: field("status") ?? issue.statusValue,
+    priority: field("priority") ?? issue.priority,
+    error: "",
+  };
+}
+
 function setWorkbenchReviewDirty(isDirty) {
   const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  if (!inspector) return;
+  if (!inspector || issueWritePending()) return;
+  state.workbenchIssueDraft = isDirty ? workbenchDraftFromInspector(inspector) : null;
   inspector.dataset.dirty = isDirty ? "true" : "false";
   const dirtyPill = inspector.querySelector("[data-review-dirty]");
   if (dirtyPill) {
@@ -9600,168 +9948,141 @@ function setWorkbenchReviewWarning(message, visible = true) {
   warning.hidden = !visible;
 }
 
-function setWorkbenchReviewPill(pill, value, kind = "status") {
-  if (!pill) return;
-  pill.textContent = value || "待处理";
-  pill.classList.remove("is-muted", "is-good", "is-warn");
-  const tone = workbenchReviewPillTone(value, kind);
-  if (tone) pill.classList.add(tone);
+function cancelWorkbenchReviewInspector() {
+  if (issueWritePending()) return;
+  const wasDirty = Boolean(state.workbenchIssueDraft);
+  state.workbenchIssueDraft = null;
+  state.workbenchPendingDeleteIssueId = "";
+  renderWorkbench();
+  setWorkbenchReviewWarning(wasDirty ? "已恢复为上次保存内容。" : "当前 Issue 没有未保存修改。");
 }
-
-function updateWorkbenchReviewInspector(item) {
-  const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  if (!inspector || !item) return;
-  state.workbenchSelectedIssueId = text(item.dataset.noteId).trim();
-  inspector.dataset.noteId = state.workbenchSelectedIssueId;
-  const fields = {
-    title: item.dataset.title,
-    body: item.dataset.body,
-    status: item.dataset.statusValue,
-    priority: item.dataset.priority,
-    pageObject: workbenchIssuePageObjectLabel({ page: item.dataset.page, object: item.dataset.object }),
-    tags: item.dataset.tags,
-  };
-  Object.entries(fields).forEach(([key, value]) => {
-    const field = inspector.querySelector(`[data-review-field="${key}"]`);
-    if (!field || value == null) return;
-    if ("value" in field) field.value = value;
-    else field.textContent = value;
-  });
-  setWorkbenchReviewWarning("", false);
-  setWorkbenchReviewDirty(false);
-}
-
-function cancelWorkbenchReviewInspector() { const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]"); const wasDirty = inspector?.dataset?.dirty === "true"; state.workbenchPendingDeleteIssueId = ""; renderWorkbench(); setWorkbenchReviewWarning(wasDirty ? "已恢复为上次保存内容。" : "当前 Issue 没有未保存修改。", true); setWorkbenchReviewDirty(false); }
 
 function closeWorkbenchReviewInspector() {
-  const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  if (!inspector) return false;
-  if (inspector.dataset.dirty === "true") {
-    setWorkbenchReviewWarning("当前 Issue 有未保存修改，请先保存或取消，再关闭详情。", true);
-    return false;
-  }
-  const noteId = text(inspector.dataset.noteId || state.workbenchSelectedIssueId).trim();
-  state.workbenchSelectedIssueId = ""; state.workbenchPendingDeleteIssueId = "";
+  const noteId = state.workbenchSelectedIssueId;
+  if (!noteId || deferIssueNavigation(closeWorkbenchReviewInspector, "关闭详情")) return false;
+  state.workbenchSelectedIssueId = "";
+  state.workbenchPendingDeleteIssueId = "";
   renderWorkbench();
   requestAnimationFrame(() => activeWorkbenchReviewPage()?.querySelector(`[data-review-item][data-note-id="${CSS.escape(noteId)}"]`)?.focus({ preventScroll: true }));
   return true;
 }
 
 function selectWorkbenchReviewItem(reviewItem) {
-  if (!reviewItem) return false;
-  const page = reviewItem.closest(".workbench-route-page"), inspector = page?.querySelector("[data-review-inspector]");
-  if (!page) return false;
-  if (inspector?.dataset.dirty === "true" && !reviewItem.classList.contains("is-active")) {
-    setWorkbenchReviewWarning("当前 Issue 有未保存修改，请先保存或取消，再切换到其他 Issue。", true);
-    return false;
-  }
-  const noteId = text(reviewItem.dataset.noteId).trim();
-  if (!noteId) return false;
-  state.workbenchSelectedIssueId = noteId; state.workbenchPendingDeleteIssueId = "";
-  renderWorkbench();
+  const noteId = text(reviewItem?.dataset.noteId).trim();
+  if (!noteId || noteId === state.workbenchSelectedIssueId) return false;
+  const select = () => {
+    if (!userNoteById(noteId)) return;
+    state.workbenchSelectedIssueId = noteId;
+    state.workbenchPendingDeleteIssueId = "";
+    state.workbenchIssueNotice = null;
+    renderWorkbench();
+    restoreWorkbenchPanes(null, noteId);
+  };
+  if (deferIssueNavigation(select, "其他 Issue")) return false;
+  select();
   return true;
 }
 
 async function saveWorkbenchReviewInspector() {
+  if (state.workbenchIssueSaving || state.userWriteStatus.savingNote) return false;
   const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  if (!inspector) return;
-  const noteId = text(inspector.dataset.noteId || activeWorkbenchReviewItem()?.dataset.noteId).trim();
-  const activeItem =
-    activeWorkbenchReviewItem() ||
-    Array.from(activeWorkbenchReviewPage()?.querySelectorAll("[data-review-item]") || []).find((item) => text(item.dataset.noteId).trim() === noteId);
-  if (!noteId) return;
-  const body = inspector.querySelector('[data-review-field="body"]')?.value || activeItem?.dataset.body || "";
-  const statusValue = inspector.querySelector('[data-review-field="status"]')?.value || activeItem?.dataset.statusValue || "todo";
-  const priorityValue = inspector.querySelector('[data-review-field="priority"]')?.value || activeItem?.dataset.priority || "未标注";
-  const sourceIssue = workbenchIssueById(noteId);
-  const tags = workbenchIssueTagsWithPriority(sourceIssue?.tagsList || [], priorityValue);
-  const dataClient = window.sapdDataClient;
-  if (!noteId || !dataClient?.updateUserNote) {
-    setWorkbenchReviewWarning("当前运行环境未提供 Issue 更新能力。", true);
-    return;
+  const draft = workbenchDraftFromInspector(inspector);
+  if (!draft) return false;
+  state.workbenchIssueDraft = draft;
+  const noteId = draft.id;
+  const body = text(draft.body).trim();
+  const status = draft.statusValue;
+  const tags = workbenchIssueTagsWithPriority(draft.tagsList, draft.priority);
+  if (!body || !WORKBENCH_ISSUE_STATUS_LABELS[status]) {
+    draft.error = !body ? "请填写 Issue 内容。" : "请核对并选择有效状态。";
+    renderWorkbench();
+    return false;
   }
   state.workbenchIssueSaving = true;
-  setWorkbenchReviewWarning("正在保存到本地用户库...", false);
+  state.workbenchIssueNotice = null;
   renderWorkbench();
   try {
-    const envelope = await dataClient.updateUserNote(noteId, { body, status: statusValue, tags });
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "update note failed");
-    upsertNoteInState(envelope?.data?.note);
-    state.workbenchSelectedIssueId = noteId;
-    state.workbenchIssueSaving = false;
-    renderWorkbench();
-    setWorkbenchReviewWarning("已保存到本地用户库。", false);
-    setWorkbenchReviewDirty(false);
+    const response = await window.sapdDataClient.updateUserNote(noteId, { body, status, tags });
+    const note = noteFromWriteResponse(response, { noteId, status });
+    upsertNoteInState(note);
+    state.workbenchIssueDraft = null;
+    const saved = workbenchIssueById(noteId);
+    if (!saved || !workbenchIssueMatchesFilters(saved)) {
+      state.workbenchIssueNotice = { message: "已保存。该条 Issue 已退出当前筛选。", noteId };
+    }
+    return true;
   } catch (error) {
-    console.warn("工作台 Issue 保存失败", error);
+    draft.error = `保存失败。${text(error?.message || "请检查本地服务后重试。")}`;
+    return false;
+  } finally {
     state.workbenchIssueSaving = false;
     renderWorkbench();
-    setWorkbenchReviewWarning(`保存失败：${text(error?.message || error) || "请检查本地服务"}`, true);
   }
 }
 
 async function handleWorkbenchIssueBulkStatus(statusValue = "") {
-  const dataClient = window.sapdDataClient;
-  const noteIds = Array.from(state.workbenchSelectedIssueIds || []).map((noteId) => text(noteId).trim()).filter(Boolean);
+  if (!WORKBENCH_ISSUE_STATUS_LABELS[statusValue] || issueWritePending()) return;
+  const noteIds = [...state.workbenchSelectedIssueIds].map((id) => text(id).trim()).filter(Boolean);
   if (!noteIds.length) return;
-  if (!dataClient?.updateUserNote) {
-    setWorkbenchReviewWarning("当前运行环境未提供 Issue 更新能力。", true);
-    return;
-  }
+  if (deferIssueNavigation(() => handleWorkbenchIssueBulkStatus(statusValue), "批量更新")) return;
+  const dataClient = window.sapdDataClient;
   state.workbenchIssueSaving = true;
-  setWorkbenchReviewWarning(`正在批量更新 ${noteIds.length} 条 Issue...`, false);
+  state.workbenchIssueNotice = { message: `正在批量更新 ${noteIds.length} 条 Issue…` };
+  renderWorkbench();
   try {
-    const results = await Promise.all(noteIds.map((noteId) => dataClient.updateUserNote(noteId, { status: statusValue })));
-    results.forEach((envelope) => {
-      if (envelope?.data?.note) upsertNoteInState(envelope.data.note);
+    const results = await Promise.allSettled(noteIds.map(async (noteId) => {
+      const response = await dataClient.updateUserNote(noteId, { status: statusValue });
+      return noteFromWriteResponse(response, { noteId, status: statusValue });
+    }));
+    const failedIds = [];
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") upsertNoteInState(result.value);
+      else failedIds.push(noteIds[index]);
     });
-    state.workbenchSelectedIssueIds = new Set();
+    const succeeded = noteIds.length - failedIds.length;
+    state.workbenchSelectedIssueIds = new Set(failedIds);
     state.workbenchSelectedIssueId = "";
+    let message = `已更新 ${succeeded} 条 Issue。`;
+    if (failedIds.length) {
+      message += `${failedIds.length} 条未确认成功。`;
+      // Read back only after all requests settled. Never count a failed envelope as a successful write.
+      const synced = await ensureUserNotesLoaded({ force: true });
+      const visible = workbenchIssueRows().filter((issue) => issue.checked).length;
+      if (visible) message += `已保留勾选 ${visible} 条，可重试。`;
+      if (visible < failedIds.length) message += "部分记录已不存在或退出当前筛选，请核对清单。";
+      if (!synced) message += "重新读取失败，仍显示上次记录。";
+    }
+    state.workbenchIssueNotice = { message, failedIds };
+  } finally {
     state.workbenchIssueSaving = false;
     renderWorkbench();
-    setWorkbenchReviewWarning(`已批量更新 ${noteIds.length} 条 Issue。`, false);
-  } catch (error) {
-    console.warn("工作台 Issue 批量状态更新失败", error);
-    state.workbenchIssueSaving = false;
-    renderWorkbench();
-    setWorkbenchReviewWarning(`批量更新失败：${text(error?.message || error) || "请检查本地服务"}`, true);
   }
 }
 
-async function handleWorkbenchIssueDelete() {
-  const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  const noteId = text(inspector?.dataset.noteId || state.workbenchSelectedIssueId).trim();
-  if (!noteId) return;
+function handleWorkbenchIssueDelete() {
+  const noteId = state.workbenchSelectedIssueId;
+  if (!noteId || issueWritePending() || !userNoteById(noteId)) return;
   state.workbenchPendingDeleteIssueId = noteId;
   renderWorkbench();
 }
 
 async function confirmWorkbenchIssueDelete() {
-  const inspector = activeWorkbenchReviewPage()?.querySelector("[data-review-inspector]");
-  const noteId = text(inspector?.dataset.noteId || state.workbenchPendingDeleteIssueId || state.workbenchSelectedIssueId).trim();
-  if (!noteId) return;
-  const dataClient = window.sapdDataClient;
-  if (!dataClient?.deleteUserNote) {
-    setWorkbenchReviewWarning("当前运行环境未提供 Issue 删除能力。", true);
-    return;
-  }
+  const noteId = state.workbenchPendingDeleteIssueId;
+  if (!noteId || noteId !== state.workbenchSelectedIssueId || issueWritePending()) return;
   state.workbenchIssueSaving = true;
+  renderWorkbench();
   try {
-    const envelope = await dataClient.deleteUserNote(noteId);
-    if (envelope?.data?.ok === false) throw new Error(envelope.data.error || "delete note failed");
-    removeNoteFromState(noteId);
+    await deleteVerifiedUserNote(noteId);
+    state.workbenchIssueDraft = null;
     state.workbenchSelectedIssueId = "";
-    state.workbenchSelectedIssueIds?.delete(noteId);
-    state.workbenchPendingDeleteIssueId = "";
-    state.workbenchIssueSaving = false;
-    renderWorkbench();
-    setWorkbenchReviewWarning("Issue 已删除。", false);
+    state.workbenchSelectedIssueIds.delete(noteId);
+    state.workbenchIssueNotice = { message: "Issue 已删除。" };
   } catch (error) {
-    console.warn("工作台 Issue 删除失败", error);
+    state.workbenchIssueNotice = { message: `删除失败。${text(error?.message || "请检查本地服务。")}`, retryRead: true };
+  } finally {
     state.workbenchPendingDeleteIssueId = "";
     state.workbenchIssueSaving = false;
     renderWorkbench();
-    setWorkbenchReviewWarning(`删除失败：${text(error?.message || error) || "请检查本地服务"}`, true);
   }
 }
 
@@ -9906,22 +10227,17 @@ function activateRoute(route, options = {}) {
   const target = resolveRouteTarget(route);
   const routeChanged = target.route !== state.activeRoute;
   const isWorkbenchIssueRoute = target.route === "/workbench/annotations";
-  if (!options.skipAnnotationGuard && routeChanged && hasUnsavedAnnotationDraft() && !isWorkbenchIssueRoute) {
-    requestAnnotationContextSwitch(() => activateRoute(route, { ...options, skipAnnotationGuard: true }), target.description || target.route || "新页面");
-    if (options.fromBrowser) syncBrowserRoute(state.activeRoute, { replace: true });
+  const enterIssues = isWorkbenchIssueRoute && (routeChanged || options.workbenchIssueId || options.workbenchIssueStatus || options.resetIssueFilters);
+  if (!options.skipAnnotationGuard && (routeChanged || enterIssues || target.route === "/search") && deferIssueNavigation(
+    () => activateRoute(route, { ...options, fromBrowser: false, skipAnnotationGuard: true }),
+    target.description || target.route || "新页面",
+  )) {
+    if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
     return;
-  }
-  if (routeChanged && hasUnsavedAnnotationDraft() && isWorkbenchIssueRoute) {
-    resetAnnotationInteraction({ collapse: true, clearDraft: true });
   }
   if (routeChanged) resetAnnotationInteraction({ collapse: true, clearDraft: !options.preserveAnnotationDraft });
   if (routeChanged) resetTransientContentOverlaysForRouteChange(target.route);
-  if (routeChanged && isWorkbenchIssueRoute) {
-    state.workbenchSelectedIssueId = ""; state.workbenchSelectedIssueIds = new Set(); state.workbenchPendingDeleteIssueId = "";
-  }
-  if (isWorkbenchIssueRoute && options.workbenchIssueId) {
-    state.workbenchSelectedIssueId = text(options.workbenchIssueId).trim();
-  }
+  if (enterIssues) enterWorkbenchIssues(options);
   state.activeRoute = target.route || "/";
   if (target.route === "/search") {
     const nextSearchQuery = globalSearchQueryFromRoute(route) || globalSearchQueryFromLocationSearch();
@@ -9950,8 +10266,18 @@ function activateRoute(route, options = {}) {
   }
 }
 
+function restoreRouteFromLocation() {
+  const route = routeFromBrowserLocation();
+  // A history traversal can emit both popstate and hashchange. Replaying the same
+  // route would replace the row we just focused and reset the selected object.
+  if (normalizeAppRoute(route) === state.activeRoute &&
+    (state.activeRoute !== "/search" || globalSearchQueryFromRoute(route) === state.globalSearch)) return;
+  activateRoute(route, { fromBrowser: true });
+}
+
 function openGlobalSearchPage(query = state.globalSearch, options = {}) {
   const nextSearchQuery = text(query).trim();
+  if (deferIssueNavigation(() => openGlobalSearchPage(nextSearchQuery, options), "全局搜索")) return;
   state.globalSearch = nextSearchQuery;
   state.globalSearchLoadedQuery = "";
   state.globalSearchOpen = false;
@@ -10782,7 +11108,7 @@ function renderLifecycle(kind) {
       });
     }
     const devRenderSelectedProcessId = viewModel.relationshipSummary?.selectedProcessId || viewModel.selectedProcess?.id || null;
-    if (!["search_preview", "target_missing"].includes(viewModel.selection?.status)) state.selectedDevProcessId = devRenderSelectedProcessId;
+    if (!["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDevProcessId = devRenderSelectedProcessId;
     updateLifecyclePageSearchNavigation("dev", matchedStages, state.devLifecycleStageSearch);
     setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "dev"), { pageTitle: "LC-AP安全开发生命周期" });
     if ($("devLifecycleStageSearch")) $("devLifecycleStageSearch").value = state.devLifecycleStageSearch;
@@ -10853,7 +11179,7 @@ function renderLifecycle(kind) {
       });
     }
     const dataRenderSelectedProcessId = viewModel.relationshipSummary?.selectedProcessId || viewModel.selectedProcess?.id || null;
-    if (!["search_preview", "target_missing"].includes(viewModel.selection?.status)) state.selectedDataProcessId = dataRenderSelectedProcessId;
+    if (!["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDataProcessId = dataRenderSelectedProcessId;
     updateLifecyclePageSearchNavigation("data", matchedStages, state.dataLifecycleStageSearch);
     setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "data"), { pageTitle: "LC-DT数据生命周期安全" });
     if ($("dataLifecycleStageSearch")) $("dataLifecycleStageSearch").value = state.dataLifecycleStageSearch;
@@ -10946,13 +11272,53 @@ function restoreMaintenanceScrollPosition(snapshot) {
   });
 }
 
+function renderMaintenanceDetail(detail) {
+  if (state.maintenanceDetail !== detail || state.activeRoute !== detail.route) return;
+  setText("sourceDetailType", detail.panel.type || "详情");
+  setHtml("sourceDetail", window.sapdComponents.MaintenanceDetailPanel.render({
+    detailPanel: detail.panel, evidence: detail.evidence,
+  }));
+}
+
+async function readMaintenanceEvidence(detail) {
+  if (!detail || detail.evidence.status === "loading") return;
+  const client = window.sapdDataClient;
+  detail.evidence = { ...detail.evidence, open: true, status: "loading", versionError: "", error: "" };
+  renderMaintenanceDetail(detail);
+  const [source, release] = await Promise.allSettled([
+    client.getSourceEvidence(detail.targetRef, { byTarget: detail.byTarget }), client.getKnowledgeVersion(),
+  ]);
+  if (state.maintenanceDetail !== detail || state.activeRoute !== detail.route) return;
+  const payload = source.value?.data;
+  const currentVersion = text(release.value?.data?.knowledge_version).trim();
+  const mismatch = Boolean(currentVersion && payload?.knowledgeVersion && currentVersion !== payload.knowledgeVersion);
+  const open = Boolean($("sourceDetail")?.querySelector("[data-maintenance-evidence]")?.open);
+  detail.evidence = {
+    ...detail.evidence, ...payload, open,
+    status: payload && !mismatch ? "ready" : "error",
+    knowledgeVersion: currentVersion,
+    versionError: !currentVersion ? "知识版本未知，可重新读取。" : "",
+    error: mismatch ? "来源与当前知识版本不一致，请重新核对。" : payload ? "" : "来源读取失败，暂时无法核对。",
+  };
+  renderMaintenanceDetail(detail);
+}
+
 function renderMaintenance(options = {}) {
+  state.maintenanceDetail = null;
   const scrollSnapshot = captureMaintenanceScrollPosition(Boolean(options.preserveTableScroll));
   const viewModels = window.sapdViewModels;
   const components = window.sapdComponents || {};
   const dataClient = window.sapdDataClient;
   components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", false);
   ensureUserFavoritesLoaded();
+  if (resolveRouteTarget(state.activeRoute).targetMissing) {
+    setText("sourcePageTitle", "未定位到标准框架");
+    setText("sourcePageCount", 0);
+    setHtml("sourceList", emptyState("未定位到原标准框架，请从标准目录重新选择。"));
+    setHtml("sourceDetail", "");
+    setCurrentAnnotationTarget(null);
+    return;
+  }
   const standardsHasData = list(state.standards?.frameworks).length > 0;
   if (
     state.activeMaintenancePage === "standards" &&
@@ -11103,7 +11469,7 @@ function renderMaintenance(options = {}) {
     }
     state.activeStandardTableId = activeStandardTableIdForFramework(loadedFramework);
     const activeTable = standardTableById(loadedFramework, state.activeStandardTableId);
-    const activeTableLoading = ensureStandardFrameworkTableLoaded(frameworkId, state.activeStandardTableId);
+    const activeTableLoading = activeTable && ensureStandardFrameworkTableLoaded(frameworkId, state.activeStandardTableId);
     const activeTableLoadError = standardFrameworkLoadError(`${frameworkId}:${state.activeStandardTableId}`);
     if (activeTableLoadError) {
       setHtml(
@@ -11152,7 +11518,7 @@ function renderMaintenance(options = {}) {
   state.activeMaintenancePage = viewModel.section;
   state.activeReferenceTab = viewModel.referenceTab || state.activeReferenceTab;
   if (viewModel.activeStandardTableId) state.activeStandardTableId = viewModel.activeStandardTableId;
-  if (viewModel.selection?.status !== "target_missing") state.selectedMaintenanceId = viewModel.selectedId;
+  if (!["target_missing", "ambiguous", "search_preview"].includes(viewModel.selection?.status)) state.selectedMaintenanceId = viewModel.selectedId;
   const standardsMode = viewModel.section === "standards";
   const knowledgeDirectoryMode = !standardsMode;
   state.pageHeaderSummary = standardsMode ? list(viewModel.summaryBadges) : maintenanceHeaderSummary(viewModel);
@@ -11161,7 +11527,7 @@ function renderMaintenance(options = {}) {
   $("maintenanceWorkspace")?.classList.toggle("knowledge-directory-mode", knowledgeDirectoryMode);
   $("maintenanceWorkspace")?.classList.toggle("short-maintenance-table", knowledgeDirectoryMode && list(viewModel.rows).length > 0 && list(viewModel.rows).length <= 12);
   $("sourceNavPane")?.classList.toggle("is-hidden", standardsMode || knowledgeDirectoryMode);
-  $("sourceDetailPane")?.classList.toggle("is-hidden", standardsMode || knowledgeDirectoryMode);
+  $("sourceDetailPane")?.classList.toggle("is-hidden", !options.detailId);
   updatePageHeaderSummary();
   setHtml("maintenanceNavigation", components.MaintenanceNavigation?.render({ navigationItems: viewModel.navigationItems }) || "");
   setText("sourcePageTitle", standardsMode ? viewModel.activeFrameworkTitle || "标准/框架清单" : viewModel.page?.title || "专项知识维护");
@@ -11229,6 +11595,7 @@ function renderMaintenance(options = {}) {
   } else if (viewModel.section === "standards") {
     tableHtml =
       components.StandardFrameworkTable?.render({
+        selection: viewModel.selection,
         activeFrameworkId: viewModel.activeFrameworkId,
         activeTableId: viewModel.activeStandardTableId,
         rows: viewModel.rows,
@@ -11239,13 +11606,6 @@ function renderMaintenance(options = {}) {
         focusByCode: capabilityFocusByCode(state.capability),
         search: state.search,
       }) || tableHtml;
-  }
-  if (viewModel.section === "standards" && !list(viewModel.rows).length) {
-    tableHtml = runtimeStateHtml("empty", {
-      compact: true,
-      title: "当前标准表暂无记录",
-      message: viewModel.emptyState || "标准索引已读取，但当前框架或表格没有可展示的业务记录。可切换框架或补充数据后再查看。",
-    });
   }
   setCurrentAnnotationTarget(maintenanceUserTarget(viewModel));
   setHtml(
@@ -11260,20 +11620,25 @@ function renderMaintenance(options = {}) {
   );
   hydrateMaintenanceAnnotationTargets(viewModel);
   scheduleAnnotationAnchorMarkers("render-maintenance");
-  if (standardsMode || knowledgeDirectoryMode) {
-    setText("sourceDetailType", "");
-    setHtml("sourceDetail", "");
-  } else {
-    setText("sourceDetailType", viewModel.detailPanel?.type || "未选择");
-    setHtml(
-      "sourceDetail",
-      components.MaintenanceDetailPanel?.render({ detailPanel: viewModel.detailPanel }) || emptyState("请选择专项对象"),
-    );
+  setText("sourceDetailType", "");
+  setHtml("sourceDetail", "");
+  const matches = options.detailId ? list(viewModel.rows).filter((row) => row.id === options.detailId) : [];
+  if (matches.length === 1 && viewModel.selectedId === options.detailId && viewModel.detailPanel) {
+    const row = matches[0];
+    const targetRef = standardsMode
+      ? ["standard_control", viewModel.activeFrameworkId, viewModel.activeStandardTableId, row.id].join(":")
+      : row.canonical_ref || row.stable_ref || ["base", maintenanceUserObjectType(viewModel.section, row), row.id].join(":");
+    const saved = activeUserNoteForCurrentPage()?.context_json;
+    const prior = saved?.row_id === row.id && (!standardsMode || (saved.table_id === viewModel.activeStandardTableId
+      && saved.framework_id === viewModel.activeFrameworkId)) ? saved : null;
+    state.maintenanceDetail = {
+      id: row.id, route: state.activeRoute, targetRef, panel: viewModel.detailPanel,
+      byTarget: standardsMode || !(row.canonical_ref || row.stable_ref),
+      evidence: { status: "idle", savedVersion: prior?.knowledge_version, savedSourceHash: prior?.source_hash },
+    };
+    renderMaintenanceDetail(state.maintenanceDetail);
+    components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", true);
   }
-  components.AppShell?.setAuxiliaryLayerState?.(
-    "sourceDetailPane",
-    Boolean(state.selectedMaintenanceId) && !standardsMode && !knowledgeDirectoryMode,
-  );
   restoreMaintenanceScrollPosition(scrollSnapshot);
   flushPageSearchReveal();
 }
@@ -11550,6 +11915,15 @@ function beginRelationshipColumnResize(event, handle) {
 }
 
 function renderContent() {
+  if (resolveRouteTarget(state.activeRoute).targetMissing) {
+    setText("contentPageTitle", "未定位到指南");
+    setText("contentPageCount", 0);
+    setHtml("contentNavList", "");
+    setHtml("contentDetail", "");
+    setHtml("contentList", emptyState("原指南已失效或不存在，请从指南目录重新选择。"));
+    setCurrentAnnotationTarget(null);
+    return;
+  }
   ensureUserFavoritesLoaded();
   window.sapdComponents?.AppShell?.setAuxiliaryLayerState?.("contentDetailPane", false);
   const navList = $("contentNavList");
@@ -11746,7 +12120,7 @@ function globalSearchPageFilterRows(results = state.globalSearchResults) {
 function selectedGlobalSearchPageResult(results = globalSearchPageResults()) {
   const selectedKey = text(state.globalSearchPageSelectedKey).trim();
   const matched = list(results).find((result, index) => globalSearchResultKey(result, index) === selectedKey);
-  return matched || list(results)[0] || null;
+  return matched || null;
 }
 
 function globalSearchPageResultForKey(key, results = globalSearchPageResults()) {
@@ -12003,6 +12377,8 @@ function renderSettings({ silent = false } = {}) {
     route: state.activeRoute,
     system: state.settingsSystem || systemSettingsModel(state.settingsRuntimeHealth || {}),
     mcp: state.mcpControlSnapshot,
+    mcpControlError: state.mcpControlError,
+    mcpReadState: state.mcpReadState,
     loading: state.mcpControlLoading && !state.mcpControlSnapshot,
     pendingAction: state.settingsPathPending || state.mcpPendingAction,
     notice: state.mcpControlNotice,
@@ -12162,96 +12538,54 @@ async function loadSettingsRuntimeHealth({ force = false } = {}) {
 async function loadMcpControlPanel({ force = false, silent = false } = {}) {
   if (state.mcpControlLoading) return null;
   if (state.mcpControlLoaded && !force) return state.mcpControlSnapshot;
-  const previousStateVersion = state.mcpControlSnapshot?.state_version;
-  const previousVisibleRevision = JSON.stringify({
-    service: state.mcpControlSnapshot?.status?.service_state,
-    configuredPort: state.mcpControlSnapshot?.settings?.configured_port,
-    diagnostics: state.mcpControlSnapshot?.diagnostics?.overall_state,
-    errors: state.mcpControlSnapshot?.recent_errors,
-    connections: state.mcpControlSnapshot?.connections,
-    audit: state.mcpControlSnapshot?.audit,
-  });
-  const previousError = state.mcpControlError;
-  const dataClient = window.sapdDataClient;
-  if (!dataClient?.getMcpControlPanel) {
-    state.mcpControlLoaded = true;
-    state.mcpControlError = "当前运行环境未提供 AI 集成控制接口。";
-    state.mcpControlSnapshot = null;
-    syncMcpTopbarStatus();
-    if (state.activeView === "settings") renderSettings();
-    return null;
-  }
+  const client = window.sapdDataClient;
+  const previous = state.mcpControlSnapshot;
+  const reads = state.mcpReadState;
+  const previousErrors = [reads.service.error, reads.connections.error, reads.audit.error];
+  const requestedPage = Math.max(1, Number.parseInt(state.mcpAuditPage, 10) || 1);
   state.mcpControlLoading = true;
-  if (!state.mcpControlSnapshot) state.mcpControlError = "";
-  if (state.activeView === "settings" && !silent) renderSettings();
-  try {
-    const requestedAuditPage = Math.max(1, Number.parseInt(state.mcpAuditPage, 10) || 1);
-    const [controlResult, connectionsResult, auditResult] = await Promise.allSettled([
-      dataClient.getMcpControlPanel(),
-      typeof dataClient.getMcpConnections === "function"
-        ? dataClient.getMcpConnections()
-        : Promise.resolve(null),
-      typeof dataClient.getMcpAuditPage === "function"
-        ? dataClient.getMcpAuditPage(requestedAuditPage)
-        : Promise.resolve(null),
-    ]);
-    if (controlResult.status !== "fulfilled") throw controlResult.reason;
-    const envelope = controlResult.value;
-    const snapshot = envelope?.data || envelope;
-    if (snapshot?.contract_version !== "sapd-mcp-control-v2") {
-      throw new Error("AI 集成控制快照版本不受支持。");
-    }
-    const connections = connectionsResult.status === "fulfilled"
-      ? connectionsResult.value?.data || connectionsResult.value
-      : null;
-    const audit = auditResult.status === "fulfilled"
-      ? auditResult.value?.data || auditResult.value
-      : null;
-    state.mcpControlSnapshot = {
-      ...snapshot,
-      connections: Array.isArray(connections) ? connections : [],
-      audit: audit && typeof audit === "object" ? audit : {
-        state: "unknown",
-        enabled: false,
-        event_count: 0,
-        last_event_at: null,
-        retention_days: 0,
-        max_events: 0,
-        retention_bytes: 0,
-        display_limit: 0,
-        page: requestedAuditPage,
-        page_size: 10,
-        page_count: 1,
-        recent_events: [],
-      },
-    };
-    state.mcpAuditPage = Number(state.mcpControlSnapshot.audit?.page) || requestedAuditPage;
-    state.mcpControlError = "";
-    state.mcpControlLoaded = true;
-    return snapshot;
-  } catch (error) {
-    state.mcpControlLoaded = true;
-    state.mcpControlError = text(error?.message).trim() || "无法读取 AI 集成状态。请确认本地服务可用。";
-    state.mcpControlSnapshot = null;
-    return null;
-  } finally {
-    state.mcpControlLoading = false;
-    syncMcpTopbarStatus();
-    const stateChanged = previousStateVersion !== state.mcpControlSnapshot?.state_version;
-    const nextVisibleRevision = JSON.stringify({
-      service: state.mcpControlSnapshot?.status?.service_state,
-      configuredPort: state.mcpControlSnapshot?.settings?.configured_port,
-      diagnostics: state.mcpControlSnapshot?.diagnostics?.overall_state,
-      errors: state.mcpControlSnapshot?.recent_errors,
-      connections: state.mcpControlSnapshot?.connections,
-      audit: state.mcpControlSnapshot?.audit,
-    });
-    const visibleStateChanged = previousVisibleRevision !== nextVisibleRevision;
-    const errorChanged = previousError !== state.mcpControlError;
-    if (state.activeView === "settings" && (!silent || stateChanged || visibleStateChanged || errorChanged)) {
-      renderSettings({ silent });
-    }
+  if (!silent || !state.mcpControlLoaded) {
+    for (const read of Object.values(reads)) read.status = "loading";
   }
+  if (!silent && state.activeView === "settings") renderSettings();
+  // The three reads do not share a revision. Only the service can authorize a mutation.
+  const readPart = async (key, load, validate) => {
+    try {
+      const envelope = await load();
+      const data = envelope?.data ?? envelope;
+      if (!validate(data)) throw new Error("返回的数据不完整，请重试。");
+      reads[key] = { status: "ready", loadedAt: new Date().toISOString(), error: "" };
+      return data;
+    } catch (error) {
+      reads[key] = {
+        status: "error", loadedAt: reads[key].loadedAt,
+        error: error?.name === "McpControlError" ? error.message : "读取失败，请重试。",
+      };
+      return null;
+    }
+  };
+  const [service, connections, audit] = await Promise.all([
+    readPart("service", () => client.getMcpControlPanel(), (value) => value?.contract_version === "sapd-mcp-control-v2"),
+    readPart("connections", () => client.getMcpConnections(), Array.isArray),
+    readPart("audit", () => client.getMcpAuditPage(requestedPage), (value) => Array.isArray(value?.recent_events)),
+  ]);
+  const snapshot = {
+    ...(service || previous),
+    connections: connections ?? previous?.connections,
+    audit: audit ?? previous?.audit,
+  };
+  state.mcpControlSnapshot = snapshot;
+  state.mcpControlError = reads.service.error;
+  state.mcpAuditPage = Number(snapshot.audit?.page) || requestedPage;
+  state.mcpControlLoaded = true;
+  state.mcpControlLoading = false;
+  syncMcpTopbarStatus();
+  const errors = [reads.service.error, reads.connections.error, reads.audit.error];
+  const errorChanged = errors.some((error, index) => error !== previousErrors[index]);
+  if (state.activeView === "settings" && (!silent || errorChanged || JSON.stringify(previous) !== JSON.stringify(snapshot))) {
+    renderSettings({ silent: silent && !errorChanged });
+  }
+  return service ? snapshot : null;
 }
 
 function mcpRequestId(action = "action") {
@@ -12261,6 +12595,7 @@ function mcpRequestId(action = "action") {
 }
 
 function mcpMutationPayload(action) {
+  if (state.mcpReadState.service.status !== "ready") return null;
   const stateVersion = Number(state.mcpControlSnapshot?.state_version);
   if (!Number.isInteger(stateVersion) || stateVersion < 0) return null;
   return {
@@ -12425,7 +12760,83 @@ function setActiveView(view, options = {}) {
   persistWorkspaceState();
 }
 
+function selectCapabilityFromRow(row) {
+  const id = row?.dataset.capabilityId;
+  if (!id || id === state.selectedCapabilityId) return;
+  navigateWithIssueGuard(() => {
+    state.selectedCapabilityId = id;
+    state.activeCapabilityRelationTab = "overview";
+    if (capabilityItemTypeById(id) === "capability_focus") ensureCapabilityProjectionForFocus(id);
+    renderCapabilities();
+    announceCapabilitySelection(id);
+  }, "其他安全能力");
+}
+
+function activateAppRouteButton(routeButton) {
+  const route = routeButton.dataset.appRoute;
+  if (deferIssueNavigation(() => activateAppRouteButton(routeButton), routeButton.textContent?.trim() || route)) return;
+  const dashboardIssueId = text(routeButton.dataset.dashboardIssueId).trim();
+  const settingsAnchor = text(routeButton.dataset.settingsAnchor).trim();
+  const environmentId = text(routeButton.dataset.environmentId).trim();
+  const environmentSegmentId = text(routeButton.dataset.environmentSegmentId).trim();
+  const environmentObjectId = text(routeButton.dataset.environmentObjectId).trim();
+  const environmentTargetTab = text(routeButton.dataset.environmentTargetTab).trim();
+  if (environmentId || environmentSegmentId || environmentObjectId) {
+    state.selectedEnvironmentId = environmentId || null;
+    state.selectedEnvironmentSegmentId = environmentSegmentId || null;
+    state.selectedEnvironmentObjectId = environmentObjectId || null;
+    if (environmentId) state.expandedEnvironmentIds.add(environmentId);
+    if (environmentSegmentId) state.expandedEnvironmentIds.add(environmentSegmentId);
+  }
+  activateRoute(route, {
+    workbenchIssueId: dashboardIssueId,
+    workbenchIssueStatus: routeButton.dataset.dashboardIssueStatus,
+    resetIssueFilters: Boolean(routeButton.closest("#overviewWorkspace, .workbench-prototype-card")),
+    environmentTab: environmentTargetTab,
+  });
+  if (settingsAnchor) {
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(settingsAnchor);
+      if (!target) return;
+      const scroller = target.closest(".system-settings-scroll");
+      if (scroller) {
+        const targetTop = scroller.scrollTop + target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        scroller.scrollTo({ top: Math.max(0, targetTop - 12), behavior: "smooth" });
+      } else {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      target.focus({ preventScroll: true });
+    });
+  }
+}
+
+function changeIssueFilters(changes, { clearCurrent = false, searchInput = null } = {}) {
+  const applyFilters = () => {
+    Object.assign(state, changes);
+    if (clearCurrent) state.workbenchSelectedIssueId = "";
+    state.workbenchSelectedIssueIds = new Set();
+    state.workbenchPendingDeleteIssueId = "";
+    state.workbenchIssueNotice = null;
+    if (searchInput) scheduleSearchHistoryCommit(searchInput, changes.workbenchIssueSearch);
+    renderWorkbench();
+    if (searchInput) requestAnimationFrame(() => {
+      const input = activeWorkbenchReviewPage()?.querySelector("[data-review-filter-control='search']");
+      if (!input || state.activeRoute !== "/workbench/annotations") return;
+      input.focus();
+      const end = text(input.value).length;
+      input.setSelectionRange?.(end, end);
+    });
+  };
+  if (!deferIssueNavigation(applyFilters, "新的筛选结果")) applyFilters();
+}
+
 function bindEvents() {
+  $("contentList")?.addEventListener("error", (event) => {
+    if (event.target.matches?.(".guide-slide-stage img")) showGuideImageFailure(event.target.closest(".guide-slide-stage"));
+  }, true);
+  $("contentList")?.addEventListener("click", (event) => {
+    if (event.target.closest("[data-guide-image-retry]")) selectContentSlide(state.selectedContentSlideIndex);
+  });
   window.addEventListener("message", handleMaturityModelGuideMessage);
   document.querySelectorAll(".module-tab").forEach((button) => {
     const label = button.querySelector("span:not(.nav-symbol)")?.textContent || button.textContent.trim();
@@ -12517,47 +12928,7 @@ function bindEvents() {
     ) return;
     event.preventDefault();
     event.stopPropagation();
-    const dashboardIssueId = text(routeButton.dataset.dashboardIssueId).trim();
-    const settingsAnchor = text(routeButton.dataset.settingsAnchor).trim();
-    const environmentId = text(routeButton.dataset.environmentId).trim();
-    const environmentSegmentId = text(routeButton.dataset.environmentSegmentId).trim();
-    const environmentObjectId = text(routeButton.dataset.environmentObjectId).trim();
-    const environmentTargetTab = text(routeButton.dataset.environmentTargetTab).trim();
-    if (environmentId || environmentSegmentId || environmentObjectId) {
-      state.selectedEnvironmentId = environmentId || null;
-      state.selectedEnvironmentSegmentId = environmentSegmentId || null;
-      state.selectedEnvironmentObjectId = environmentObjectId || null;
-      if (environmentId) state.expandedEnvironmentIds.add(environmentId);
-      if (environmentSegmentId) state.expandedEnvironmentIds.add(environmentSegmentId);
-    }
-    if (dashboardIssueId) {
-      state.workbenchIssueStatusFilter = "全部";
-      state.workbenchIssuePageFilter = "全部";
-      state.workbenchIssuePriorityFilter = "全部";
-      state.workbenchIssueSearch = "";
-      state.workbenchIssueSortKey = "updated";
-      state.workbenchIssueSortDirection = "desc";
-      state.workbenchSelectedIssueIds = new Set();
-      state.workbenchPendingDeleteIssueId = "";
-    }
-    activateRoute(routeButton.dataset.appRoute, {
-      ...(dashboardIssueId ? { workbenchIssueId: dashboardIssueId } : {}),
-      ...(environmentTargetTab ? { environmentTab: environmentTargetTab } : {}),
-    });
-    if (settingsAnchor) {
-      window.requestAnimationFrame(() => {
-        const target = document.getElementById(settingsAnchor);
-        if (!target) return;
-        const scroller = target.closest(".system-settings-scroll");
-        if (scroller) {
-          const targetTop = scroller.scrollTop + target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-          scroller.scrollTo({ top: Math.max(0, targetTop - 12), behavior: "smooth" });
-        } else {
-          target.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-        target.focus({ preventScroll: true });
-      });
-    }
+    activateAppRouteButton(routeButton);
   }, true);
   document.addEventListener("click", (event) => {
     document.querySelectorAll(".dashboard-overflow-menu[open]").forEach((menu) => {
@@ -12573,30 +12944,32 @@ function bindEvents() {
     menu.querySelector("summary")?.focus();
   });
   document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-user-notes-retry]")) {
+      if (issueWritePending() || state.userNotesLoadPromise) return;
+      state.workbenchIssueNotice = null;
+      ensureUserNotesLoaded({ force: true });
+      renderUserAnnotationDrawer({ preserveScroll: true });
+      if (state.activeView === "workbench" || state.activeView === "overview") renderActiveView();
+      return;
+    }
+    const reviewJump = event.target.closest("[data-review-jump]");
+    if (reviewJump && reviewJump.closest("#workbenchWorkspace")) {
+      revisitWorkbenchIssue(reviewJump.dataset.reviewJump);
+      return;
+    }
     const reviewFilterButton = event.target.closest("[data-review-filter]");
     if (reviewFilterButton && (reviewFilterButton.closest("#workbenchWorkspace") || reviewFilterButton.closest("#appPageHeader"))) {
       const filter = text(reviewFilterButton.dataset.reviewFilter).trim() || "全部";
-      if (filter === "高优先级") {
-        state.workbenchIssueStatusFilter = "全部";
-        state.workbenchIssuePriorityFilter = "高";
-      } else {
-        state.workbenchIssueStatusFilter = filter;
-        state.workbenchIssuePriorityFilter = "全部";
-      }
-      state.workbenchSelectedIssueId = "";
-      state.workbenchSelectedIssueIds = new Set();
-      state.workbenchPendingDeleteIssueId = "";
-      renderWorkbench();
+      changeIssueFilters({
+        workbenchIssueStatusFilter: filter === "高优先级" ? "全部" : filter,
+        workbenchIssuePriorityFilter: filter === "高优先级" ? "高" : "全部",
+      }, { clearCurrent: true });
       return;
     }
 
     const reviewScopeButton = event.target.closest(".workbench-review-scope-row");
     if (reviewScopeButton && reviewScopeButton.closest("#workbenchWorkspace")) {
-      state.workbenchIssuePageFilter = text(reviewScopeButton.dataset.reviewPageRoute || "全部").trim() || "全部";
-      state.workbenchSelectedIssueId = "";
-      state.workbenchSelectedIssueIds = new Set();
-      state.workbenchPendingDeleteIssueId = "";
-      renderWorkbench();
+      changeIssueFilters({ workbenchIssuePageFilter: text(reviewScopeButton.dataset.reviewPageRoute).trim() || "全部" }, { clearCurrent: true });
       return;
     }
 
@@ -12617,12 +12990,7 @@ function bindEvents() {
 
     const clearFiltersButton = event.target.closest("[data-review-clear-filters]");
     if (clearFiltersButton && clearFiltersButton.closest("#workbenchWorkspace")) {
-      state.workbenchIssueStatusFilter = "全部";
-      state.workbenchIssuePriorityFilter = "全部";
-      state.workbenchIssueSearch = "";
-      state.workbenchSelectedIssueIds = new Set();
-      state.workbenchPendingDeleteIssueId = "";
-      renderWorkbench();
+      changeIssueFilters({ workbenchIssueStatusFilter: "全部", workbenchIssuePriorityFilter: "全部", workbenchIssueSearch: "" });
       return;
     }
 
@@ -12698,8 +13066,7 @@ function bindEvents() {
   document.querySelectorAll(".module-tab").forEach((button) => {
     if (!button.dataset.view || button.dataset.appRoute) return;
     button.addEventListener("click", () => {
-      state.activeRoute = routeForCurrentState(button.dataset.view);
-      setActiveView(button.dataset.view);
+      activateRoute(routeForCurrentState(button.dataset.view));
     });
   });
   document.addEventListener("compositionstart", (event) => {
@@ -12896,6 +13263,7 @@ function bindEvents() {
   });
   document.addEventListener("input", (event) => {
     if (!event.target?.matches?.("[data-user-note-draft]")) return;
+    if (!state.annotationDraftTarget) captureNewIssueTarget(state.activeUserTarget);
     state.userAnnotationDraft = event.target.value;
   });
   document.addEventListener("input", (event) => {
@@ -12919,7 +13287,7 @@ function bindEvents() {
   document.addEventListener("submit", (event) => {
     if (!event.target?.matches?.("[data-user-note-form]")) return;
     event.preventDefault();
-    handleUserNoteCreate();
+    if (!state.pendingAnnotationAction && !issueWritePending()) handleUserNoteCreate();
   });
   document.addEventListener("change", (event) => {
     if (event.target?.matches?.("[data-review-select-all]") && event.target.closest("#workbenchWorkspace")) {
@@ -12928,7 +13296,7 @@ function bindEvents() {
         .map((checkbox) => text(checkbox.dataset.noteId).trim())
         .filter(Boolean);
       state.workbenchSelectedIssueIds = event.target.checked ? new Set(visibleIds) : new Set();
-      state.workbenchSelectedIssueId = "";
+      if (!state.workbenchIssueDraft) state.workbenchSelectedIssueId = "";
       state.workbenchPendingDeleteIssueId = "";
       renderWorkbench();
       return;
@@ -12940,11 +13308,8 @@ function bindEvents() {
     const filterControl = event.target?.closest?.("[data-review-filter-control]");
     if (filterControl && filterControl.closest("#workbenchWorkspace")) {
       const control = filterControl.dataset.reviewFilterControl;
-      if (control === "status") state.workbenchIssueStatusFilter = filterControl.value || "全部";
-      if (control === "priority") state.workbenchIssuePriorityFilter = filterControl.value || "全部";
-      state.workbenchSelectedIssueIds = new Set();
-      state.workbenchPendingDeleteIssueId = "";
-      renderWorkbench();
+      if (control === "status") changeIssueFilters({ workbenchIssueStatusFilter: filterControl.value || "全部" });
+      if (control === "priority") changeIssueFilters({ workbenchIssuePriorityFilter: filterControl.value || "全部" });
       return;
     }
     if (event.target?.closest?.("[data-review-inspector]") && event.target.closest("#workbenchWorkspace")) {
@@ -12959,16 +13324,7 @@ function bindEvents() {
     const filterControl = event.target?.closest?.("[data-review-filter-control='search']");
     if (filterControl && isComposingSearchInput(event)) return;
     if (filterControl && filterControl.closest("#workbenchWorkspace")) {
-      state.workbenchIssueSearch = filterControl.value || "";
-      scheduleSearchHistoryCommit(filterControl, filterControl.value);
-      renderWorkbench();
-      requestAnimationFrame(() => {
-        const input = activeWorkbenchReviewPage()?.querySelector("[data-review-filter-control='search']");
-        if (!input) return;
-        input.focus();
-        const end = text(input.value).length;
-        input.setSelectionRange?.(end, end);
-      });
+      changeIssueFilters({ workbenchIssueSearch: filterControl.value || "" }, { searchInput: filterControl });
       return;
     }
     if (!event.target?.closest?.("[data-review-inspector]") || !event.target.closest("#workbenchWorkspace")) return;
@@ -13009,43 +13365,26 @@ function bindEvents() {
       const id = toggle.dataset.treeToggleId;
       if (state.expandedCapabilityIds.has(id)) state.expandedCapabilityIds.delete(id);
       else state.expandedCapabilityIds.add(id);
-    renderCapabilities();
-    return;
-  }
-  const row = event.target.closest("[data-capability-id]");
-  if (!row) return;
-  const previousCapabilityId = state.selectedCapabilityId;
-  state.selectedCapabilityId = row.dataset.capabilityId;
-  if (previousCapabilityId !== state.selectedCapabilityId) state.activeCapabilityRelationTab = "overview";
-  const selectedType = capabilityItemTypeById(state.selectedCapabilityId);
-  if (selectedType === "capability_focus") {
-    ensureCapabilityProjectionForFocus(state.selectedCapabilityId);
-  }
-  renderCapabilities();
-  announceCapabilitySelection(state.selectedCapabilityId);
-});
-  $("detail")?.addEventListener("click", (event) => {
-  const retry = event.target.closest("[data-capability-load-retry]");
-  if (retry) {
-    const retryKey = retry.dataset.capabilityLoadRetry || "";
-    if (retryKey) state.capabilityProjectionLoadResults.delete(retryKey);
-    const selectedType = capabilityItemTypeById(state.selectedCapabilityId);
-    if (selectedType === "capability_focus" && retryKey.startsWith("capabilityProjection:")) {
-      ensureCapabilityProjectionForFocus(state.selectedCapabilityId);
-    } else {
-      ensureCapabilityWorkspaceViewForSelection(state.selectedCapabilityId);
+      renderCapabilities();
+      return;
     }
-    renderCapabilities();
-    return;
-  }
-  const row = event.target.closest("[data-capability-id]");
-  if (!row) return;
-  const previousCapabilityId = state.selectedCapabilityId;
-  state.selectedCapabilityId = row.dataset.capabilityId;
-  if (previousCapabilityId !== state.selectedCapabilityId) state.activeCapabilityRelationTab = "overview";
-  if (capabilityItemTypeById(state.selectedCapabilityId) === "capability_focus") ensureCapabilityProjectionForFocus(state.selectedCapabilityId);
-  renderCapabilities();
-  announceCapabilitySelection(state.selectedCapabilityId);
+    selectCapabilityFromRow(event.target.closest("[data-capability-id]"));
+  });
+  $("detail")?.addEventListener("click", (event) => {
+    const retry = event.target.closest("[data-capability-load-retry]");
+    if (retry) {
+      const retryKey = retry.dataset.capabilityLoadRetry || "";
+      if (retryKey) state.capabilityProjectionLoadResults.delete(retryKey);
+      const selectedType = capabilityItemTypeById(state.selectedCapabilityId);
+      if (selectedType === "capability_focus" && retryKey.startsWith("capabilityProjection:")) {
+        ensureCapabilityProjectionForFocus(state.selectedCapabilityId);
+      } else {
+        ensureCapabilityWorkspaceViewForSelection(state.selectedCapabilityId);
+      }
+      renderCapabilities();
+      return;
+    }
+    selectCapabilityFromRow(event.target.closest("[data-capability-id]"));
   });
   $("capabilityViewControls")?.addEventListener("keydown", (event) => {
     const activeTab = event.target?.closest?.(".relation-view-tab[role='tab']");
@@ -13066,15 +13405,21 @@ function bindEvents() {
   $("detail")?.addEventListener("change", (event) => {
     const tab = event.target.closest(".relation-view-radio");
     if (!tab) return;
-    state.activeCapabilityRelationTab = tab.value || "overview";
-    const activeLabel = document.querySelector(`#capabilityViewControls [for="capability-relation-tab-${state.activeCapabilityRelationTab}"]`)?.textContent?.trim();
-    persistWorkspaceState();
-    renderCapabilities();
-    requestAnimationFrame(() => {
-      const nextTab = document.querySelector(`#capabilityViewControls [for="capability-relation-tab-${state.activeCapabilityRelationTab}"]`);
-      nextTab?.focus({ preventScroll: true });
-      if (activeLabel) announceAppStatus(`已切换到${activeLabel}`);
-    });
+    const nextTabId = tab.value || "overview";
+    const selectTab = () => {
+      state.activeCapabilityRelationTab = nextTabId;
+      const activeLabel = document.querySelector(`#capabilityViewControls [for="capability-relation-tab-${state.activeCapabilityRelationTab}"]`)?.textContent?.trim();
+      persistWorkspaceState();
+      renderCapabilities();
+      requestAnimationFrame(() => {
+        const nextTab = document.querySelector(`#capabilityViewControls [for="capability-relation-tab-${state.activeCapabilityRelationTab}"]`);
+        nextTab?.focus({ preventScroll: true });
+        if (activeLabel) announceAppStatus(`已切换到${activeLabel}`);
+      });
+    };
+    if (deferIssueNavigation(selectTab, "其他关系页签")) {
+      document.querySelectorAll(".relation-view-radio").forEach((radio) => { radio.checked = radio.value === state.activeCapabilityRelationTab; });
+    } else selectTab();
   });
   $("detail")?.addEventListener("input", (event) => {
     const input = event.target.closest("[data-relation-filter]");
@@ -13150,19 +13495,23 @@ function bindEvents() {
     const segmentRow = event.target.closest("[data-environment-segment-id]");
     const environmentRow = event.target.closest("[data-environment-id]");
     if (objectRow || segmentRow || environmentRow) {
-      state.activeEnvironmentTab = objectRow ? "mapping" : event.target.closest(".environment-tab-panel-mapping") ? "mapping" : "topology";
-      state.selectedEnvironmentId = environmentRow?.dataset.environmentId || null;
-      state.selectedEnvironmentSegmentId = segmentRow?.dataset.environmentSegmentId || null;
-      state.selectedEnvironmentObjectId = objectRow?.dataset.environmentObjectId || null;
-      state.selectedEnvironmentRowId = null;
-      renderEnvironment({ preserveTreeScroll: true });
+      navigateWithIssueGuard(() => {
+        state.activeEnvironmentTab = objectRow ? "mapping" : event.target.closest(".environment-tab-panel-mapping") ? "mapping" : "topology";
+        state.selectedEnvironmentId = environmentRow?.dataset.environmentId || null;
+        state.selectedEnvironmentSegmentId = segmentRow?.dataset.environmentSegmentId || null;
+        state.selectedEnvironmentObjectId = objectRow?.dataset.environmentObjectId || null;
+        state.selectedEnvironmentRowId = null;
+        renderEnvironment({ preserveTreeScroll: true });
+      }, "其他环境对象");
       return;
     }
     const row = event.target.closest("[data-environment-row-id]");
     if (!row) return;
-    state.activeEnvironmentTab = "mapping";
-    state.selectedEnvironmentRowId = row.dataset.environmentRowId;
-    renderEnvironment({ preserveTreeScroll: true });
+    navigateWithIssueGuard(() => {
+      state.activeEnvironmentTab = "mapping";
+      state.selectedEnvironmentRowId = row.dataset.environmentRowId;
+      renderEnvironment({ preserveTreeScroll: true });
+    }, "其他环境行");
   });
   document.addEventListener("input", (event) => {
     if (event.target?.id !== "sourceSearchInput") return;
@@ -13196,7 +13545,25 @@ function bindEvents() {
     };
     requestAnnotationContextSwitch(switchMaintenancePage, button.textContent.trim() || "知识库页面");
   });
+  $("sourceDetail")?.addEventListener("toggle", (event) => {
+    if (!event.target.matches?.("[data-maintenance-evidence]") || !event.target.open) return;
+    const detail = state.maintenanceDetail;
+    if (detail?.evidence.status === "idle") readMaintenanceEvidence(detail);
+  }, true);
+  $("sourceDetail")?.addEventListener("click", (event) => {
+    if (event.target.closest("[data-maintenance-evidence-retry]")) readMaintenanceEvidence(state.maintenanceDetail);
+  });
   $("sourceList")?.addEventListener("click", (event) => {
+    const detail = event.target.closest("[data-maintenance-detail]");
+    if (detail) {
+      const id = detail.dataset.maintenanceDetail;
+      if (!id || detail.closest("[data-maintenance-id]")?.dataset.maintenanceId !== id) return;
+      navigateWithIssueGuard(() => {
+        state.selectedMaintenanceId = id;
+        renderMaintenance({ preserveTableScroll: true, detailId: id });
+      }, "对象详情");
+      return;
+    }
     const directoryAction = event.target.closest("[data-capability-directory-action]");
     if (directoryAction) {
       if (event.detail === 0) runCapabilityDirectoryAction(directoryAction.dataset.capabilityDirectoryAction);
@@ -13204,18 +13571,22 @@ function bindEvents() {
     }
     const tab = event.target.closest("[data-reference-tab]");
     if (tab && !tab.dataset.sourcePage) {
-      state.activeReferenceTab = tab.dataset.referenceTab;
-      restoreScopedSearch();
-      state.selectedMaintenanceId = null;
-      renderMaintenance();
+      navigateWithIssueGuard(() => {
+        state.activeReferenceTab = tab.dataset.referenceTab;
+        restoreScopedSearch();
+        state.selectedMaintenanceId = null;
+        renderMaintenance();
+      }, "其他参考页签");
       return;
     }
     if (event.target.closest("button, a, input, select, textarea, summary")) return;
     if (event.target.closest(".maintenance-count-bubble")) return;
     const row = event.target.closest("[data-maintenance-id]");
     if (!row) return;
-    state.selectedMaintenanceId = row.dataset.maintenanceId;
-    renderMaintenance({ preserveTableScroll: true });
+    navigateWithIssueGuard(() => {
+      state.selectedMaintenanceId = row.dataset.maintenanceId;
+      renderMaintenance({ preserveTableScroll: true });
+    }, "其他知识对象");
   });
   $("sourceList")?.addEventListener("mouseup", (event) => {
     const directoryAction = event.target.closest("[data-capability-directory-action]");
@@ -13226,10 +13597,12 @@ function bindEvents() {
     const frameworkId = event.detail?.frameworkId || state.activeStandardFramework;
     if (!tableId || state.activeMaintenancePage !== "standards") return;
     if (frameworkId && frameworkId !== state.activeStandardFramework) return;
-    state.activeStandardTableId = tableId;
-    restoreScopedSearch();
-    state.selectedMaintenanceId = null;
-    renderMaintenance();
+    navigateWithIssueGuard(() => {
+      state.activeStandardTableId = tableId;
+      restoreScopedSearch();
+      state.selectedMaintenanceId = null;
+      renderMaintenance();
+    }, "其他标准表");
   });
   document.addEventListener("pointerdown", (event) => {
     const handle = event.target.closest(".workspace-resizer");
@@ -13351,12 +13724,14 @@ function bindEvents() {
     }
     const noteJump = event.target.closest("[data-user-note-jump]");
     if (noteJump) {
-      jumpToUserNote(noteJump.dataset.userNoteJump);
+      const visit = () => jumpToUserNote(noteJump.dataset.userNoteJump);
+      if (!deferIssueNavigation(visit, "原对象")) visit();
       return;
     }
     const noteJumpRetry = event.target.closest("[data-annotation-jump-retry]");
     if (noteJumpRetry) {
-      jumpToUserNote(noteJumpRetry.dataset.annotationJumpRetry);
+      const retry = () => jumpToUserNote(noteJumpRetry.dataset.annotationJumpRetry);
+      if (!deferIssueNavigation(retry, "原对象")) retry();
       return;
     }
     const noteEditSave = event.target.closest("[data-user-note-edit-save]");
@@ -13366,6 +13741,16 @@ function bindEvents() {
     }
     if (event.target.closest("[data-user-note-edit-cancel]")) {
       handleUserNoteEditCancel();
+      return;
+    }
+    if (event.target.closest("[data-user-note-delete-cancel]")) {
+      state.userNoteDeleteId = "";
+      renderUserAnnotationDrawer({ preserveScroll: true });
+      return;
+    }
+    const confirmDelete = event.target.closest("[data-user-note-delete-confirm]");
+    if (confirmDelete) {
+      if (state.userNoteDeleteId === confirmDelete.dataset.userNoteDeleteConfirm) handleUserNoteDelete(state.userNoteDeleteId);
       return;
     }
     const noteDelete = event.target.closest("[data-user-note-delete]");
@@ -13389,9 +13774,11 @@ function bindEvents() {
     }
     const lifecycle = event.target.closest("[data-lifecycle-kind][data-lifecycle-id]");
     if (lifecycle) {
-      if (lifecycle.dataset.lifecycleKind === "dev") state.selectedDevProcessId = lifecycle.dataset.lifecycleId;
-      if (lifecycle.dataset.lifecycleKind === "data") state.selectedDataProcessId = lifecycle.dataset.lifecycleId;
-      renderLifecycle(lifecycle.dataset.lifecycleKind);
+      navigateWithIssueGuard(() => {
+        if (lifecycle.dataset.lifecycleKind === "dev") state.selectedDevProcessId = lifecycle.dataset.lifecycleId;
+        if (lifecycle.dataset.lifecycleKind === "data") state.selectedDataProcessId = lifecycle.dataset.lifecycleId;
+        renderLifecycle(lifecycle.dataset.lifecycleKind);
+      }, "其他生命周期阶段");
     }
     const environmentBasemapAction = event.target.closest("[data-environment-basemap-action]");
     if (environmentBasemapAction) {
@@ -13447,8 +13834,10 @@ function bindEvents() {
     }
     const modelingLanguageTab = event.target.closest("[data-modeling-language-tab]");
     if (modelingLanguageTab) {
-      state.activeModelingLanguageTab = modelingLanguageTab.dataset.modelingLanguageTab;
-      renderContent();
+      navigateWithIssueGuard(() => {
+        state.activeModelingLanguageTab = modelingLanguageTab.dataset.modelingLanguageTab;
+        renderContent();
+      }, "其他建模语言页签");
       return;
     }
     const maturityGuideAnchor = event.target.closest("[data-maturity-guide-anchor]");
@@ -13458,9 +13847,11 @@ function bindEvents() {
     }
     const environmentPageTab = event.target.closest("[data-environment-tab]");
     if (environmentPageTab) {
-      const nextEnvironmentTab = environmentPageTab.dataset.environmentTab;
-      state.activeEnvironmentTab = nextEnvironmentTab === "mapping" ? "mapping" : "topology";
-      renderEnvironment();
+      navigateWithIssueGuard(() => {
+        const nextEnvironmentTab = environmentPageTab.dataset.environmentTab;
+        state.activeEnvironmentTab = nextEnvironmentTab === "mapping" ? "mapping" : "topology";
+        renderEnvironment();
+      }, "其他环境页签");
       return;
     }
     const contentPage = event.target.closest("[data-content-page]");
@@ -13481,9 +13872,11 @@ function bindEvents() {
     }
     const content = event.target.closest("[data-content-id]");
     if (content) {
-      state.selectedContentId = content.dataset.contentId;
-      state.selectedContentSlideIndex = 0;
-      renderContent();
+      navigateWithIssueGuard(() => {
+        state.selectedContentId = content.dataset.contentId;
+        state.selectedContentSlideIndex = 0;
+        renderContent();
+      }, "其他指南");
     }
   });
   document.addEventListener("mouseleave", (event) => {
@@ -13510,14 +13903,11 @@ async function init() {
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
   await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
-  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
+  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
   mountAppShellComponents();
   setupAnnotationSurfaceObserver();
   bindEvents();
   const restoredState = readWorkspaceState();
-  const restoreRouteFromLocation = () => {
-    activateRoute(routeFromBrowserLocation(), { fromBrowser: true });
-  };
   window.addEventListener("hashchange", restoreRouteFromLocation);
   window.addEventListener("popstate", restoreRouteFromLocation);
   const browserRoute = routeFromBrowserLocation();

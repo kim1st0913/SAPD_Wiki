@@ -18,13 +18,13 @@
   }
 }`;
 
-  function pathRow(label, value, action = "") {
+  function pathRow(label, value, action, pending) {
     const displayValue = text(value).trim() || "未配置";
     return `
       <div class="system-settings-path-row">
         <dt>${escapeHtml(label)}</dt>
         <dd class="system-settings-code">${escapeHtml(displayValue)}</dd>
-        ${action ? `<button type="button" data-settings-path-action="${escapeHtml(action)}">更改路径</button>` : ""}
+        <button type="button" data-settings-path-action="${escapeHtml(action)}" ${pending ? "disabled" : ""}>${pending === action ? "选择中…" : "更改路径"}</button>
       </div>
     `;
   }
@@ -56,9 +56,9 @@
         <section class="system-settings-panel system-settings-storage" aria-labelledby="systemStorageTitle">
           <header class="system-settings-panel-heading"><div><span>FILES &amp; STORAGE</span><h2 id="systemStorageTitle">文件与存储</h2><p>路径变更会在重启 SAPD Wiki 后完整生效。</p></div></header>
           <dl class="system-settings-path-list">
-            ${pathRow("App 保存位置", settings.dataRoot, "dataRoot")}
-            ${pathRow("文件上传路径", settings.importDirectory, "importDirectory")}
-            ${pathRow("文件下载路径", settings.downloadDirectory, "downloadDirectory")}
+            ${pathRow("App 保存位置", settings.dataRoot, "dataRoot", model.pendingAction)}
+            ${pathRow("文件上传路径", settings.importDirectory, "importDirectory", model.pendingAction)}
+            ${pathRow("文件下载路径", settings.downloadDirectory, "downloadDirectory", model.pendingAction)}
           </dl>
         </section>
       </div>
@@ -72,7 +72,7 @@
       stopping: "停止中",
       stopped: "已停止",
       error: "需要处理",
-    }[value] || "状态不可用";
+    }[value] || "状态未知";
   }
 
   function errorPresentation(code) {
@@ -181,8 +181,38 @@
     };
   }
 
-  function renderConnections(mcp = {}) {
-    const connections = list(mcp.connections);
+  function readState(model, key, hasSnapshot) {
+    const read = model.mcpReadState?.[key] || {};
+    const error = text(read.error || (key === "service" ? model.mcpControlError : "")).trim();
+    let status = read.status || (model.loading ? "loading" : hasSnapshot ? "ready" : "idle");
+    if (error && status !== "loading") status = "error";
+    if (status === "ready" && !hasSnapshot) status = "unknown";
+    const fresh = status === "ready";
+    const loadedAt = read.loadedAt ? formatDateTime(read.loadedAt) : "";
+    const stale = !fresh && hasSnapshot && Boolean(loadedAt);
+    const label = { error: "读取失败", loading: "正在读取", idle: "尚未读取" }[status] || "状态未知";
+    const timestamp = loadedAt ? `${fresh ? "最近读取" : "上次成功读取"} ${loadedAt}${stale ? "，以下为上次快照" : ""}` : "";
+    return {
+      fresh, stale, label, status,
+      notice: [
+        status === "error" ? error || "读取失败，请重试。" : "",
+        timestamp,
+      ].filter(Boolean).join(" · "),
+    };
+  }
+
+  function readNotice(read) {
+    const retry = ["error", "unknown"].includes(read.status);
+    if (!read.notice && !retry) return "";
+    return `<div class="system-settings-actions" role="status">
+      <span>${escapeHtml(read.notice || "未取得有效状态。")}</span>
+      ${retry ? '<button type="button" data-settings-refresh>重新读取</button>' : ""}
+    </div>`;
+  }
+
+  function renderConnections(model) {
+    const read = readState(model, "connections", Array.isArray(model.mcp?.connections));
+    const connections = read.fresh || read.stale ? list(model.mcp?.connections) : [];
     const statusLabel = (value) => text(value) === "historical" ? "历史记录" : "已记录";
     return `
       <section id="mcpConnectionsPanel" class="system-settings-panel" data-settings-section="connections" aria-labelledby="mcpConnectionsTitle">
@@ -190,10 +220,11 @@
           <div>
             <span>CLIENT CONNECTIONS</span>
             <h2 id="mcpConnectionsTitle">客户端连接记录</h2>
-            <p>记录 MCP initialize 自报的名称、版本和连接时间；这些信息不代表软件身份，也不表示在线状态。</p>
+            <p>初始化成功后记录客户端自报的名称、版本和连接时间。记录不能证明软件身份或当前在线状态。</p>
           </div>
-          <b class="system-settings-state">${connections.length ? `已记录 ${connections.length} 个` : "尚无记录"}</b>
+          <b class="system-settings-state">${!read.fresh ? read.label : connections.length ? `已记录 ${connections.length} 个` : "尚无记录"}</b>
         </header>
+        ${readNotice(read)}
         ${connections.length
           ? `<div class="system-settings-table-scroll">
               <table class="system-settings-table" aria-label="客户端连接记录">
@@ -210,32 +241,43 @@
                 `).join("")}</tbody>
               </table>
             </div>`
-          : '<div class="system-settings-client-empty"><div><strong>尚无客户端连接记录</strong><span>客户端完成 MCP initialize 后，会在这里显示自报名称、版本和连接时间。</span></div></div>'}
+          : read.fresh ? '<div class="system-settings-client-empty"><div><strong>尚无客户端连接记录</strong><span>客户端成功初始化并提供身份信息后，记录将显示在这里。</span></div></div>' : ""}
       </section>
     `;
   }
 
-  function renderAudit(mcp = {}) {
-    const audit = mcp.audit || {};
-    const eventCount = Number.isInteger(Number(audit.event_count)) ? Number(audit.event_count) : 0;
-    const displayLimit = Number(audit.display_limit) || 30;
-    const recentEvents = list(audit.recent_events).slice(0, 10);
-    const page = Math.max(1, Number.parseInt(audit.page, 10) || 1);
-    const pageCount = Math.max(1, Number.parseInt(audit.page_count, 10) || 1);
-    const pageSize = Number(audit.page_size) || 10;
-    const displayedEventCount = Math.min(eventCount, displayLimit);
+  function auditState(model) {
+    const audit = model.mcp?.audit || {};
+    const complete = ["ready", "degraded", "disabled"].includes(audit.state) &&
+      Array.isArray(audit.recent_events) && Number.isInteger(audit.event_count) && audit.event_count >= 0;
+    const read = readState(model, "audit", complete);
+    if (!complete && audit.state === "unknown" && !model.mcpReadState?.audit) {
+      read.status = "unknown";
+      read.label = "状态未知";
+    }
+    const available = read.fresh || read.stale;
+    const meaningfulLimit = (n) => Number.isInteger(n) && n > 0;
+    const displayLimit = available && meaningfulLimit(audit.display_limit) ? audit.display_limit : null;
+    const pageSize = available && meaningfulLimit(audit.page_size) ? audit.page_size : null;
+    const automatic = available && typeof audit.auto_prune_audit === "boolean" ? audit.auto_prune_audit : null;
+    const hasThresholds = automatic && [audit.retention_days, audit.max_events, audit.retention_bytes].every(meaningfulLimit);
+    const retention = automatic === false ? "已关闭，历史记录不自动删除"
+      : hasThresholds ? `${audit.retention_days} 天、${audit.max_events.toLocaleString("zh-CN")} 条或 ${Number((audit.retention_bytes / 1048576).toFixed(3))} MB`
+      : automatic ? "已启用，清理阈值待核对" : "未知";
+    const pageRange = displayLimit && pageSize ? `最近 ${displayLimit} 条，每页读取 ${pageSize} 条并合并相似事件` : "未知";
+    return { audit, read, available, retention, pageRange, displayLimit, pageSize };
+  }
+
+  function renderAudit({ audit, read, available, retention, pageRange, displayLimit, pageSize }) {
+    const eventCount = available ? audit.event_count : null;
+    const recentEvents = available ? list(audit.recent_events).slice(0, pageSize || 10) : [];
+    const page = audit.page;
+    const pageCount = audit.page_count;
+    const paged = available && displayLimit && pageSize && Number.isInteger(page) && Number.isInteger(pageCount) && page >= 1 && page <= pageCount;
+    const displayedEventCount = paged ? Math.min(eventCount, displayLimit) : 0;
     const pageStart = displayedEventCount ? ((page - 1) * pageSize) + 1 : 0;
     const pageEnd = displayedEventCount ? Math.min(displayedEventCount, page * pageSize) : 0;
-    const retentionDays = Number(audit.retention_days) || 30;
-    const maxEvents = Number(audit.max_events) || 100;
-    const maxMegabytes = Math.max(1, Math.round((Number(audit.retention_bytes) || (20 * 1024 * 1024)) / 1024 / 1024));
-    const autoPruneAudit = audit.auto_prune_audit !== false;
-    const retentionSummary = autoPruneAudit
-      ? `${retentionDays} 天或 ${maxEvents.toLocaleString("zh-CN")} 条`
-      : "已关闭（历史记录不自动删除）";
-    const storageSummary = autoPruneAudit
-      ? `${maxMegabytes}MB · 独立控制库`
-      : `最多显示 ${displayLimit} 条 · 分页显示上限`;
+    const state = read.fresh ? { ready: "记录正常", degraded: "异常，需核对", disabled: "未启用" }[audit.state] : read.label;
     return `
       <section class="system-settings-panel" data-settings-section="audit" aria-labelledby="privacyAuditTitle">
         <header class="system-settings-panel-heading">
@@ -244,16 +286,17 @@
             <h2 id="privacyAuditTitle">审计记录</h2>
             <p>按时间查看客户端连接、只读工具调用和处理结果。</p>
           </div>
-          <b class="system-settings-state">${escapeHtml(audit.state === "ready" ? "记录正常" : audit.enabled === false ? "未启用" : "状态待检查")}</b>
+          <b class="system-settings-state">${escapeHtml(state)}</b>
         </header>
+        ${readNotice(read)}
         <dl class="system-settings-audit-grid">
-          <div><dt>已记录事件</dt><dd><strong>${escapeHtml(eventCount)}</strong> 条</dd></div>
-          <div><dt>最近事件</dt><dd>${escapeHtml(formatDateTime(audit.last_event_at))}</dd></div>
-          <div><dt>自动清理</dt><dd>${escapeHtml(retentionSummary)}</dd></div>
-          <div><dt>${autoPruneAudit ? "容量上限" : "页面范围"}</dt><dd>${escapeHtml(storageSummary)}</dd></div>
+          <div><dt>已记录事件</dt><dd><strong>${available ? escapeHtml(eventCount) + " 条" : "未知"}</strong></dd></div>
+          <div><dt>最近事件</dt><dd>${available ? escapeHtml(formatDateTime(audit.last_event_at)) : "未知"}</dd></div>
+          <div><dt>自动清理</dt><dd>${escapeHtml(retention)}</dd></div>
+          <div><dt>页面范围</dt><dd>${escapeHtml(pageRange)}</dd></div>
         </dl>
         <div class="system-settings-audit-events" aria-label="最近审计事件">
-          <div class="system-settings-audit-events-heading"><strong>最近记录</strong><span>每页读取 10 条原始记录 · 自动合并相似成功事件</span></div>
+          <div class="system-settings-audit-events-heading"><strong>最近记录</strong>${pageSize ? `<span>每页读取 ${escapeHtml(pageSize)} 条原始记录 · 自动合并相似成功事件</span>` : ""}</div>
           ${recentEvents.length
             ? `<div class="system-settings-audit-columns" aria-hidden="true"><span>时间</span><span>事件</span><span>记录内容</span><span>结果</span></div>
               <ol>${recentEvents.map((event) => {
@@ -270,28 +313,23 @@
                   <b class="system-settings-audit-result is-${escapeHtml(view.tone)}">${escapeHtml(view.result)}</b>
                 </li>`;
               }).join("")}</ol>`
-            : '<div class="system-settings-audit-empty">暂无审计记录。客户端完成连接或调用只读工具后，将在这里显示操作时间、工具和结果。</div>'}
-          <nav class="system-settings-audit-pagination" aria-label="审计记录分页">
+            : read.fresh && audit.state === "ready" && eventCount === 0
+              ? '<div class="system-settings-audit-empty">暂无审计记录。客户端完成连接或调用只读工具后，将在这里显示操作时间、工具和结果。</div>'
+              : read.fresh && eventCount > 0 ? '<div class="system-settings-audit-empty">未取得本页记录，请刷新状态。</div>' : ""}
+          ${paged && read.fresh ? `<nav class="system-settings-audit-pagination" aria-label="审计记录分页">
             <span>原始记录 ${escapeHtml(pageStart)}–${escapeHtml(pageEnd)}，本页合并为 ${escapeHtml(recentEvents.length)} 组${eventCount > displayedEventCount ? `（共存储 ${escapeHtml(eventCount)} 条）` : ""}</span>
             <div><button type="button" data-mcp-audit-page="${escapeHtml(page - 1)}" ${page <= 1 ? "disabled" : ""}>上一页</button><b>第 ${escapeHtml(page)} / ${escapeHtml(pageCount)} 页</b><button type="button" data-mcp-audit-page="${escapeHtml(page + 1)}" ${page >= pageCount ? "disabled" : ""}>下一页</button></div>
-          </nav>
+          </nav>` : ""}
         </div>
-        <p class="system-settings-panel-note" style="padding: 0 16px 16px;">记录客户端自报信息、连接、工具名称、返回数量、耗时和处理结果；不保存用户问题、搜索词、查询正文和知识正文。记录保存在独立 MCP 控制库，不进入用户业务数据库。</p>
+        <p class="system-settings-panel-note" style="padding: 0 16px 16px;">记录客户端自报信息、连接、工具名称、返回数量、耗时和处理结果。不保存用户问题、搜索词、查询正文和知识正文。记录保存在独立 MCP 控制库，不进入用户业务数据库。</p>
       </section>
     `;
   }
 
   function renderPrivacyAudit(model) {
-    const audit = model.mcp?.audit || {};
-    const retentionDays = Number(audit.retention_days) || 30;
-    const maxEvents = Number(audit.max_events) || 100;
-    const maxMegabytes = Math.max(1, Math.round((Number(audit.retention_bytes) || (20 * 1024 * 1024)) / 1024 / 1024));
-    const displayLimit = Number(audit.display_limit) || 30;
-    const autoPruneAudit = audit.auto_prune_audit !== false;
-    const storageTitle = autoPruneAudit ? "存储与自动清理" : "存储与历史保留";
-    const storagePolicy = autoPruneAudit
-      ? `<div><dt>三重上限</dt><dd>${escapeHtml(retentionDays)} 天、${escapeHtml(maxEvents)} 条或 ${escapeHtml(maxMegabytes)}MB</dd></div>`
-      : '<div><dt>自动清理</dt><dd>已关闭；历史记录不因时间、数量或容量自动删除</dd></div>';
+    const state = auditState(model);
+    const { read, retention, pageRange } = state;
+    const storageTitle = read.stale ? "存储策略（上次快照）" : "存储与保留策略";
     return `
       <div class="system-settings-ai system-settings-privacy-audit" data-settings-page="privacy-audit">
         <section class="system-settings-audit-policy-grid" data-settings-section="audit-policy" aria-label="隐私与审计策略">
@@ -302,12 +340,12 @@
           </dl></article>
           <article class="system-settings-panel system-settings-audit-policy"><span>STORAGE GOVERNANCE</span><h2>${storageTitle}</h2><dl>
             <div><dt>存储位置</dt><dd>独立 MCP 控制库，不进入用户业务数据库</dd></div>
-            ${storagePolicy}
-            <div><dt>页面范围</dt><dd>只查询最近 ${escapeHtml(displayLimit)} 条，每页读取 10 条并合并相似事件</dd></div>
+            <div><dt>自动清理</dt><dd>${escapeHtml(retention)}</dd></div>
+            <div><dt>页面范围</dt><dd>${escapeHtml(pageRange)}</dd></div>
           </dl></article>
         </section>
-        ${renderConnections(model.mcp || {})}
-        ${renderAudit(model.mcp || {})}
+        ${renderConnections(model)}
+        ${renderAudit(state)}
       </div>
     `;
   }
@@ -355,7 +393,10 @@
     const status = mcp.status || {};
     const settings = mcp.settings || {};
     const capabilities = settings.control_capabilities || {};
-    const serviceState = text(status.service_state || mcp.service_state || "stopped");
+    const snapshotState = text(status.service_state || mcp.service_state);
+    const read = readState(model, "service", ["ready", "stopped", "starting", "stopping", "error"].includes(snapshotState));
+    const serviceState = read.fresh ? snapshotState : "unknown";
+    const serviceLabel = read.fresh ? statusLabel(serviceState) : read.status === "error" ? "状态未知" : read.label;
     const running = serviceState === "ready";
     const transitioning = serviceState === "starting" || serviceState === "stopping";
     const errorState = serviceState === "error";
@@ -366,19 +407,20 @@
       <div class="system-settings-ai" data-settings-page="ai-integration">
         <section class="system-settings-panel system-settings-ai-overview" data-settings-section="mcp-service" aria-labelledby="aiOverviewTitle">
           <header class="system-settings-panel-heading">
-            <div><span>LOCAL MCP</span><h2 id="aiOverviewTitle">本地 MCP 服务</h2>${renderServiceMessage(serviceState, status.recoverable_error)}</div>
-            <b class="system-settings-state is-${running ? "ready" : errorState ? "error" : "idle"}">${escapeHtml(statusLabel(serviceState))}</b>
+            <div><span>LOCAL MCP</span><h2 id="aiOverviewTitle">本地 MCP 服务</h2>${read.fresh ? renderServiceMessage(serviceState, status.recoverable_error) : ""}</div>
+            <b class="system-settings-state is-${running ? "ready" : errorState || read.status === "error" ? "error" : "idle"}">${escapeHtml(serviceLabel)}</b>
           </header>
+          ${readNotice(read)}
           <dl class="system-settings-mcp-status-row">
-            <div><dt>服务状态</dt><dd class="${running ? "is-ready" : errorState ? "is-error" : ""}">${escapeHtml(statusLabel(serviceState))}</dd></div>
+            <div><dt>${read.stale ? "上次服务状态" : "服务状态"}</dt><dd class="${running ? "is-ready" : errorState ? "is-error" : ""}">${escapeHtml(read.stale ? statusLabel(snapshotState) : serviceLabel)}</dd></div>
             <div><dt>连接地址</dt><dd class="system-settings-code">${escapeHtml(configuredUrl)}</dd></div>
           </dl>
           <div class="system-settings-actions system-settings-mcp-primary-actions">
-            <button class="is-primary" type="button" data-mcp-settings-action="${action}" ${(pending || transitioning || capabilities.service_control === false) ? "disabled" : ""}>${escapeHtml(pending || transitioning ? "处理中…" : action === "stop" ? "停止 MCP" : action === "retry" ? "重试启动" : "启动 MCP")}</button>
+            ${read.fresh ? `<button class="is-primary" type="button" data-mcp-settings-action="${action}" ${(pending || transitioning || capabilities.service_control === false) ? "disabled" : ""}>${escapeHtml(pending || transitioning ? "处理中…" : action === "stop" ? "停止 MCP" : action === "retry" ? "重试启动" : "启动 MCP")}</button>` : ""}
           </div>
         </section>
         <section class="system-settings-panel system-settings-runtime-panel" data-settings-section="mcp-connection" aria-labelledby="mcpRuntimeTitle">
-          <header class="system-settings-panel-heading"><div><span>CONNECTION</span><h2 id="mcpRuntimeTitle">连接配置</h2><p>复制地址或 WorkBuddy 配置即可连接。</p></div></header>
+          <header class="system-settings-panel-heading"><div><span>CONNECTION</span><h2 id="mcpRuntimeTitle">连接配置</h2><p>仅限本机连接，免认证。启动服务后，复制地址或 WorkBuddy 配置即可连接。</p></div></header>
           <div class="system-settings-mcp-connection-grid">
             <div class="system-settings-mcp-connection-item">
               <span>HTTP Stream 地址</span>
@@ -396,8 +438,8 @@
             </div>
           </div>
         </section>
-        ${renderConnections(mcp)}
-        ${renderDiagnosticsAndErrors(model)}
+        ${renderConnections(model)}
+        ${read.fresh ? renderDiagnosticsAndErrors(model) : ""}
       </div>
     `;
   }

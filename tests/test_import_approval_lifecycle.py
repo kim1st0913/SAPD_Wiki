@@ -9,9 +9,14 @@ from contextlib import closing
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
+from sapd_wiki.candidates import ObjectCandidate, ParseResult, RelationCandidate, SourceRef, ValidationMessage
 from sapd_wiki.db import connect, run_migrations
-from sapd_wiki.exports import export_second_batch_summary
+from sapd_wiki.exports import (
+    _capability_standard_mapping_rows, _latest_xlsx_source_paths,
+    export_capability_workbench, export_items, export_second_batch_summary, export_shared_lookups,
+)
 from sapd_wiki.import_lifecycle import (
     ImportFinalizeError,
     finalize_import,
@@ -19,6 +24,10 @@ from sapd_wiki.import_lifecycle import (
 )
 from sapd_wiki.paths import DEFAULT_DB_PATH
 from sapd_wiki.loader import ImportApprovalError, approve_import
+from sapd_wiki.import_review import keep_manual, prepare_review
+from sapd_wiki.import_publication import validate_approved_job
+from sapd_wiki.source_files import register_source_file
+from sapd_wiki.staging import write_staging
 
 
 def file_hash(path: Path) -> str:
@@ -51,6 +60,14 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.assertEqual(file_hash(self.user_path), self.user_hash)
         self.temp.cleanup()
+
+    @staticmethod
+    def preview(connection, job_id):
+        preview = prepare_review(connection, job_id, ["Sheet1"], [])
+        connection.execute(
+            "UPDATE import_jobs SET summary_json=json_set(summary_json, '$.stage_summary.review_preview', json(?)) WHERE id=?",
+            (json.dumps(preview), job_id),
+        )
 
     def create_job(
         self,
@@ -109,6 +126,8 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
                         ),
                     ),
                 )
+            if status == "reviewing" and with_item:
+                self.preview(connection, job_id)
         return job_id
 
     def create_stable_identity_job(self) -> str:
@@ -200,6 +219,7 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
                     ),
                 ),
             )
+            self.preview(connection, job_id)
         return job_id
 
     def table_counts(self) -> dict[str, int]:
@@ -451,6 +471,7 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
                 """,
                 (self.source_file_id, self.user_hash),
             )
+            self.preview(connection, job_id)
             connection.commit()
             summary = approve_import(connection, job_id)
             item = connection.execute(
@@ -510,8 +531,10 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
                     "test_type::missing::Missing endpoint",
                 ),
             )
+            self.preview(connection, job_id)
             connection.commit()
-            summary = approve_import(connection, job_id)
+            with self.assertRaisesRegex(ImportApprovalError, "UNRESOLVED_ENDPOINT"):
+                approve_import(connection, job_id)
             relation = connection.execute(
                 "SELECT id FROM knowledge_relations WHERE id = 'existing-relation'"
             ).fetchone()
@@ -526,8 +549,9 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
                 (job_id,),
             ).fetchone()
 
-        self.assertEqual(summary.relations_deleted, 0)
-        self.assertIn("本次导入存在未解析关系，已跳过旧关系自动删除。", summary.warnings)
+        self.assertEqual(self.job_status(job_id), "reviewing")
+        self.assertEqual(self.table_counts()["knowledge_items"], 1)
+        self.assertEqual(self.table_counts()["change_logs"], 0)
         self.assertIsNotNone(relation)
         self.assertIsNotNone(source_ref)
         self.assertEqual(decision["decision"], "needs_fix")
@@ -707,6 +731,344 @@ class ImportApprovalLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "NO_APPROVED_IMPORT_JOB"):
                 export_second_batch_summary(connection, output_path=output)
         self.assertFalse(output.parent.exists())
+
+
+class ImportReviewGuardTests(unittest.TestCase):
+    """OI-203. Independent synthetic versions of the j1–j8 counterexamples."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="sapd-review-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        database = self.root / "base.sqlite3"
+        run_migrations(database)
+        self.conn = connect(database)
+        self.addCleanup(self.conn.close)
+        self.conn.execute(
+            """INSERT INTO source_files(id,file_name,file_type,file_path,file_hash,usage_policy)
+               VALUES ('s','test.xlsx','xlsx','test.xlsx','hash','import_source')"""
+        )
+
+    def stage(self, job, *, title="服务", relation=False, missing=False, level=None, empty=False, sheet="Sheet1"):
+        left = ObjectCandidate("security_technical_service", title, "S1", sources=[SourceRef(sheet, 1)])
+        right = ObjectCandidate("capability_focus", "关注点", "F1", sources=[SourceRef(sheet, 2)])
+        edges = [RelationCandidate(left.key, "missing::target" if missing else right.key,
+                                   "supports_focus", "服务关联", sources=[SourceRef(sheet, 3)])]
+        result = ParseResult(
+            objects=[] if empty else [left, right],
+            relations=edges if relation or missing else [],
+            validations=[ValidationMessage(level, sheet, 1, "合成校验")] if level else [],
+        )
+        self.conn.execute(
+            """INSERT OR IGNORE INTO import_jobs(id,source_file_id,job_type,status)
+               VALUES (?,'s','reimport','reviewing')""", (job,),
+        )
+        summary = write_staging(self.conn, job, result, selected_sheets=[sheet])
+        self.conn.commit()
+        return summary.review_preview
+
+    def formal(self):
+        return {
+            table: [tuple(row) for row in self.conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("knowledge_items", "knowledge_relations", "source_references", "change_logs")
+        }
+
+    def blocked(self, job, code):
+        self.conn.commit()
+        original = self.formal()
+        with self.assertRaisesRegex(ImportApprovalError, code):
+            approve_import(self.conn, job)
+        self.assertEqual(original, self.formal())
+        self.assertEqual(self.conn.execute("SELECT status FROM import_jobs WHERE id=?", (job,)).fetchone()[0],
+                         "reviewing")
+        decisions = self.conn.execute("SELECT decision FROM review_decisions WHERE import_job_id=?", (job,))
+        self.assertEqual({r["decision"] for r in decisions}, {"needs_fix"})
+
+    def test_j1_j2_preserve_manual_object_and_require_explicit_bound_decision(self):
+        self.stage("j1", title="原始名称")
+        self.assertEqual(approve_import(self.conn, "j1").items_created, 2)
+        self.conn.execute(
+            """UPDATE knowledge_items SET title='人工裁定',
+               metadata_json=json_set(metadata_json,'$.manual_protected',1) WHERE code='S1'"""
+        )
+        preview = self.stage("j2", title="导入新名称")
+        self.blocked("j2", "MANUAL_PROTECTED")
+        target = preview["issues"][0]
+        self.assertEqual(target["before"]["title"], "人工裁定")
+        self.assertEqual(target["proposed"]["title"], "导入新名称")
+        details = dict(staging_id=target["staging_id"], reviewer="资料负责人", reason="保留已复核原值")
+        with self.assertRaisesRegex(ImportApprovalError, "IMPORT_PREVIEW_DRIFT"):
+            keep_manual(self.conn, "j2", preview_digest="old", **details)
+        keep_manual(self.conn, "j2", preview_digest=preview["digest"], **details)
+        approve_import(self.conn, "j2")
+        item = self.conn.execute("SELECT title,metadata_json FROM knowledge_items WHERE code='S1'").fetchone()
+        self.assertEqual(item["title"], "人工裁定")
+        self.assertEqual(json.loads(item["metadata_json"])["manual_protected"], 1)
+        validate_approved_job(self.conn, "j2")
+
+    def test_j3_j4_j5_blocking_error_missing_or_both_never_partially_approve(self):
+        for name, level, missing, reason in (
+            ("j3", "blocking", False, "VALIDATION_ERROR"), ("error", "error", False, "VALIDATION_ERROR"),
+            ("j4", None, True, "UNRESOLVED_ENDPOINT"), ("j5", "blocking", True, "UNRESOLVED_ENDPOINT"),
+        ):
+            with self.subTest(job=name):
+                self.stage(name, level=level, missing=missing)
+                self.blocked(name, reason)
+        self.stage("j4", relation=True, level="warning")
+        self.assertEqual(approve_import(self.conn, "j4").relations_created, 1)
+        validate_approved_job(self.conn, "j4")
+
+    def test_j6_j7_j8_protect_relation_and_its_only_source_across_cleanup(self):
+        self.stage("j6", relation=True)
+        self.assertEqual(approve_import(self.conn, "j6").relations_created, 1)
+        self.conn.execute(
+            """UPDATE knowledge_relations SET relation_label='手工校定关系',
+               metadata_json=json_set(metadata_json,'$.manual_protected',1)"""
+        )
+        self.stage("j7", relation=True)
+        self.conn.execute("UPDATE knowledge_items SET title='暂存后人工更新' WHERE code='S1'")
+        self.blocked("j7", "PREVIEW_DRIFT")
+        preview = self.stage("j8")
+        self.blocked("j8", "MANUAL_PROTECTED")
+        self.assertEqual(preview["issues"][0]["action"], "delete")
+        keep_manual(self.conn, "j8", staging_id=preview["issues"][0]["staging_id"],
+                    preview_digest=preview["digest"], reviewer="负责人", reason="保留人工关系")
+        self.assertEqual(approve_import(self.conn, "j8").relations_deleted, 0)
+        self.assertEqual(self.conn.execute("SELECT relation_label FROM knowledge_relations").fetchone()[0], "手工校定关系")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM source_references WHERE target_type='relation'").fetchone()[0], 1)
+        self.stage("j8-next")
+        self.blocked("j8-next", "MANUAL_PROTECTED")
+
+    def test_retained_endpoint_and_relation_no_longer_count_as_unresolved_retirements(self):
+        self.stage("seed", relation=True)
+        approve_import(self.conn, "seed")
+        self.conn.execute("UPDATE knowledge_items SET metadata_json=json_set(metadata_json,'$.manual_edit',1)")
+        self.conn.execute("UPDATE knowledge_relations SET confidence='manual'")
+        preview = self.stage("withdraw", empty=True)
+        self.blocked("withdraw", "MANUAL_PROTECTED")
+        before = self.formal()
+        for issue in preview["issues"]:
+            keep_manual(self.conn, "withdraw", staging_id=issue["staging_id"], preview_digest=preview["digest"],
+                        reviewer="审查人", reason="确认保留对象和关系")
+        approve_import(self.conn, "withdraw")
+        self.assertEqual(before, self.formal())
+        validate_approved_job(self.conn, "withdraw")
+
+    def test_preview_drift_for_same_key_concurrent_insert_evidence_and_staging(self):
+        self.stage("first", relation=True)
+        self.stage("second", relation=True)
+        approve_import(self.conn, "first")
+        self.blocked("second", "PREVIEW_DRIFT")
+        self.stage("withdraw", empty=True)
+        self.conn.execute("UPDATE source_references SET raw_value='人工复核来源' WHERE target_type='relation'")
+        self.blocked("withdraw", "PREVIEW_DRIFT")
+        self.stage("changed")
+        self.conn.execute("UPDATE staging_items SET title='改写候选' WHERE import_job_id='changed'")
+        self.blocked("changed", "PREVIEW_DRIFT")
+        self.stage("legacy")
+        self.conn.execute("UPDATE import_jobs SET summary_json='{}' WHERE id='legacy'")
+        self.blocked("legacy", "PREVIEW_REQUIRED")
+
+    def test_delete_and_update_audit_include_exact_before_after_and_sources(self):
+        self.stage("initial", relation=True)
+        approve_import(self.conn, "initial")
+        self.stage("repeat", title="变更", relation=True)
+        approve_import(self.conn, "repeat")
+        updates = self.conn.execute("SELECT * FROM change_logs WHERE import_job_id='repeat'").fetchall()
+        self.assertEqual(len(updates), 3)
+        for row in updates:
+            self.assertEqual(row["change_type"], "update")
+            self.assertTrue(json.loads(row["before_json"])["sources"])
+            self.assertTrue(json.loads(row["after_json"])["sources"])
+        self.stage("retire", empty=True)
+        result = approve_import(self.conn, "retire")
+        self.assertEqual((result.items_deprecated, result.relations_deleted), (2, 1))
+        deletion = self.conn.execute(
+            "SELECT * FROM change_logs WHERE import_job_id='retire' AND target_type='relation'"
+        ).fetchone()
+        self.assertIsNone(deletion["after_json"])
+        self.assertEqual(json.loads(deletion["before_json"])["sources"][0]["source_row"], 3)
+
+    def test_export_only_uses_approved_inputs_and_preserves_previous_files(self):
+        self.stage("approved", relation=True)
+        approve_import(self.conn, "approved")
+        self.stage("unrelated", level="blocking")
+        output = self.root / "lookup.json"
+        export_shared_lookups(self.conn, output_path=output)
+        verified = output.read_bytes()
+        self.conn.execute(
+            """UPDATE import_jobs SET summary_json=json_set(summary_json,
+               '$.stage_summary.validations',json('[{"level":"blocking"}]')) WHERE id='approved'"""
+        )
+        with self.assertRaisesRegex(ValueError, "IMPORT_PUBLICATION_BLOCKED"):
+            export_shared_lookups(self.conn, output_path=output)
+        self.assertEqual(output.read_bytes(), verified)
+
+    def test_registered_bytes_job_error_and_scope_drift_stop_approval(self):
+        source = self.root / "candidate.xlsx"
+        source.write_bytes(b"verified synthetic file")
+        self.conn.execute("UPDATE source_files SET file_path=?, file_hash=?", (str(source), file_hash(source)))
+        self.stage("edited")
+        source.write_bytes(b"edited after staging")
+        self.blocked("edited", "SOURCE_MISMATCH")
+        source.write_bytes(b"verified synthetic file")
+        self.stage("error")
+        self.conn.execute("UPDATE import_jobs SET error_json='[1]' WHERE id='error'")
+        self.blocked("error", "IMPORT_JOB_ERROR")
+        self.stage("scope")
+        self.conn.execute(
+            """UPDATE import_jobs SET summary_json=json_set(summary_json,'$.selected_sheets',json('["Other"]'))
+               WHERE id='scope'"""
+        )
+        self.blocked("scope", "PREVIEW_DRIFT")
+
+    def test_raw_workbook_is_restricted_to_approved_sheet_and_bytes(self):
+        source = self.root / "input.xlsx"
+        source.write_bytes(b"sheet fixture")
+        self.conn.execute("UPDATE source_files SET file_path=?, file_hash=?", (str(source), file_hash(source)))
+        self.stage("scope")
+        approve_import(self.conn, "scope")
+        self.assertEqual(_latest_xlsx_source_paths(self.conn, "Other"), [])
+        self.assertEqual(_latest_xlsx_source_paths(self.conn, "Sheet1"), [source])
+        source.write_bytes(b"unpublished edit")
+        with self.assertRaisesRegex(ValueError, "source hash changed"):
+            _latest_xlsx_source_paths(self.conn, "Sheet1")
+        with patch("sapd_wiki.exports.STANDARD_MAPPING_WORKBOOK", source):
+            with self.assertRaisesRegex(ValueError, "no matching approved version"):
+                _capability_standard_mapping_rows(self.conn)
+
+    def test_standard_mapping_requires_matching_approved_control_not_just_sibling_sheet(self):
+        from openpyxl import Workbook
+
+        source = self.root / "standard.xlsx"
+        destination = self.root / "capability-workbench.json"
+        focus_a, focus_b = "T-AA.AA-01", "T-AA.AA-02"
+        directory, iso = "安全能力目录", "27001-2022"
+
+        def workbook(focus):
+            book = Workbook()
+            book.active.title = directory
+            book.create_sheet(iso).cell(4, 11, focus)
+            sheet = book.create_sheet("安全能力-网络安全制度、框架映射")
+            sheet.cell(5, 5, focus)
+            sheet.cell(5, 7, "5.1")
+            book.save(source)
+            book.close()
+
+        def approve(job, sheets, focus):
+            owner = register_source_file(self.conn, source)
+            self.conn.execute(
+                """INSERT INTO import_jobs(id,source_file_id,job_type,status)
+                   VALUES (?,?,'reimport','reviewing')""", (job, owner.id),
+            )
+            objects = []
+            if directory in sheets:
+                objects.extend(ObjectCandidate("capability_focus", code, code, sources=[SourceRef(directory, index)])
+                               for index, code in enumerate((focus_a, focus_b), 4))
+            if iso in sheets:
+                objects.append(ObjectCandidate(
+                    "standard_control", "合成控制项", "ISO-IEC-27001-2022-5.1", sources=[SourceRef(iso, 4)],
+                    metadata={"framework_code": "ISO-IEC-27001-2022", "original_control_id": "5.1",
+                              "related_capability_focus": focus},
+                ))
+            write_staging(self.conn, job, ParseResult(objects=objects), selected_sheets=sheets)
+            self.conn.commit()
+            approve_import(self.conn, job)
+
+        workbook(focus_a)
+        approve("original", [directory, iso], focus_a)
+        focuses = [dict(row) for row in self.conn.execute(
+            "SELECT id,code,title FROM knowledge_items WHERE type='capability_focus' ORDER BY code"
+        )]
+        tree = {"categories": [{"id": "c", "domains": [{"id": "d", "capabilities": [
+            {"id": "cap", "focuses": focuses}
+        ]}]}]}
+        tree_path = self.root / "capability-tree.json"
+        tree_path.write_text(json.dumps(tree))
+
+        def export():
+            export_capability_workbench(self.conn, output_path=destination)
+            return [row["sourceId"] for row in json.loads(destination.read_text())["relations"]
+                    if row["type"] == "maps_to_standard"]
+
+        with patch("sapd_wiki.exports.STANDARD_MAPPING_WORKBOOK", source), patch(
+            "sapd_wiki.exports.FRONTEND_DATA_DIR", self.root
+        ):
+            self.assertEqual(export(), [focuses[0]["id"]])
+            original = destination.read_bytes()
+            workbook(focus_b)
+            approve("sibling-only", [directory], focus_b)
+            with self.assertRaisesRegex(ValueError, "STANDARD_MAPPING_SCOPE_MISMATCH"):
+                export()
+            self.assertEqual(destination.read_bytes(), original)
+            approve("control-reviewed", [iso], focus_b)
+            self.assertEqual(export(), [focuses[1]["id"]])
+            approved = destination.read_bytes()
+            focuses[1]["id"] = "stale-id"
+            tree_path.write_text(json.dumps(tree))
+            with self.assertRaisesRegex(ValueError, "STANDARD_MAPPING_SCOPE_MISMATCH"):
+                export()
+            self.assertEqual(destination.read_bytes(), approved)
+
+    def test_publication_rechecks_legacy_dependencies_and_new_finalized_receipts(self):
+        self.stage("legacy", missing=True)
+        self.conn.execute("UPDATE import_jobs SET status='approved',summary_json='{}' WHERE id='legacy'")
+        with self.assertRaisesRegex(ValueError, "unresolved legacy relation"):
+            validate_approved_job(self.conn, "legacy")
+        self.stage("approved", relation=True)
+        approve_import(self.conn, "approved")
+        self.conn.execute("DELETE FROM knowledge_relations")
+        with self.assertRaisesRegex(ValueError, "unresolved relation"):
+            validate_approved_job(self.conn, "approved")
+
+    def test_recheck_approval_for_last_item_withdrawal_before_empty_export(self):
+        self.stage("old", relation=True)
+        approve_import(self.conn, "old")
+        self.stage("empty", empty=True)
+        approve_import(self.conn, "empty")
+        self.conn.execute("UPDATE import_jobs SET error_json='[1]' WHERE id='empty'")
+        target = self.root / "empty.json"
+        with self.assertRaisesRegex(ValueError, "unresolved import errors"):
+            export_shared_lookups(self.conn, output_path=target)
+        self.assertFalse(target.exists())
+
+    def test_review_override_without_explicit_preservation_cannot_authorize_a_write(self):
+        self.stage("initial")
+        approve_import(self.conn, "initial")
+        self.conn.execute("UPDATE knowledge_items SET metadata_json=json_set(metadata_json,'$.manual_override',1)")
+        self.stage("protected")
+        self.conn.execute(
+            """INSERT INTO review_decisions(id,import_job_id,staging_type,staging_id,decision,note)
+               SELECT 'unauthorized','protected','item',id,'approve','auto'
+               FROM staging_items WHERE import_job_id='protected' LIMIT 1"""
+        )
+        self.conn.commit()
+        original = self.formal()
+        with self.assertRaisesRegex(ImportApprovalError, "UNRESOLVED_DECISION"):
+            approve_import(self.conn, "protected")
+        self.assertEqual(original, self.formal())
+
+    def test_multifile_export_rolls_back_if_second_replace_fails(self):
+        import os
+        self.stage("approved")
+        approve_import(self.conn, "approved")
+        original = {"knowledge-items.json": b"old-json", "knowledge-items.csv": b"old-csv"}
+        for name, value in original.items():
+            (self.root / name).write_bytes(value)
+        replace = os.replace
+        count = 0
+
+        def fail_once(source, dest):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError("synthetic promotion failure")
+            replace(source, dest)
+
+        with patch("sapd_wiki.exports.os.replace", side_effect=fail_once):
+            with self.assertRaisesRegex(OSError, "synthetic promotion"):
+                export_items(self.conn, output_dir=self.root)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in original}, original)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@
           code: "",
           meta: `${segment.objectCount ?? utils.list(segment.objects).length} 对象`,
           hasChildren: utils.list(segment.objects).length > 0,
-          environmentId: segment.environmentId || environment.id,
+          environmentId: environment.id,
           segmentId: segment.id,
         };
         const objectRows = utils.list(segment.objects).map((object) => ({
@@ -46,7 +46,8 @@
           code: "",
           meta: `作用域 ${object.scopeCount ?? 0} / 服务 ${object.serviceCount ?? 0} / 模块/措施 ${object.moduleCount ?? 0}`,
           hasChildren: false,
-          environmentId: object.environmentId || environment.id,
+          environmentId: environment.id,
+          segmentId: segment.id,
           objectId: object.id,
         }));
         return [segmentRow, ...objectRows];
@@ -57,15 +58,10 @@
 
   function visibleRows(rows, expandedIds, search) {
     if (String(search || "").trim()) return rows;
-    const rowById = new Map(rows.map((row) => [row.id, row]));
-    return rows.filter((row) => {
-      let parentId = row.parentId;
-      while (parentId) {
-        if (!expandedIds.has(parentId)) return false;
-        parentId = rowById.get(parentId)?.parentId || "";
-      }
-      return true;
-    });
+    return rows.filter((row) =>
+      row.level === "environment" ||
+      (expandedIds.has(row.environmentId) && (row.level === "segment" || expandedIds.has(row.segmentId))),
+    );
   }
 
   function dataAttrs(row) {
@@ -114,8 +110,8 @@
       .map((row) => {
         const active =
           (row.level === "environment" && row.environmentId === selectedEnvironmentId && !selectedSegmentId && !selectedObjectId) ||
-          (row.level === "segment" && row.segmentId === selectedSegmentId && !selectedObjectId) ||
-          (row.level === "object" && row.objectId === selectedObjectId);
+          (row.level === "segment" && row.environmentId === selectedEnvironmentId && row.segmentId === selectedSegmentId && !selectedObjectId) ||
+          (row.level === "object" && row.environmentId === selectedEnvironmentId && row.segmentId === selectedSegmentId && row.objectId === selectedObjectId);
         const expandedText = row.hasChildren ? (expanded.has(row.id) ? "▾" : "▸") : "";
         const ariaExpanded = row.hasChildren ? ` aria-expanded="${expanded.has(row.id) ? "true" : "false"}"` : "";
         return `

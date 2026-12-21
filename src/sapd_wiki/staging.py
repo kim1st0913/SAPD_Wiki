@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .candidates import ObjectCandidate, ParseResult, RelationCandidate
+from .import_review import prepare_review
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class StageSummary:
     validations: list[dict[str, Any]]
     object_counts: dict[str, int]
     relation_counts: dict[str, int]
+    review_preview: dict[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +33,7 @@ class StageSummary:
             "validations": self.validations,
             "object_counts": self.object_counts,
             "relation_counts": self.relation_counts,
+            "review_preview": self.review_preview,
         }
 
 
@@ -105,7 +108,16 @@ def _match_item(conn: sqlite3.Connection, obj: ObjectCandidate) -> str | None:
     return row["id"] if row else None
 
 
-def write_staging(conn: sqlite3.Connection, import_job_id: str, result: ParseResult) -> StageSummary:
+def write_staging(
+    conn: sqlite3.Connection,
+    import_job_id: str,
+    result: ParseResult,
+    *,
+    selected_sheets: list[str] | None = None,
+) -> StageSummary:
+    job = conn.execute("SELECT status, summary_json FROM import_jobs WHERE id=?", (import_job_id,)).fetchone()
+    if not job or job["status"] != "reviewing":
+        raise ValueError("IMPORT_NOT_REVIEWING: only reviewing jobs can be staged")
     objects = _merge_objects(result.objects)
     relations = _merge_relations(result.relations)
     object_counts: Counter[str] = Counter()
@@ -183,7 +195,7 @@ def write_staging(conn: sqlite3.Connection, import_job_id: str, result: ParseRes
         relation_counts[rel.relation_type] += 1
 
     validations = [validation.to_dict() for validation in result.validations]
-    return StageSummary(
+    summary = StageSummary(
         import_job_id=import_job_id,
         objects_total=len(result.objects),
         objects_staged=len(objects),
@@ -192,4 +204,9 @@ def write_staging(conn: sqlite3.Connection, import_job_id: str, result: ParseRes
         validations=validations,
         object_counts=dict(sorted(object_counts.items())),
         relation_counts=dict(sorted(relation_counts.items())),
+        review_preview=prepare_review(conn, import_job_id, selected_sheets, validations),
     )
+    payload = json.loads(job["summary_json"] or "{}")
+    payload.update(stage_summary=summary.to_dict(), selected_sheets=summary.review_preview["selected_sheets"])
+    conn.execute("UPDATE import_jobs SET summary_json=? WHERE id=?", (_json(payload), import_job_id))
+    return summary

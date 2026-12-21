@@ -244,14 +244,13 @@ if (
     "activeUserNoteForCurrentPage",
     "markActiveAnnotationTargetFromState",
     "const jumpToken = ++state.annotationJumpToken;",
-    "const isCurrentJump = () => jumpToken === state.annotationJumpToken;",
+    "const isCurrentJump = () => jumpToken === state.annotationJumpToken && state.activeRoute === destination.route;",
     "annotationJumpFailureForCurrentPage",
     "restoreEnvironmentContextFromNote(note)",
     "environmentAnnotationSelectionForNote",
-    "environmentAnnotationObjectSelections",
-    "environment_scope_tree",
-    "scope_mappings",
-    "environmentObjectServicesForAnnotation",
+    "resolveEnvironmentSelection",
+    "environmentSelectionForObjectId(ctx.object_id, ctx.environment_id, ctx.segment_id)",
+    "noteMatchesBranch(note, node)",
   ]) ||
   jumpToUserNoteBody.includes("clearActiveAnchor") ||
   jumpToUserNoteBody.includes("clear-active-after-jump")
@@ -731,7 +730,9 @@ if (
     "contentSlideUserTarget(row, activeSlide, activeIndex)",
     "contentSlideUserTarget(row, slide, index)",
     "restoreGuideSlideContextFromNote(note)",
-    "state.selectedContentSlideIndex = slideTarget.slideIndex",
+    "state.selectedContentSlideIndex = location.index",
+    "slides.filter((slide) => slide.pageNumber === target.pageNumber)",
+    "if (matches.length !== 1) return null;",
     "data-annotation-target-ref",
     "security_guide_slide",
   ])
@@ -752,7 +753,7 @@ if (
     'view === "dev-lifecycle"',
     'view === "data-lifecycle"',
     "function lifecycleAnnotationProcessIdForNote",
-    "function lifecycleAnnotationProcessMatchScore",
+    "rows.filter((row) => text(row.id).trim() === preferred).length === 1",
     "function lifecycleSearchIncludesProcess",
     "function lifecycleUserTarget",
     "setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, \"dev\")",

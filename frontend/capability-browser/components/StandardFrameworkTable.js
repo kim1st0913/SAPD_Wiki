@@ -455,14 +455,17 @@
         const rowId = cellValue(row.id).trim();
         const rowCode = standardRowCode(row);
         const rowTargetRef = standardRowTargetRef(activeFrameworkId, tableId, row);
+        const detailButton = rowTargetRef
+          ? `<button type="button" class="maintenance-count-bubble" data-maintenance-detail="${utils.escapeHtml(rowId)}" data-framework-id="${utils.escapeHtml(activeFrameworkId)}" data-table-id="${utils.escapeHtml(tableId)}" data-standard-row-ref="${utils.escapeHtml(rowTargetRef)}" aria-label="${utils.escapeHtml(rowCode || rowId)}的详情与来源">详情</button>`
+          : "";
         const active = selectedKey && rowId === selectedKey;
         const rowText = [rowId, rowCode, ...tableColumns.map((column) => row.values?.[column])].map((value) => utils.text(value)).filter(Boolean).join(" ");
         return `
           <tr class="maintenance-data-row standard-group-detail ${tone ? `csf-row csf-${tone}` : ""} ${active ? "active" : ""}"${parentAttr}${lineageAttr}${hiddenAttr} data-maintenance-id="${utils.escapeHtml(rowId)}" data-standard-row-id="${utils.escapeHtml(rowId)}" data-standard-row-code="${utils.escapeHtml(rowCode)}" data-standard-target-ref="${utils.escapeHtml(rowTargetRef)}" data-standard-row-text="${utils.escapeHtml(rowText)}">
             ${tableColumns
               .map(
-                (column) =>
-                  `<td class="${columnClass(column)}" data-column="${utils.escapeHtml(column)}" data-copy-text="${utils.escapeHtml(row.values?.[column] || "")}">${renderCell(column, row.values?.[column], focusByCode, { activeFrameworkId, tableId })}</td>`,
+                (column, index) =>
+                  `<td class="${columnClass(column)}" data-column="${utils.escapeHtml(column)}" data-copy-text="${utils.escapeHtml(row.values?.[column] ?? "")}">${renderCell(column, row.values?.[column], focusByCode, { activeFrameworkId, tableId })}${index === 0 ? detailButton : ""}</td>`,
               )
               .join("")}
           </tr>
@@ -490,7 +493,7 @@
         const groupPath = [...path, index];
         const groupId = groupDomId(activeFrameworkId, tableId, groupPath);
         const groupLineage = [...lineage, groupId];
-        const expanded = expandAll;
+        const expanded = expandAll || Boolean(selectedId && group.rows.some((row) => cellValue(row.id).trim() === selectedId));
         const hidden = !parentExpanded;
         const parentAttr = parentId ? ` data-standard-parent="${utils.escapeHtml(parentId)}"` : "";
         const lineageAttr = lineage.length ? ` data-standard-lineage="${utils.escapeHtml(lineage.join(" "))}"` : "";
@@ -593,9 +596,11 @@
     `;
   }
 
-  function render({ activeFrameworkId, activeTableId, rows, columns, tables, selectedId, emptyState, focusByCode, search = "" }) {
+  function render({ activeFrameworkId, activeTableId, rows, columns, tables, selectedId, selection, emptyState, focusByCode, search = "" }) {
     const tableModels = utils.list(tables);
-    const hasTabTables = activeFrameworkId === "nist-csf-2" || tableModels.length > 1;
+    const selectionFailed = ["target_missing", "ambiguous"].includes(selection?.status);
+    const hasTabTables = activeFrameworkId === "nist-csf-2" || tableModels.length > 1 ||
+      (tableModels.length === 1 && ((activeTableId && activeTableId !== tableModels[0].id) || (selectionFailed && !activeTableId)));
     const fallbackCsfTables =
       activeFrameworkId === "nist-csf-2" && !tableModels.length
         ? [
@@ -618,19 +623,32 @@
           ].map((table) => ({ ...table, totalRows: table.rows.length }))
         : [];
     const normalizedTables = hasTabTables && tableModels.length ? tableModels : fallbackCsfTables;
+    const requestedTableId = cellValue(activeTableId).trim();
+    const tableMatches = normalizedTables.filter((table) => table.id === requestedTableId);
+    const invalidTable = hasTabTables && (requestedTableId ? tableMatches.length !== 1 : selectionFailed);
+    const normalizedActiveTableId = invalidTable ? "" : requestedTableId || normalizedTables[0]?.id || "";
+    const activeRows = hasTabTables ? utils.list(normalizedTables.find((table) => table.id === normalizedActiveTableId)?.rows) : utils.list(rows);
+    const requestedRowId = cellValue(selectedId).trim();
+    const invalidRow = requestedRowId && activeRows.filter((row) => cellValue(row.id).trim() === requestedRowId).length !== 1;
+    const warning = selectionFailed ? selection.message : invalidTable
+      ? `未定位到标准表“${requestedTableId}”，请重新选择。`
+      : invalidRow ? `未能唯一定位标准行“${requestedRowId}”，请重新选择。` : "";
+    const warningHtml = warning ? `<div class="maintenance-empty-state" role="status">${utils.escapeHtml(warning)}</div>` : "";
+    const activeRowId = warning ? null : selectedId;
     if (!hasTabTables) {
       const tableRows = utils.list(rows);
       const tableColumns = visibleColumns(activeFrameworkId, columns);
       if (!tableRows.length || !tableColumns.length) {
         return `
           <div class="reference-table-stack standard-framework-stack">
-            <div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无标准框架数据。")}</div>
+            ${warningHtml || `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无标准框架数据。")}</div>`}
           </div>
         `;
       }
       return `
         <div class="reference-table-stack standard-framework-stack">
-          ${renderTable({ activeFrameworkId, tableId: activeTableId || activeFrameworkId || "standard", rows, columns, selectedId, focusByCode, search })}
+          ${warningHtml}
+          ${renderTable({ activeFrameworkId, tableId: activeTableId || activeFrameworkId || "standard", rows, columns, selectedId: activeRowId, focusByCode, search })}
         </div>
       `;
     }
@@ -641,7 +659,6 @@
         </div>
       `;
     }
-    const normalizedActiveTableId = normalizedTables.some((table) => table.id === activeTableId) ? activeTableId : normalizedTables[0]?.id;
     const instanceId = `standard-framework-${activeFrameworkId || "standard"}-${++renderSerial}`;
     const tabGroups = groupedStandardTabs(normalizedTables);
     const hasTabGroups = tabGroups.some((group) => group.label) && tabGroups.length > 1;
@@ -659,7 +676,7 @@
                         const active = table.id === normalizedActiveTableId;
                         const label = hasTabGroups ? tabButtonLabel(table) : table.title;
                         return `
-                          <button class="standard-framework-tab ${active ? "active" : ""}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" tabindex="${active ? "0" : "-1"}" aria-label="${utils.escapeHtml(table.title || label)}" data-framework-id="${utils.escapeHtml(activeFrameworkId)}" data-tab-target="${utils.escapeHtml(table.id)}">
+                          <button class="standard-framework-tab ${active ? "active" : ""}" type="button" role="tab" aria-selected="${active ? "true" : "false"}" tabindex="${active || (invalidTable && table === normalizedTables[0]) ? "0" : "-1"}" aria-label="${utils.escapeHtml(table.title || label)}" data-framework-id="${utils.escapeHtml(activeFrameworkId)}" data-tab-target="${utils.escapeHtml(table.id)}">
                             <span>${utils.escapeHtml(label)}</span>
                           </button>
                         `;
@@ -672,12 +689,13 @@
             .join("")}
         </div>
         <div class="standard-framework-tab-panels">
+          ${warningHtml}
           ${normalizedTables
             .map((table) => {
               const active = table.id === normalizedActiveTableId;
               const tableRows = tableDataRows(table, activeFrameworkId);
               const panelBody = tableRows.length
-                ? renderTable({ activeFrameworkId, tableId: table.id, rows: tableRows, columns: table.columns, selectedId, focusByCode, search })
+                ? renderTable({ activeFrameworkId, tableId: table.id, rows: tableRows, columns: table.columns, selectedId: active ? activeRowId : null, focusByCode, search })
                 : table.dataPath && !table.loaded
                   ? `<div class="maintenance-empty-state standard-framework-lazy-state">正在加载表格数据...</div>`
                   : `<div class="maintenance-empty-state standard-framework-lazy-state">暂无 ${utils.escapeHtml(table.title || "表格")} 数据。</div>`;

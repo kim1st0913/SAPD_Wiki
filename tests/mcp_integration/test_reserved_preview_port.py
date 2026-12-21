@@ -411,10 +411,10 @@ class ReservedPreviewPortTests(unittest.TestCase):
                 db=str(ROOT / "data" / "database" / "sapd_wiki.sqlite3"),
                 content_query_db=None,
                 content_asset_db=str(ROOT / "data" / "database" / "sapd_content_assets.sqlite3"),
-                user_db=str(ROOT / "data" / "user" / "sapd_wiki_user.sqlite3"),
+                user_db=str(root / "test-user.sqlite3"),
                 ephemeral_user_state=False,
                 data_root=str(data_root),
-                export_dir=str(ROOT / "data" / "exports"),
+                export_dir=str(root / "exports"),
                 import_dir=None,
                 app_data_root=None,
                 app_version="0.4.2",
@@ -424,7 +424,7 @@ class ReservedPreviewPortTests(unittest.TestCase):
                 mcp_python=None,
                 mcp_platform_integration=True,
             )
-            with patch.object(api_server, "ThreadingHTTPServer", FakeHttpServer), patch.object(
+            with patch.object(api_server, "LocalWebServer", FakeHttpServer), patch.object(
                 api_server,
                 "DevSidecarSupervisor",
                 side_effect=build_supervisor,

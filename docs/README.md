@@ -2,7 +2,7 @@
 
 > 状态：`active / primary documentation index`
 >
-> 更新日期：2026-08-21
+> 更新日期：2026-12-13
 
 从场景进入，不按目录逐个阅读。历史文件只用于追溯，不能覆盖当前合同和代码。
 
@@ -28,10 +28,13 @@
 - [`task_plan.md`](../task_plan.md)：未完成主线和下一步
 - [`00-overview/project-vision.md`](00-overview/project-vision.md)：当前产品定位、业务版图和产品原则
 - [`00-overview/project-roadmap.md`](00-overview/project-roadmap.md)：面向用户的路线说明
-- [`06-implementation/open-issues.md`](06-implementation/open-issues.md)：仍未关闭的问题
+- [0.4.3 四线实施方案](06-implementation/four-track-plan-0.4.3.md)　成熟度、MCP 与数据结构、Dashboard V7 独立原型、非成熟度业务与动线
+- [0.4.3 四组开发与隔离验收](06-implementation/four-group-acceptance-0.4.3.md)　现行 MCP、知识审批、工作区与 Issue、跨模块定位的改动、复验入口和未决事项
+- [`06-implementation/open-issues.md`](06-implementation/open-issues.md)　仍未关闭的问题
 
 ### 架构、API 和 MCP
 
+- [新版 MCP 与 Agent 协作实施方案](06-implementation/protocol-acp-rollout-0.4.3.md)　SDK 2.x、ACP、A2A、客户端验证、工作包及回退。含[可运行的合成验收样例](../spikes/protocol-acp-043/README.md)，当前为实施草案。
 - [`01-architecture/architecture.md`](01-architecture/architecture.md)
 - [`01-architecture/api-field-contract.md`](01-architecture/api-field-contract.md)
 - [`01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md`](01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md)
@@ -99,20 +102,19 @@ implementation-source 的规格。Stitch 输出、截图和旧 brief 只是参�
 - [`09-delivery/desktop-packaging-runbook.md`](09-delivery/desktop-packaging-runbook.md)
 - [`09-delivery/mac-dmg-browser-parity-contract.md`](09-delivery/mac-dmg-browser-parity-contract.md)
 - [`09-delivery/release-acceptance-matrix-0.1.md`](09-delivery/release-acceptance-matrix-0.1.md)
-- [`09-delivery/windows-github-installer-migration-plan-2026-07-27.md`](09-delivery/windows-github-installer-migration-plan-2026-07-27.md)
 
-Windows 当前使用公开 `main` 精确 SHA + 私有 Delivery Data + 私有 Windows Runner；
-macOS 继续在正式 Mac 主工作区本地生成 DMG。历史 DMG 仅代表其构建快照，新包必须
-从当前源码重建并通过实包门禁。
+Windows 仅在需要时构建后端，由本机脚本组装 x64 ZIP。macOS 在正式 Mac 主工作区生成 DMG。两端都需用当次产物验收。
 
 ## 历史材料
+
+- [Windows 旧版安装器迁移记录](05-archive/delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md)　仅供追溯
 
 历史和退役材料统一从 [`05-archive/README.md`](05-archive/README.md) 进入。
 
 以下内容不得作为当前执行依据：
 
 - 已删除分支和旧 worktree 流程；
-- Windows backend-only + Mac 手工组装安装器流程；
+- Windows 旧版 NSIS、私有整包 Runner 和自动发布流程。
 - ZIP alpha 试发流程；
 - 已停用的固定执行线 / task ID 台账；
 - 已完成阶段计划、旧截图和被替代设计稿。

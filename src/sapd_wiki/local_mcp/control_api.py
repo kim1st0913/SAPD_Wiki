@@ -142,6 +142,14 @@ class ControlApi:
         return value.split(";", 1)[0].strip().casefold() == "application/json"
 
     @staticmethod
+    def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        # Reject ambiguous request IDs and versions before idempotency checks.
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ControlError("INVALID_JSON", status=400)
+        return result
+
+    @staticmethod
     def _parse_json_object(body: bytes | str | Mapping[str, Any] | None) -> Mapping[str, Any]:
         if isinstance(body, Mapping):
             payload = body
@@ -152,7 +160,7 @@ class ControlApi:
             if not isinstance(raw, bytes) or len(raw) > _JSON_BODY_LIMIT:
                 raise ControlError("INVALID_JSON", status=400)
             try:
-                payload = json.loads(raw.decode("utf-8"))
+                payload = json.loads(raw.decode("utf-8"), object_pairs_hook=ControlApi._unique_json_object)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ControlError("INVALID_JSON", status=400) from exc
         if not isinstance(payload, Mapping):

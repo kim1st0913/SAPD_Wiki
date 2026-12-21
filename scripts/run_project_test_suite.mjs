@@ -231,7 +231,10 @@ const suites = {
       command("frontend:global-search", "全局搜索索引和定位契约审计", "node", ["scripts/audit_global_search_index_contract.mjs"]),
       command("frontend:search-state", "搜索历史和状态隔离审计", "node", ["scripts/audit_search_state_isolation.mjs"]),
       command("frontend:environment-search", "信息化环境搜索契约审计", "node", ["scripts/audit_environment_search_contract.mjs"]),
+      command("frontend:issue-return", "Issue 草稿、回访和逐条写入结果", "node", ["scripts/audit_issue_navigation_regression.mjs"]),
+      command("frontend:navigation-return", "跨模块分支、来源、状态及缓存重访", "node", ["scripts/audit_navigation_revisit_contract.mjs"]),
       command("frontend:maturity-v2.1", "成熟度评估 V2.1 企业项目、固定模板、目标聚合与文件交换审计", ".venv-local-mcp-web/bin/python", ["scripts/audit_maturity_assessment_v2_1_contract.py"]),
+      command("frontend:maturity-l2-runtime", "成熟度 L2 与两类关注点实际渲染及批量评分回归", "node", ["scripts/audit_maturity_l2_capability_batch_runtime.mjs"]),
       command("frontend:maturity-p2-regressions", "成熟度持久化、首页滚动与删除弹窗焦点回归", "node", ["scripts/audit_maturity_p2_regressions.mjs"]),
     ],
   },
@@ -270,12 +273,13 @@ const suites = {
         "-m", "unittest", "discover", "-s", "tests/mcp_policy_signature", "-p", "test_*.py",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:control", "MCP Web 控制 API v2 与固定端口冲突", ".venv-local-mcp-web/bin/python", [
-        "-m", "unittest", "tests.mcp_control.test_loopback_http_v2",
+        "-m", "unittest", "discover", "-s", "tests/mcp_control", "-p", "test_*.py",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:integration", "MCP 查询、内容与用户数据边界（只读/临时库）", ".venv-local-mcp-web/bin/python", [
         "-m", "unittest",
         "tests.mcp_integration.test_core_adapter",
         "tests.mcp_integration.test_content_api_t4",
+        "tests.mcp_integration.test_maintenance_evidence_http",
         "tests.mcp_integration.test_ephemeral_web_user_state",
         "tests.mcp_integration.test_user_notes_export_security",
         "tests.mcp_integration.test_reserved_preview_port",
@@ -284,6 +288,7 @@ const suites = {
         "-m", "unittest",
         "tests.mcp_sidecar.test_loopback_http_contract",
         "tests.mcp_sidecar.test_loopback_http_live",
+        "tests.mcp_sidecar.test_initialize_observation",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:frontend-system-settings", "系统设置与 AI 集成前端契约", "node", [
         "scripts/audit_frontend_system_settings_contract.mjs",
@@ -295,6 +300,9 @@ const suites = {
     commands: [
       command("user:db-governance", "用户库治理契约审计", "node", ["scripts/audit_user_db_governance_contract.mjs"]),
       command("user:annotation", "用户批注全局锚点契约审计", "node", ["scripts/audit_user_annotation_contract.mjs"]),
+      command("user:note-context", "旧批注副本与两入口回访上下文演练", ".venv-local-mcp-web/bin/python", ["scripts/verify_note_context_rehearsal.py"], {
+        env: { PYTHONPATH: "src" },
+      }),
       command("user:notes-integrity", "用户批注完整性审计", "node", ["scripts/audit_user_notes_integrity.mjs"]),
       command("user:db-migration-smoke", "用户库 / stable key 迁移临时库 smoke", "node", ["scripts/smoke_db_migration_contracts.mjs"]),
       command("user:data-basket-smoke", "用户数据篮和导出 API 临时 Runtime smoke", "node", ["scripts/smoke_user_data_basket_api.mjs"]),
@@ -357,6 +365,8 @@ const suites = {
         "tests.test_content_candidate_t1",
         "tests.test_content_release_pipeline",
         "tests.test_import_approval_lifecycle",
+        "tests.test_multi_source_reference_ownership",
+        "tests.test_maintenance_evidence",
       ], { env: { PYTHONPATH: "src" } }),
       command("core-regressions:electron", "Electron 桌面壳层 Node 回归", "npm", ["--prefix", "apps/electron", "test"]),
     ],

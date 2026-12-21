@@ -663,6 +663,42 @@ function validateFocusRender(item, component, viewModel) {
   return "focus_overview_lazy_graph";
 }
 
+function checkCapabilityTabChange(source, value, expected, defer = false) {
+  const listener = source.match(/^  \$\("detail"\)\?\.addEventListener\("change",[\s\S]*?^  \}\);/m)?.[0];
+  assert(listener, "capability relation change listener is missing");
+  const state = { activeCapabilityRelationTab: "management", selectedCapabilityId: "selected-focus" };
+  const radios = [{ value: "management", checked: false }, { value, checked: true }];
+  const actions = [];
+  let onChange, resume, frame;
+  vm.runInNewContext(listener, {
+    state,
+    $: () => ({ addEventListener: (_, handler) => { onChange = handler; } }),
+    document: {
+      querySelectorAll: (selector) => selector === ".relation-view-radio" ? radios : [],
+      querySelector: (selector) => selector === `#capabilityViewControls [for="capability-relation-tab-${expected}"]`
+        ? { textContent: expected, focus: () => actions.push("focus") } : null,
+    },
+    deferIssueNavigation: (callback) => { resume = callback; return defer; },
+    persistWorkspaceState: () => actions.push("persist:" + state.activeCapabilityRelationTab),
+    renderCapabilities: () => actions.push("render:" + state.activeCapabilityRelationTab),
+    requestAnimationFrame: (callback) => { frame = callback; },
+    announceAppStatus: () => actions.push("announce"),
+  }, { filename: "app.js:capability-tab-change" });
+  onChange({ target: { closest: (selector) => selector === ".relation-view-radio" ? radios[1] : null } });
+  if (defer) {
+    assert(state.activeCapabilityRelationTab === "management" && radios[0].checked && !radios[1].checked,
+      "pending navigation must preserve the active tab and restore radio selection");
+    assert(!frame && !actions.length && typeof resume === "function", "pending navigation must wait before rendering");
+    resume();
+  }
+  assert(state.activeCapabilityRelationTab === expected, `tab change should select ${expected}`);
+  assert(state.selectedCapabilityId === "selected-focus", "tab change must preserve the selected capability");
+  assert(actions.join(",") === `persist:${expected},render:${expected}` && typeof frame === "function",
+    "tab activation must persist and render the new tab before restoring focus");
+  frame();
+  assert(actions.slice(2).join(",") === "focus,announce", "tab activation must restore focus and announce the active label");
+}
+
 async function validateCapabilityTabInteractionContract() {
   const source = await readFile("frontend/capability-browser/app.js", "utf8");
   assert(source.includes('activeCapabilityRelationTab: "overview"'), "capability tab state should initialize to overview");
@@ -670,8 +706,9 @@ async function validateCapabilityTabInteractionContract() {
   assert(source.includes("state.lastCapabilityRelationSelectionId = snapshot.selectedCapabilityId;"), "same-node workspace state should preserve its explicit tab");
   assert(source.includes("state.lastCapabilityRelationSelectionId = result.selectedCapabilityId;"), "explicit capability search deep links should preserve their target tab");
   assert(source.includes("state.lastCapabilityRelationSelectionId = capabilityId;"), "explicit capability context deep links should preserve their target tab");
-  assert(source.includes('state.activeCapabilityRelationTab = tab.value || "overview";'), "tab changes should fall back to overview");
-  assert(/addEventListener\("change"[\s\S]*state\.activeCapabilityRelationTab = tab\.value \|\| "overview";[\s\S]*renderCapabilities\(\);[\s\S]*requestAnimationFrame/.test(source), "tab activation should rerender lazily and restore focus");
+  checkCapabilityTabChange(source, "", "overview");
+  checkCapabilityTabChange(source, "technical", "technical");
+  if (source.includes("function deferIssueNavigation(")) checkCapabilityTabChange(source, "standard", "standard", true);
   for (const key of ["ArrowLeft", "ArrowRight", "Home", "End", "Enter"]) {
     assert(source.includes(`event.key === "${key}"`) || source.includes(`event.key !== "${key}"`), `capability tab keyboard contract missing ${key}`);
   }
@@ -700,6 +737,12 @@ async function main() {
   const capabilityInitial = unwrapEnvelope(capabilityInitialEnvelope);
   const management = mergeSharedLookups(maintenance, sharedLookups);
   const capabilityWorkbenchViewModel = viewModels.buildCapabilityWorkbenchViewModel({ workbench: capabilityInitial });
+  const initial = viewModels.buildCapabilityWorkspaceViewModel({
+    capabilityWorkbench: capabilityInitial, capabilityWorkbenchViewModel, capabilityTree, management,
+    selectedCapabilityId: "", relationshipFilters: {},
+  });
+  assert(initial.selection.status === "no_selection" && initial.selectedCapability === null && initial.localRelationMap === null,
+    "landing without a capability ID must not implicitly select a catalog item");
   const checked = [];
   const fallbackChecked = [];
 

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { frontendIndexAsset } from "./search_entry_scripts.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const configPath = path.join(projectRoot, "config/frontend-p1-5-review-search.json");
@@ -74,7 +75,8 @@ async function main() {
   assert(includesAll(appSource, ["globalSearchPageStateKey", "rememberGlobalSearchPageScroll", "restoreGlobalSearchPageScroll", "globalSearchPageScrollPositions", "globalSearchPageFilter", "globalSearchPageIndex"]), "搜索 query/filter/page/scrollTop 恢复链路不完整", issues);
   assert(includesAll(appSource, config.resultIdentity.map((key) => `result.${key}`)), "搜索结果稳定身份字段被削弱", issues);
   assert(includesAll(cssSource, ["global-search-page-row", "content: none", "global-search-page-results", "overscroll-behavior: contain"]), "搜索结果分隔列表或局部滚动样式不完整", issues);
-  assert(includesAll(indexSource, ["p1-review-search.css?v=p1-5-review-search-20260715-5", "p1-issue-export-20260715-1", "p1-5-review-scope-owner-20260715-1", "issue-list-name-20260716-1"]), "P1-5 样式、脚本、命名或导出缓存版本未更新", issues);
+  const assets = ["app.js", "p1-review-search.css", "dataClient.js", "components/UserAnnotationDrawer.js"];
+  const indexed = assets.map((asset) => frontendIndexAsset(indexSource, asset));
   for (const source of [issueItemSource, searchPageSource]) {
     for (const forbidden of ["raw_value", "source_file", "import_id", "source_id", "source_ref", "source_label", "debug", "metadata", "intermediate", "generated_at"]) {
       assert(!source.includes(forbidden), `Issue/搜索主展示泄露非业务字段：${forbidden}`, issues);
@@ -84,12 +86,11 @@ async function main() {
   const baseUrl = argValue("--url");
   if (baseUrl) {
     try {
-      const [liveIndex, liveApp, liveCss] = await Promise.all([
-        fetchText(baseUrl, "index.html"),
-        fetchText(baseUrl, "app.js"),
-        fetchText(baseUrl, "p1-review-search.css?v=p1-5-review-search-20260715-5"),
-      ]);
-      assert(liveIndex.includes("p1-review-search.css?v=p1-5-review-search-20260715-5") && liveIndex.includes("p1-5-review-scope-owner-20260715-1") && liveIndex.includes("issue-list-name-20260716-1"), "5173 未加载 P1-5 V6 样式或脚本", issues);
+      const liveIndex = await fetchText(baseUrl, "index.html");
+      const paths = assets.map((path) => frontendIndexAsset(liveIndex, path));
+      assert(paths.every((path, i) => path === indexed[i]), "当前网页的 Issue 与搜索资源版本不匹配", issues);
+      const [liveApp, liveCss] = await Promise.all(paths.slice(0, 2).map((path) => fetchText(baseUrl, path)));
+      assert(liveApp === appSource && liveCss === cssSource, "网页没有加载本次验收的 Issue/搜索代码", issues);
       assert(liveApp.includes("restoreGlobalSearchPageScroll"), "5173 app 不是 P1-5 版本", issues);
       assert(liveApp.includes("moveWorkbenchIssueSearchMatch") && liveApp.includes('aria-label="ISSUE清单"') && !liveApp.includes("Issue 清单") && !liveApp.includes('data-review-filter-control="page"') && liveCss.includes("P1-5 V5") && liveCss.includes("workbench-review-search-control.page-search-control"), "5173 Issue/搜索样式、命名、范围所有者或导航逻辑不是 P1-5 V6", issues);
     } catch (error) {

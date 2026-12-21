@@ -11,6 +11,7 @@ from sapd_wiki.db import connect, run_migrations
 from sapd_wiki.exports import _combine_sources, _source_reference_map, _wb_source_ref
 from sapd_wiki.import_lifecycle import finalize_import
 from sapd_wiki.loader import _delete_stale_relations, _deprecate_stale_items, approve_import
+from sapd_wiki.import_review import prepare_review
 from sapd_wiki.source_files import register_source_file
 
 
@@ -629,6 +630,12 @@ class G1SourceOwnershipRegressionTests(unittest.TestCase):
                     json.dumps([relation["source_reference"]], ensure_ascii=False),
                 ),
             )
+
+        preview = prepare_review(connection, job_id, ["Sheet1"], [])
+        connection.execute(
+            "UPDATE import_jobs SET summary_json=json_set(summary_json, '$.stage_summary.review_preview', json(?)) WHERE id=?",
+            (json.dumps(preview), job_id),
+        )
 
     def _approve(self, job_id: str):
         with closing(connect(self.db_path)) as connection:

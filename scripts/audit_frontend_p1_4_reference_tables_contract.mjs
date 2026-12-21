@@ -62,7 +62,7 @@ async function main() {
   assert(html.includes("standard-group-detail active"), "显式选中行未保留单一选择态", issues);
 
   for (const key of config.tabKeys) assert(standardSource.includes(`"${key}"`), `标准 Tab 缺少键盘键：${key}`, issues);
-  assert(includesAll(standardSource, ["selectStandardTab", 'role="tab"', 'aria-selected=', 'tabindex="${active ? "0" : "-1"}"']), "标准 Tab 的选择、ARIA 或 roving tabindex 契约不完整", issues);
+  assert(includesAll(standardSource, ["selectStandardTab", 'role="tab"', 'aria-selected=', 'tabindex="${active || (invalidTable && table === normalizedTables[0]) ? "0" : "-1"}"']), "标准 Tab 的选择、ARIA 或 roving tabindex 契约不完整", issues);
   assert(config.defaultExpansion === "all-collapsed-unless-searching" && standardSource.includes("const expandAll = Boolean(utils.text(search).trim())"), "标准/框架默认全部收起契约未固化", issues);
   assert(config.singleSectionTab === "hidden" && shellSource.includes("if (rows.length < 2) return \"\";"), "单页面仍渲染无意义 Tab", issues);
   assert(config.capabilityDirectoryScrollOwner === ".maintenance-table-scroll" && includesAll(cssSource, ["#sourceList:has(.hierarchical-directory-maintenance-table)", "overflow: hidden", ".maintenance-table-scroll:has(.hierarchical-directory-maintenance-table)", "-webkit-overflow-scrolling: touch"]), "分层目录唯一滚动容器契约不完整", issues);

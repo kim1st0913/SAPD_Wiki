@@ -21,6 +21,8 @@ assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+from sapd_wiki.db import run_migrations
+
 
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -127,6 +129,36 @@ class ContentReleasePipelineTests(unittest.TestCase):
             handle.write(b"stale")
         with self.assertRaisesRegex(ValueError, "STALE_PARENT_QUERY"):
             MODULE.ensure_parent_unchanged(first)
+
+    def test_manifest_only_checks_declared_jobs_and_rejects_unresolved_approved_inputs(self) -> None:
+        query = self.root / "query.sqlite3"
+        run_migrations(query)
+        with closing(sqlite3.connect(query)) as db, db:
+            db.execute(
+                """INSERT INTO source_files(id,file_name,file_type,file_path,file_hash,usage_policy)
+                   VALUES ('s','test.xlsx','xlsx','test.xlsx','h','import_source')"""
+            )
+            db.executemany(
+                """INSERT INTO import_jobs(id,source_file_id,job_type,status,summary_json)
+                   VALUES (?,'s','initial_import',?,?)""",
+                [
+                    ("published", "approved", '{"stage_summary":{"validations":[]}}'),
+                    ("unrelated", "reviewing", "{}"),
+                    ("blocking", "approved", '{"stage_summary":{"validations":[{"level":"blocking"}]}}'),
+                    ("unresolved", "approved", "{}"),
+                ],
+            )
+            db.execute(
+                """INSERT INTO review_decisions(id,import_job_id,staging_type,staging_id,decision,note)
+                   VALUES ('needs','unresolved','relation','missing','needs_fix','dependency not available')"""
+            )
+        before = sha256_file(query)
+        self.assertEqual(MODULE.validate_approved_import_jobs(query, []), [])
+        self.assertEqual(MODULE.validate_approved_import_jobs(query, ["published"])[0]["id"], "published")
+        for job in ("unrelated", "blocking", "unresolved", "unknown"):
+            with self.subTest(job=job), self.assertRaisesRegex(ValueError, "IMPORT_PUBLICATION_BLOCKED"):
+                MODULE.validate_approved_import_jobs(query, ["published", job])
+        self.assertEqual(sha256_file(query), before)
 
     def test_logical_diff_reports_added_changed_and_removed(self) -> None:
         before = {

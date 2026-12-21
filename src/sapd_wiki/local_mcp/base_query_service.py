@@ -8,6 +8,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -241,6 +242,15 @@ _IDENTITY_CONNECTOR_CHARS = frozenset("与和及或的、/—–-·:：")
 _HISTORICAL_MATURITY_DOCUMENT_KEY = "network-security-maturity-assessment-form-v2"
 _MATURITY_SOURCE_NAME = "能力成熟度评估表_V1.6.0"
 _MATURITY_SOURCE_TYPE = "runtime_derived"
+
+
+@dataclass(frozen=True)
+class _ResolvedReference:
+    """One request's validated lookup. Never retained on the shared repository."""
+
+    canonical_ref: str
+    item: dict[str, Any] | None
+    relation: dict[str, Any] | None = None
 
 
 class _RelatedRows(list[dict[str, Any]]):
@@ -1328,8 +1338,22 @@ class BaseKnowledgeRepository:
                     "SELECT name FROM sqlite_schema WHERE type='table'"
                 ).fetchall()
             )
+            indexes = {
+                str(row[0])
+                for row in self._connection.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='index'"
+                ).fetchall()
+            }
         except Exception as exc:
             raise RuntimeBoundaryError("base knowledge schema discovery failed") from exc
+        # A formal connection is immutable. Older packages and synthetic
+        # fixtures can omit indexes and retain the stable-ref query path.
+        self.missing_relation_indexes = frozenset({
+            "idx_knowledge_items_stable_ref",
+            "idx_knowledge_relations_pair",
+            "idx_knowledge_relations_target_type",
+        } - indexes)
+        self._has_type_index = "idx_knowledge_items_type_code" in indexes
         content_tables = tables & self._CONTENT_TABLES
         if content_tables and content_tables != self._CONTENT_TABLES:
             raise PolicyBlockedError("content query schema is incomplete")
@@ -1337,6 +1361,16 @@ class BaseKnowledgeRepository:
         self.bindings_enabled = "content_bindings" in tables
         if self.bindings_enabled and not self.content_enabled:
             raise PolicyBlockedError("content binding query schema is incomplete")
+        try:
+            self._fragment_types = frozenset(
+                str(row[0])
+                for row in self._connection.execute(
+                    "SELECT DISTINCT fragment_type FROM content_fragments"
+                ).fetchall()
+                if row[0] is not None and str(row[0]).strip()
+            ) if self.content_enabled else frozenset()
+        except Exception as exc:
+            raise RuntimeBoundaryError("content fragment type discovery failed") from exc
         self.lifecycle_projection = LifecycleProjection.load(
             main_path=lifecycle_projection_path,
             workbench_path=lifecycle_workbench_path,
@@ -1541,20 +1575,9 @@ class BaseKnowledgeRepository:
                 ).fetchall()
                 if row[0] is not None and str(row[0]).strip()
             }
-            fragment_types = (
-                {
-                    str(row[0])
-                    for row in self._connection.execute(
-                        "SELECT DISTINCT fragment_type FROM content_fragments"
-                ).fetchall()
-                    if row[0] is not None and str(row[0]).strip()
-                }
-                if self.content_enabled
-                else set()
-            )
         except Exception as exc:
             raise RuntimeBoundaryError("base knowledge type discovery failed") from exc
-        return frozenset(base_types | fragment_types | set(_DECLARED_OBJECT_TYPES))
+        return frozenset(base_types | self._fragment_types | _DECLARED_OBJECT_TYPES)
 
     def supports_metadata_filter(self, field: str) -> bool:
         """Check whether the configured snapshot declares a filter field."""
@@ -2489,15 +2512,11 @@ class BaseKnowledgeRepository:
             ]
 
     def _lifecycle_policy_relations(
-        self,
-        canonical_ref: str,
-        direction: str,
+        self, anchor: Mapping[str, Any], direction: str
     ) -> list[dict[str, Any]]:
         if not self.lifecycle_projection.enabled:
             return []
-        anchor = self.get_object(canonical_ref)
-        if anchor is None:
-            return []
+        canonical_ref = str(anchor["canonical_ref"])
         object_type = str(anchor.get("object_type", ""))
         if object_type == "lifecycle_process":
             if direction not in {"outgoing", "both"}:
@@ -2629,9 +2648,8 @@ class BaseKnowledgeRepository:
         return relation
 
     def _lifecycle_projection_relations(
-        self, canonical_ref: str, direction: str
+        self, anchor: Mapping[str, Any] | None, direction: str
     ) -> list[dict[str, Any]]:
-        anchor = self.get_object(canonical_ref)
         if anchor is None:
             return []
         lifecycle_type = self._lifecycle_type_for_item(anchor)
@@ -2856,17 +2874,13 @@ class BaseKnowledgeRepository:
         source: Mapping[str, Any],
         focus: Mapping[str, Any],
         control: Mapping[str, Any],
+        mapping: Mapping[str, str],
         direction: str,
         anchor_is_target: bool = False,
     ) -> dict[str, Any]:
         source_ref = str(source["canonical_ref"])
         focus_ref = str(focus["canonical_ref"])
         target_ref = str(control["canonical_ref"])
-        mapping = next(
-            mapping
-            for mapping in standard_control_mappings(control)
-            if mapping["focus_code"] == str(focus.get("code", ""))
-        )
         relation_direction = "target_to_source" if anchor_is_target else "source_to_target"
         if source_ref == target_ref:
             relation_direction = direction
@@ -2912,19 +2926,19 @@ class BaseKnowledgeRepository:
         """Return only the page-owned focus/control mapping projection."""
 
         anchor = self.get_object(canonical_ref)
-        if anchor is None:
-            return []
+        return self._standard_mappings_for_anchor(anchor, direction) if anchor else []
+
+    def _standard_mappings_for_anchor(
+        self, anchor: Mapping[str, Any], direction: str
+    ) -> list[dict[str, Any]]:
+        canonical_ref = str(anchor["canonical_ref"])
         anchor_type = str(anchor.get("object_type", ""))
-        if anchor_type == "capability":
-            focuses = self._standard_focuses_for_capability(canonical_ref)
-            source_for_focus = anchor
-            allowed_directions = {"outgoing", "both"}
-        elif anchor_type == "capability_focus":
-            focuses = [anchor]
-            source_for_focus = anchor
-            allowed_directions = {"outgoing", "both"}
-        elif anchor_type == "standard_control":
-            focuses = []
+        if anchor_type == "standard_control":
+            if direction not in {"incoming", "both"}:
+                return []
+            # A reverse lookup is scoped to this exact control. Never project
+            # all other controls that happen to share one of its focuses.
+            results = []
             for mapping in standard_control_mappings(anchor):
                 try:
                     row = self._connection.execute(
@@ -2941,48 +2955,48 @@ class BaseKnowledgeRepository:
                         "standard mapping focus lookup failed"
                     ) from exc
                 if row is not None:
-                    focuses.append(self._object(row, include_content=False))
-            source_for_focus = None
-            allowed_directions = {"incoming", "both"}
+                    focus = self._object(row, include_content=False)
+                    results.append(
+                        self._standard_mapping_relation(
+                            source=focus, focus=focus, control=anchor,
+                            mapping=mapping, direction=direction, anchor_is_target=True,
+                        )
+                    )
+        elif anchor_type in {"capability", "capability_focus"}:
+            if direction not in {"outgoing", "both"}:
+                return []
+            focuses = (
+                self._standard_focuses_for_capability(canonical_ref)
+                if anchor_type == "capability" else [anchor]
+            )
+            # Decode each control once per lookup and retain only matching
+            # objects. Replay in focus order, then stable control order, so
+            # primary paths and all additional paths remain deterministic.
+            by_focus: dict[str, list[tuple[dict[str, Any], dict[str, str]]]] = {
+                str(focus.get("code", "")): [] for focus in focuses
+            }
+            if not by_focus:
+                return []
+            for row in self._standard_control_rows():
+                metadata = _parse_business_metadata(row["metadata_json"])
+                control = None
+                for mapping in standard_control_mappings({"business_metadata": metadata}):
+                    bucket = by_focus.get(mapping["focus_code"])
+                    if bucket is None:
+                        continue
+                    if control is None:
+                        control = self._object(row, include_content=False)
+                    bucket.append((control, mapping))
+            results = [
+                self._standard_mapping_relation(
+                    source=anchor, focus=focus, control=control,
+                    mapping=mapping, direction=direction,
+                )
+                for focus in focuses
+                for control, mapping in by_focus[str(focus.get("code", ""))]
+            ]
         else:
             return []
-        if direction not in allowed_directions:
-            return []
-
-        # A standard-control anchor represents one concrete target.  The
-        # reverse projection must not expand its related focus into every
-        # control that shares that focus; doing so leaks unrelated anchors.
-        controls = (
-            [anchor]
-            if anchor_type == "standard_control"
-            else self._standard_control_rows()
-        )
-        results: list[dict[str, Any]] = []
-        for focus in focuses:
-            focus_code = str(focus.get("code", ""))
-            source = source_for_focus or focus
-            for control_row in controls:
-                if anchor_type == "standard_control":
-                    control = dict(control_row)
-                else:
-                    control = self._object(control_row, include_content=False)
-                    control["business_metadata"] = _parse_business_metadata(
-                        control_row["metadata_json"]
-                    )
-                if not any(
-                    mapping["focus_code"] == focus_code
-                    for mapping in standard_control_mappings(control)
-                ):
-                    continue
-                results.append(
-                    self._standard_mapping_relation(
-                        source=source,
-                        focus=focus,
-                        control=control,
-                        direction=direction,
-                        anchor_is_target=anchor_type == "standard_control",
-                    )
-                )
         if anchor_type == "capability":
             deduplicated: dict[str, dict[str, Any]] = {}
             for relation in results:
@@ -3023,14 +3037,33 @@ class BaseKnowledgeRepository:
         comparison_query = _comparison_text(query)
         expand_capabilities = "capability" in object_types
         expand_focuses = "capability_focus" in object_types
+        # Preserve direct hits on the requested types and the exact parents
+        # which can contribute children. Remaining filters still run after all
+        # contributing sources are ranked and merged by stable reference.
+        requested = set(object_types) if self._has_type_index else set()
+        if "content_section" in requested:
+            requested.update(_CONTENT_SECTION_TYPES)
+        physical_types = set(requested)
+        if expand_capabilities and requested:
+            physical_types.add("capability_domain")
+        if expand_focuses and requested:
+            physical_types.add("capability")
+        if "lifecycle_process" in requested:
+            physical_types.add("scope_type")
+        params = tuple(sorted(physical_types))
+        condition = ""
+        if params:
+            condition = "WHERE type IN (" + ", ".join("?" for _ in params) + ")"
         try:
             base_rows = self._connection.execute(
-                """
+                f"""
                 SELECT
                   stable_ref, type, code, title, description,
                   category, status, metadata_json
                 FROM knowledge_items
-                """
+                {condition}
+                """,
+                params,
             ).fetchall()
         except Exception as exc:
             raise RuntimeBoundaryError("base knowledge search failed") from exc
@@ -3226,8 +3259,12 @@ class BaseKnowledgeRepository:
         # LC-AP activity search is derived directly from the stage's original
         # business field.  Physical rows are not used as current activity
         # enumeration when that field can be validated.
-        activity_data = self._lifecycle_activity_projection_data()
-        for record in activity_data["by_ref"].values():
+        activities = (
+            self._lifecycle_activity_projection_data()["by_ref"].values()
+            if not requested or ACTIVITY_OBJECT_TYPE in requested
+            else ()
+        )
+        for record in activities:
             activity = record["activity"]
             match_rank = _search_rank(
                 query,
@@ -3246,7 +3283,9 @@ class BaseKnowledgeRepository:
                 deepcopy(record["object"]),
             )
 
-        if self.lifecycle_projection.enabled:
+        if self.lifecycle_projection.enabled and (
+            not requested or POLICY_OBJECT_TYPE in requested
+        ):
             for row_ref in self.lifecycle_projection.policy_refs:
                 match_rank = _search_rank(
                     query,
@@ -3259,7 +3298,11 @@ class BaseKnowledgeRepository:
                     continue
                 ranked[row_ref] = (match_rank, item)
 
-        if self.content_enabled:
+        if self.content_enabled and (
+            not requested
+            or "content_document" in requested
+            or not self._fragment_types.isdisjoint(requested)
+        ):
             try:
                 document_rows = self._connection.execute(
                     """
@@ -3769,29 +3812,30 @@ class BaseKnowledgeRepository:
                 if value is not None and str(value).strip()
             )
 
-        for mode in ("exact", "prefix", "contains"):
-            candidates: list[tuple[int, Any]] = []
-            for row in rows:
-                matches: list[int] = []
-                for position, candidate in enumerate(identity_values(row)):
-                    normalized = _comparison_text(candidate)
-                    if mode == "exact" and normalized == comparison_value:
-                        matches.append(position)
-                    elif mode == "prefix" and normalized.startswith(comparison_value):
-                        matches.append(position)
-                    elif mode == "contains" and comparison_value in normalized:
-                        matches.append(position)
-                if matches:
-                    candidates.append((min(matches), row))
-            if candidates:
-                candidates.sort(
-                    key=lambda pair: (
-                        pair[0],
-                        str(pair[1]["stable_ref"]),
-                    )
-                )
-                return project_candidates([row for _position, row in candidates])
-        return []
+        # Resolve code and aliases once per row. Pick the best match mode
+        # globally, then sort by alias position and stable ref as before.
+        best_mode = 3
+        candidates: list[tuple[int, Any]] = []
+        for row in rows:
+            matches = []
+            for position, candidate in enumerate(identity_values(row)):
+                normalized = _comparison_text(candidate)
+                if normalized == comparison_value:
+                    matches.append((0, position))
+                elif normalized.startswith(comparison_value):
+                    matches.append((1, position))
+                elif comparison_value in normalized:
+                    matches.append((2, position))
+            if not matches:
+                continue
+            mode, position = min(matches)
+            if mode < best_mode:
+                best_mode = mode
+                candidates.clear()
+            if mode == best_mode:
+                candidates.append((position, row))
+        candidates.sort(key=lambda pair: (pair[0], str(pair[1]["stable_ref"])))
+        return project_candidates([row for _position, row in candidates])
 
     def get_base_object_by_exact_identity(
         self,
@@ -4006,18 +4050,19 @@ class BaseKnowledgeRepository:
         # The page-owned metadata mapping has a deterministic, readable
         # relation reference and is still re-readable through this method.
         for candidate_ref in self._derived_mapping_relation_candidates(relation_ref):
-            for direction in ("outgoing", "incoming", "both"):
-                for relation in self.standard_mapping_relations(
-                    canonical_ref=candidate_ref,
-                    direction=direction,
-                ):
-                    if relation["relation_ref"] == relation_ref:
-                        return relation
+            # Each anchor has exactly one applicable direction. "both" covers
+            # that direction once even for an expired or mismatched reference.
+            for relation in self.standard_mapping_relations(
+                canonical_ref=candidate_ref,
+                direction="both",
+            ):
+                if relation["relation_ref"] == relation_ref:
+                    return relation
         lifecycle_candidates = self._derived_lifecycle_relation_candidates(relation_ref)
         if lifecycle_candidates is not None:
             scope_ref, stage_ref = lifecycle_candidates
             for relation in self._lifecycle_projection_relations(
-                scope_ref, "outgoing"
+                self.get_object(scope_ref), "outgoing"
             ):
                 if (
                     relation["relation_ref"] == relation_ref
@@ -4081,7 +4126,9 @@ class BaseKnowledgeRepository:
             raise RuntimeBoundaryError("content knowledge relation query failed") from exc
         if content is not None:
             return self._content_relation(content)
-        if not self.bindings_enabled:
+        # Physical and content relation refs above have precedence. Only a
+        # generated binding ref can match the final, hash-based projection.
+        if not self.bindings_enabled or not relation_ref.startswith("base:content_binding:"):
             return None
         try:
             bindings = self._connection.execute(
@@ -4132,25 +4179,43 @@ class BaseKnowledgeRepository:
             None,
         )
 
-    def _capability_focus_expansion_relations(
+    def _physical_relation_rows(
         self,
-        focus_refs: tuple[str, ...],
-    ) -> list[dict[str, Any]]:
-        """Return one bounded business-edge hop from capability focuses.
-
-        This deliberately excludes standard mappings and arbitrary graph walks.
-        The returned rows retain their original relation endpoints; the
-        projection layer adds the focus context that made the row visible.
-        """
-
-        if not focus_refs:
+        refs: tuple[str, ...],
+        direction: str,
+        *,
+        relation_types: tuple[str, ...] = (),
+    ) -> list[Any]:
+        """Read physical edges only. A missing ID does not rule out other sources."""
+        if not refs:
             return []
-        focus_placeholders = ", ".join("?" for _ref in focus_refs)
-        relation_placeholders = ", ".join(
-            "?" for _relation_type in _CAPABILITY_FOCUS_EXPANSION_RELATION_TYPES
-        )
+        keys = refs
+        source, target = "source.stable_ref", "target.stable_ref"
         try:
-            rows = self._connection.execute(
+            if not self.missing_relation_indexes:
+                placeholders = ", ".join("?" for _ in refs)
+                keys = tuple(
+                    row[0] for row in self._connection.execute(
+                        f"SELECT id FROM knowledge_items WHERE stable_ref IN ({placeholders})",
+                        refs,
+                    ).fetchall()
+                )
+                if not keys:
+                    return []
+                source, target = "r.source_item_id", "r.target_item_id"
+            # Size both IN clauses from the resolved IDs, not the input refs.
+            match = "= ?" if len(keys) == 1 else "IN (" + ", ".join("?" for _ in keys) + ")"
+            predicate = {
+                "outgoing": f"{source} {match}",
+                "incoming": f"{target} {match}",
+                "both": f"({source} {match} OR {target} {match})",
+            }[direction]
+            params = keys + keys if direction == "both" else keys
+            if relation_types:
+                placeholders = ", ".join("?" for _ in relation_types)
+                predicate += f" AND r.relation_type IN ({placeholders})"
+                params += relation_types
+            return self._connection.execute(
                 f"""
                 SELECT
                     r.stable_ref,
@@ -4171,22 +4236,30 @@ class BaseKnowledgeRepository:
                 FROM knowledge_relations AS r
                 JOIN knowledge_items AS source ON source.id = r.source_item_id
                 JOIN knowledge_items AS target ON target.id = r.target_item_id
-                WHERE r.relation_type IN ({relation_placeholders})
-                  AND (
-                    source.stable_ref IN ({focus_placeholders})
-                    OR target.stable_ref IN ({focus_placeholders})
-                  )
+                WHERE {predicate}
                 ORDER BY r.stable_ref
                 """,
-                tuple(sorted(_CAPABILITY_FOCUS_EXPANSION_RELATION_TYPES))
-                + tuple(focus_refs)
-                + tuple(focus_refs),
+                params,
             ).fetchall()
         except Exception as exc:
-            raise RuntimeBoundaryError(
-                "capability focus expansion relation query failed"
-            ) from exc
+            raise RuntimeBoundaryError("base knowledge relation query failed") from exc
 
+    def _capability_focus_expansion_relations(
+        self,
+        focus_refs: tuple[str, ...],
+    ) -> list[dict[str, Any]]:
+        """Return one bounded business-edge hop from capability focuses.
+
+        This deliberately excludes standard mappings and arbitrary graph walks.
+        The returned rows retain their original relation endpoints; the
+        projection layer adds the focus context that made the row visible.
+        """
+
+        rows = self._physical_relation_rows(
+            focus_refs,
+            "both",
+            relation_types=tuple(sorted(_CAPABILITY_FOCUS_EXPANSION_RELATION_TYPES)),
+        )
         focus_ref_set = set(focus_refs)
         result: list[dict[str, Any]] = []
         for row in rows:
@@ -4234,53 +4307,27 @@ class BaseKnowledgeRepository:
         include_bindings: bool = False,
         object_types: tuple[str, ...] = (),
         full_match_set: bool = False,
+        _resolved: _ResolvedReference | None = None,
     ) -> list[dict[str, Any]]:
-        direct_relation = self.get_relation(canonical_ref)
+        if _resolved is not None and _resolved.canonical_ref != canonical_ref:
+            raise InvalidInputError("resolved relation anchor does not match")
+        direct_relation = (
+            _resolved.relation
+            if _resolved is not None and _resolved.relation is not None
+            else self.get_relation(canonical_ref)
+        )
         if direct_relation is not None:
             candidates = [direct_relation]
             reference_for_other_end = None
         else:
             candidates = []
             reference_for_other_end = canonical_ref
-        direction_sql = {
-            "outgoing": "source.stable_ref = ?",
-            "incoming": "target.stable_ref = ?",
-            "both": "(source.stable_ref = ? OR target.stable_ref = ?)",
-        }[direction]
         direction_params = (
             (canonical_ref, canonical_ref)
             if direction == "both"
             else (canonical_ref,)
         )
-        try:
-            base_rows = self._connection.execute(
-                f"""
-                SELECT
-                    r.stable_ref,
-                    r.relation_type,
-                    r.relation_label,
-                    r.confidence,
-                    r.metadata_json,
-                    source.stable_ref AS source_stable_ref,
-                    source.type AS source_type,
-                    source.code AS source_code,
-                    source.title AS source_name,
-                    source.description AS source_definition,
-                    target.stable_ref AS target_stable_ref,
-                    target.type AS target_type,
-                    target.code AS target_code,
-                    target.title AS target_name,
-                    target.description AS target_definition
-                FROM knowledge_relations AS r
-                JOIN knowledge_items AS source ON source.id = r.source_item_id
-                JOIN knowledge_items AS target ON target.id = r.target_item_id
-                WHERE {direction_sql}
-                ORDER BY r.stable_ref
-                """,
-                direction_params,
-            ).fetchall()
-        except Exception as exc:
-            raise RuntimeBoundaryError("base knowledge relation query failed") from exc
+        base_rows = self._physical_relation_rows((canonical_ref,), direction)
         result = [
             self._decorate_legacy_activity_relation(self._base_relation(row))
             for row in base_rows
@@ -4414,27 +4461,15 @@ class BaseKnowledgeRepository:
                         direction=direction,
                     )
                 )
-            result.extend(
-                self._lifecycle_projection_relations(
-                    canonical_ref=canonical_ref,
-                    direction=direction,
-                )
-            )
-            result.extend(
-                self._lifecycle_policy_relations(
-                    canonical_ref=canonical_ref,
-                    direction=direction,
-                )
-            )
-            result.extend(
-                self.standard_mapping_relations(
-                    canonical_ref=canonical_ref,
-                    direction=direction,
-                )
-            )
-            if direction in {"incoming", "both"}:
-                anchor = self.get_object(canonical_ref)
-                if anchor is not None and anchor.get("object_type") == "capability":
+            anchor = _resolved.item if _resolved is not None else self.get_object(canonical_ref)
+            if anchor is not None:
+                result.extend(self._lifecycle_projection_relations(anchor, direction))
+                result.extend(self._lifecycle_policy_relations(anchor, direction))
+                # Totals use the full filtered set. Derived mappings have
+                # type maps_to_standard and no alternative relation label.
+                if not relation_types or "maps_to_standard" in relation_types:
+                    result.extend(self._standard_mappings_for_anchor(anchor, direction))
+                if direction in {"incoming", "both"} and anchor.get("object_type") == "capability":
                     focus_refs = tuple(
                         dict.fromkeys(
                             str(relation["source_ref"])
@@ -4556,7 +4591,10 @@ class BaseKnowledgeRepository:
         canonical_ref: str,
         after_ref: str,
         limit: int,
+        _resolved: _ResolvedReference | None = None,
     ) -> list[dict[str, Any]]:
+        if _resolved is not None and _resolved.canonical_ref != canonical_ref:
+            raise InvalidInputError("resolved evidence anchor does not match")
         projection_record = self._lifecycle_activity_record(canonical_ref)
         activity_relation = activity_relation_candidates(canonical_ref)
         projection_lookup_refs: tuple[str, ...] = ()
@@ -4670,9 +4708,8 @@ class BaseKnowledgeRepository:
                 if row[field] is not None and str(row[field]).strip():
                     item[field] = row[field]
             result.append(item)
-        content_object: dict[str, Any] | None = None
+        content_object = _resolved.item if _resolved is not None else self.get_object(canonical_ref)
         if self.content_enabled:
-            content_object = self.get_object(canonical_ref)
             try:
                 content_rows = self._connection.execute(
                     """
@@ -4724,19 +4761,14 @@ class BaseKnowledgeRepository:
                 if asset_links:
                     item["content_asset_links"] = asset_links
                 result.append(item)
-        capability = (
-            content_object
-            if content_object is not None
-            else self.get_object(canonical_ref)
-        )
-        if capability and capability.get("object_type") == "capability":
-            rubric = capability.get("maturity_rubric")
+        if content_object and content_object.get("object_type") == "capability":
+            rubric = content_object.get("maturity_rubric")
             if isinstance(rubric, Mapping):
                 result.append(
                     {
                         "evidence_ref": (
                             "base:runtime:maturity-rubric:"
-                            + str(capability.get("code", ""))
+                            + str(content_object.get("code", ""))
                         ),
                         "canonical_ref": canonical_ref,
                         "file_name": _MATURITY_SOURCE_NAME,
@@ -4757,8 +4789,8 @@ class BaseKnowledgeRepository:
                 projection_sources.extend(
                     self.lifecycle_projection.source_entries(canonical_ref)
                 )
-            elif str((self.get_object(canonical_ref) or {}).get("object_type", "")) == "lifecycle_process":
-                stage_code = str((self.get_object(canonical_ref) or {}).get("code", ""))
+            elif content_object and content_object.get("object_type") == "lifecycle_process":
+                stage_code = str(content_object.get("code", ""))
                 projection_sources.extend(
                     self.lifecycle_projection.stage_source_entries(stage_code)
                 )
@@ -4992,7 +5024,7 @@ class BaseKnowledgeQueryService:
         code: str | None,
         name: str | None,
         allow_relation: bool,
-    ) -> str:
+    ) -> _ResolvedReference:
         provided = sum(value is not None for value in (canonical_ref, code, name))
         if provided != 1:
             raise InvalidInputError(
@@ -5000,12 +5032,13 @@ class BaseKnowledgeQueryService:
             )
         if canonical_ref is not None:
             resolved = _canonical_ref(canonical_ref)
-            exists = self.repository.get_object(resolved) is not None
-            if allow_relation:
-                exists = exists or self.repository.get_relation(resolved) is not None
-            if not exists:
+            item = self.repository.get_object(resolved)
+            if item is not None:
+                return _ResolvedReference(resolved, item)
+            relation = self.repository.get_relation(resolved) if allow_relation else None
+            if relation is None:
                 raise ObjectNotAvailableError()
-            return resolved
+            return _ResolvedReference(resolved, None, relation)
 
         identifier = code if code is not None else name
         assert identifier is not None
@@ -5034,7 +5067,8 @@ class BaseKnowledgeQueryService:
                 f"object identifier is ambiguous; choose a candidate: {preview}{suffix}",
                 code="AMBIGUOUS_REFERENCE",
             )
-        return str(candidates[0]["canonical_ref"])
+        resolved = str(candidates[0]["canonical_ref"])
+        return _ResolvedReference(resolved, self.repository.get_object(resolved))
 
     def _cursor_context(
         self,
@@ -5526,13 +5560,13 @@ class BaseKnowledgeQueryService:
         name: str | None = None,
     ) -> ServiceResponse:
         checked_request = self._request(request)
-        resolved_ref = self._resolve_reference(
+        resolved = self._resolve_reference(
             canonical_ref=canonical_ref,
             code=code,
             name=name,
             allow_relation=False,
         )
-        item = self.repository.get_object(resolved_ref)
+        item = resolved.item
         if item is None:
             raise ObjectNotAvailableError()
         return self._response(
@@ -5557,13 +5591,14 @@ class BaseKnowledgeQueryService:
         view: str = "relations",
     ) -> ServiceResponse:
         checked_request = self._request(request)
-        resolved_ref = self._resolve_reference(
+        resolved = self._resolve_reference(
             canonical_ref=canonical_ref,
             code=code,
             name=name,
             allow_relation=True,
         )
-        anchor = self.repository.get_object(resolved_ref)
+        resolved_ref = resolved.canonical_ref
+        anchor = resolved.item
         direct_relation = anchor is None
         if direction not in {"outgoing", "incoming", "both"}:
             raise InvalidInputError("relation direction is invalid")
@@ -5613,6 +5648,7 @@ class BaseKnowledgeQueryService:
             include_bindings=include_bindings,
             object_types=checked_object_types,
             full_match_set=business_view,
+            _resolved=resolved,
         )
         if business_view:
             full_relation_data = self._related_object_data(
@@ -5810,12 +5846,13 @@ class BaseKnowledgeQueryService:
         name: str | None = None,
     ) -> ServiceResponse:
         checked_request = self._request(request)
-        resolved_ref = self._resolve_reference(
+        resolved = self._resolve_reference(
             canonical_ref=canonical_ref,
             code=code,
             name=name,
             allow_relation=True,
         )
+        resolved_ref = resolved.canonical_ref
         if include_excerpt is not False:
             raise InvalidInputError("source file excerpts are outside the MCP contract")
         checked_limit = self._limit("get_source_evidence", limit)
@@ -5836,6 +5873,7 @@ class BaseKnowledgeQueryService:
         )
         rows = self.repository.source_evidence(
             canonical_ref=resolved_ref,
+            _resolved=resolved,
             after_ref=after_ref,
             limit=checked_limit + 1,
         )

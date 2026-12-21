@@ -2,6 +2,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { hasVersionedAsset } from "./search_entry_scripts.mjs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -94,7 +95,8 @@ async function main() {
   assert(includesAll(cssSource, ["app-page-header:has(.guide-header-actions)", "page-header-actions.guide-header-actions", "display: inline-flex", "maturity-guide-download", "min-height: 30px", "maturity-guide-download:focus-visible"]), "指南下载按钮可见性、样式或键盘焦点契约不完整", issues);
   assert(guideSource.includes("data:image/png;base64,"), "指南下载资产不是图片内嵌的自包含 HTML", issues);
   assert(!cssSource.includes("iframe .") && !cssSource.includes("contentDocument"), "App 指南样式越界改写 iframe 内容", issues);
-  assert(includesAll(indexSource, ["p1-guide-reading.css?v=p1-6-guide-reading-20260716-3", "maturity-guide-name-20260716-2"]), "P1-6 样式入口或指南命名缓存版本未更新", issues);
+  assert(hasVersionedAsset(indexSource, "p1-guide-reading.css") && hasVersionedAsset(indexSource, "components/AppShell.js")
+    && read("frontend/capability-browser/components/AppShell.js").includes('label: "成熟度模型使用指南", route: "/guides/maturity-model-usage"'), "P1-6 样式入口或指南命名缓存版本未更新", issues);
 
   const baseUrl = argValue("--url");
   if (baseUrl) {

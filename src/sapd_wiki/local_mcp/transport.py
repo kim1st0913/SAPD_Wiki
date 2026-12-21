@@ -152,32 +152,67 @@ class TransportContractMiddleware:
             for key, value in scope.get("headers", [])
         }
 
-    def _record_initialize(self, body: bytes, headers: dict[str, str]) -> None:
+    @staticmethod
+    def _initialize_candidate(body: bytes) -> tuple[int | str, str, str | None] | None:
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("jsonrpc") != "2.0"
+            or payload.get("method") != "initialize"
+            or type(payload.get("id")) not in (int, str)
+        ):
+            return None
+        params = payload.get("params")
+        if (
+            not isinstance(params, dict)
+            or not isinstance(params.get("protocolVersion"), str)
+            or not params["protocolVersion"].strip()
+            or not isinstance(params.get("capabilities"), dict)
+            or not isinstance(params.get("clientInfo"), dict)
+        ):
+            return None
+
+        def safe_text(value: object) -> str | None:
+            if not isinstance(value, str):
+                return None
+            normalized = unicodedata.normalize("NFKC", value).strip()
+            if any(unicodedata.category(character) == "Cc" for character in normalized):
+                return None
+            return normalized[:128] or None
+
+        client_info = params["clientInfo"]
+        name = safe_text(client_info.get("name"))
+        if not name or not isinstance(client_info.get("version"), str):
+            return None
+        return payload["id"], name, safe_text(client_info["version"])
+
+    def _record_initialize(
+        self, candidate: tuple[int | str, str, str | None], response: bytes
+    ) -> None:
         if self._connection_store is None:
             return
         try:
-            payload = json.loads(body.decode("utf-8"))
-            if not isinstance(payload, dict) or payload.get("method") != "initialize":
+            request_id, client_name, client_version = candidate
+            envelope = json.loads(response)
+            if (
+                not isinstance(envelope, dict)
+                or envelope.get("jsonrpc") != "2.0"
+                or type(envelope.get("id")) is not type(request_id)
+                or envelope["id"] != request_id
+                or "error" in envelope
+                or not isinstance(envelope.get("result"), dict)
+            ):
                 return
-            params = payload.get("params")
-            params = params if isinstance(params, dict) else {}
-            client_info = params.get("clientInfo")
-            client_info = client_info if isinstance(client_info, dict) else {}
-
-            def safe_text(value: object) -> str | None:
-                if not isinstance(value, str):
-                    return None
-                normalized = unicodedata.normalize("NFKC", value).strip()
-                if any(unicodedata.category(character) == "Cc" for character in normalized):
-                    return None
-                return normalized[:128] or None
-
+            version = envelope["result"].get("protocolVersion")
+            if not isinstance(version, str) or version not in ACCEPTED_PROTOCOL_VERSIONS:
+                return
             connection_id = self._connection_store.save_observed_connection(
-                client_name=safe_text(client_info.get("name")),
-                client_version=safe_text(client_info.get("version")),
-                protocol_version=safe_text(
-                    params.get("protocolVersion") or headers.get("mcp-protocol-version")
-                ),
+                client_name=client_name,
+                client_version=client_version,
+                protocol_version=version,
             )
             if self._audit is not None:
                 self._audit.record(
@@ -279,17 +314,18 @@ class TransportContractMiddleware:
                 return message
             return {"type": "http.disconnect"}
 
-        if path == "/mcp":
-            raw_body = b"".join(
-                message.get("body", b"")
-                for message in body_messages
-                if message.get("type") == "http.request"
-            )
-            self._record_initialize(raw_body, headers)
-
         if path != "/mcp":
             await self.app(scope, replay_receive, send)
             return
+        candidate = None
+        if (
+            self._connection_store is not None
+            and method == "POST"
+            and body_messages[-1]["type"] == "http.request"
+        ):
+            candidate = self._initialize_candidate(
+                b"".join(message.get("body", b"") for message in body_messages)
+            )
         response_start: Message | None = None
         response_body = bytearray()
         response_finished = False
@@ -299,6 +335,8 @@ class TransportContractMiddleware:
         async def limited_send(message: Message) -> None:
             nonlocal response_start, response_finished, response_overflow
             nonlocal response_hard_overflow
+            if response_finished:
+                return
             if message["type"] == "http.response.start":
                 response_start = message
                 return
@@ -336,14 +374,28 @@ class TransportContractMiddleware:
                     {"error": "TRANSPORT_RESPONSE_INVALID"},
                 )
                 return
+            body = bytes(response_body)
             await send(response_start)
+            observe = candidate is not None and 200 <= response_start["status"] < 300
+            if observe:
+                # Uvicorn may silently discard a send after disconnect. Poll the
+                # original channel before the final body: after it, ASGI reports
+                # disconnect even for a normally completed response.
+                try:
+                    observe = not await Request(scope, receive).is_disconnected()
+                except Exception:
+                    observe = False
             await send(
                 {
                     "type": "http.response.body",
-                    "body": bytes(response_body),
+                    "body": body,
                     "more_body": False,
                 }
             )
+            # Observation is per completed exchange. JSON-RPC IDs can be reused
+            # by independent clients and must never become global dedupe keys.
+            if observe and candidate is not None:
+                self._record_initialize(candidate, body)
 
         try:
             with anyio.fail_after(self.timeout_seconds):

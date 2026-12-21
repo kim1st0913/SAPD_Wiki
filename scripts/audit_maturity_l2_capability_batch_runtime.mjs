@@ -374,6 +374,39 @@ function renderedL2LevelButton(rendered, mode, dimension, level) {
   return rendered.match(new RegExp(`<button[^>]+data-score-mode="${mode}"[^>]+data-element="${dimension}"[^>]+data-score-level="${level}"[^>]*>`))?.[0] || "";
 }
 
+// Stale UI state must not resurrect the retired child settings on either kind of focus.
+for (const [level, focus, point] of [
+  ["L2", "focus-A-direct", "item-A-direct"],
+  ["FOCUS", "focus-A-direct", "item-A-direct"],
+  ["FOCUS", "focus-A-service", "item-A-service"],
+]) {
+  for (const readOnly of [false, true]) {
+    const view = createHarness();
+    const project = useCapability(view, makeDetail());
+    Object.assign(view.model, {
+      selectedScoreViewLevel: level, selectedScoreViewId: level === "L2" ? "cap-A" : focus,
+      selectedFocusId: focus, selectedScoreItemId: point, focusBatchOpen: true,
+    });
+    Object.assign(project.project, { readOnly, status: readOnly ? "completed" : "scoring" });
+    const before = JSON.stringify(project.scoreEntries);
+    const html = view.renderScoringTab(project);
+    assert.equal(JSON.stringify(project.scoreEntries), before);
+    assert.equal(view.model.selectedScoreItemId, point);
+    assert.doesNotMatch(html, /toggle-focus-batch|下级评估设置|data-maturity-focus-batch-slider/);
+    if (level === "FOCUS") {
+      assert.ok(html.includes(`data-score-item-id="${point}"`));
+      assert.match(html, /aria-label="当前关注点摘要"/);
+      assert.equal(html.includes("maturity-v4-service-tabs"), focus === "focus-A-service");
+      assert.doesNotMatch(html, /data-maturity-l2-(uniform-mode|clear-side)/);
+    } else if (!readOnly) {
+      assert.equal((html.match(/data-capability-applicability-toggle/g) || []).length, 1);
+      for (const attr of ["data-maturity-l2-uniform-mode", "data-maturity-l2-clear-side"]) {
+        assert.equal(html.split(attr).length - 1, 2);
+      }
+    }
+  }
+}
+
 const harness = createHarness();
 const errorTimerCount = harness.pendingTimerCount();
 harness.showToast("L2 组织维度存在冲突", "error");

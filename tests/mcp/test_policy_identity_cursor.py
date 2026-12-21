@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -176,7 +177,7 @@ class PolicyIdentityCursorTests(unittest.TestCase):
                     create_service(self.root, self.database, policy=policy)
 
         self.service.close()
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "UPDATE knowledge_objects SET object_type='unknown_type' WHERE canonical_ref='fixture://objects/hidden-a'"
             )
@@ -186,7 +187,7 @@ class PolicyIdentityCursorTests(unittest.TestCase):
 
     def test_unknown_relation_type_blocks_startup(self) -> None:
         self.service.close()
-        with sqlite3.connect(self.database) as connection:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute(
                 "UPDATE knowledge_relations SET relation_type='unknown_relation' WHERE relation_ref='fixture://relations/a-to-hidden'"
             )

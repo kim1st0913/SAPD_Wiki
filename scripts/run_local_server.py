@@ -84,6 +84,7 @@ def load_projection_api_module() -> Any | None:
 
 
 projection_api = load_projection_api_module()
+note_context = getattr(projection_api, "note_context", None)
 
 
 API_PREFIX = "/api/v1/"
@@ -415,6 +416,11 @@ def sanitize_user_export_file_name(value: Any, fallback: str = "sapd-export") ->
     if not callable(helper):
         raise RuntimeError("shared user export filename sanitizer is unavailable")
     return str(helper(value, fallback))
+
+
+class LocalWebServer(ThreadingHTTPServer):
+    # A fresh shell loads more assets concurrently than the default backlog of five.
+    request_queue_size = 64
 
 
 class RuntimeLogger:
@@ -751,6 +757,8 @@ class BundleRuntime:
             item["tags"] = json.loads(item.get("tags_json") or "[]")
         except json.JSONDecodeError:
             item["tags"] = []
+        if note_context:
+            note_context.decode_note(item)
         item.pop("tags_json", None)
         return item
 
@@ -769,7 +777,7 @@ class BundleRuntime:
         with self.open_user_connection() as connection:
             rows = connection.execute(
                 f"""
-                SELECT {USER_NOTE_SELECT_COLUMNS}
+                SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS) if note_context else USER_NOTE_SELECT_COLUMNS}
                 FROM user_notes
                 {where}
                 ORDER BY updated_at DESC
@@ -913,9 +921,11 @@ class BundleRuntime:
                 """,
                 (note_id, target_ref, body, status, page_route, page_title, anchor_type, object_type, object_title, tags_json),
             )
+            if note_context:
+                note_context.save(connection, note_id, payload.get("context_json"))
             row = connection.execute(
                 f"""
-                SELECT {USER_NOTE_SELECT_COLUMNS}
+                SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS) if note_context else USER_NOTE_SELECT_COLUMNS}
                 FROM user_notes
                 WHERE id = ?
                 """,
@@ -967,7 +977,7 @@ class BundleRuntime:
             )
             row = connection.execute(
                 f"""
-                SELECT {USER_NOTE_SELECT_COLUMNS}
+                SELECT {note_context.select_columns(connection, USER_NOTE_SELECT_COLUMNS) if note_context else USER_NOTE_SELECT_COLUMNS}
                 FROM user_notes
                 WHERE id = ?
                 """,
@@ -1003,7 +1013,7 @@ class BundleRuntime:
                 ),
             )
         self.logger.write("info", "user note deleted", note_id=normalized_id, deleted=deleted)
-        return {"ok": True, "deleted": deleted}
+        return {"ok": True, "id": normalized_id, "deleted": deleted}
 
     def normalize_workspace_status(self, value: Any) -> str:
         status = str(value or "active").strip() or "active"
@@ -2285,13 +2295,20 @@ def build_handler(
                         "/api/v1/knowledge/evidence",
                         "/api/v1/knowledge/version",
                     }:
-                        self.send_json(
-                            200,
-                            projection_api.content_knowledge_response(
-                                parsed.path,
-                                params,
-                            ),
-                        )
+                        # A missing object or ambiguous target has the same meaning
+                        # in the packaged runtime and the development Web API.
+                        try:
+                            payload = projection_api.content_knowledge_response(parsed.path, params)
+                        except (projection_api.McpCoreError, ValueError) as error:
+                            code = error.code.lower() if isinstance(error, projection_api.McpCoreError) else "bad_request"
+                            self.send_json(
+                                404 if code == "object_not_available" else 400,
+                                projection_api.create_envelope(
+                                    {"error": code, "message": str(error), "path": parsed.path}
+                                ),
+                            )
+                            return
+                        self.send_json(200, payload)
                         return
                     if parsed.path == "/api/v1/content/assets":
                         self.send_json(
@@ -2770,7 +2787,7 @@ def run_server(
             else None
         ),
     )
-    server = ThreadingHTTPServer((host, port), handler)
+    server = LocalWebServer((host, port), handler)
     logger.write("info", "local server listening", url=state["url"])
 
     def stop_server(signum: int, _frame: Any) -> None:

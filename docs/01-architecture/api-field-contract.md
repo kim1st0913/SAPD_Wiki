@@ -151,6 +151,18 @@
 | `warnings_count` | number | 警告数量 |
 | `issue_count` | number | 问题数量 |
 
+### 4.5 维护详情的来源与版本
+
+0.4.3 展开详情后，`dataClient` 分别读取 `GET /api/v1/knowledge/evidence` 与 `GET /api/v1/knowledge/version`。现有页面投影提供的来源位置与本次返回的核定依据分开标识。
+
+| 请求或响应 | 使用规则 |
+|---|---|
+| `canonical_ref` | 使用后端已给出的单个正式引用。返回每条证据的引用都要匹配 |
+| `target_ref` | 标准使用框架、表及完整行 ID。字典使用类型和投影 ID。后端核对唯一有效对象，返回 `data.canonical_ref` 和 `data.items`。不得用首条证据推测对象 |
+| 引用错误 | 缺失、混用或重复参数返回 400。目标未能唯一解析返回 404。Web 与包内服务使用相同错误语义 |
+| 版本与范围 | 证据响应的 `knowledge_version` 与版本接口的 `data.knowledge_version` 分开核对。不一致提示重读。请求不含原文摘录，`page.has_more` 为真时不能断言未返回的指纹已变化 |
+| 记录回访 | 用户批注的可选 `context_json` 只保存最小坐标，详见[工作区合同](../06-implementation/user-workspace-v1-to-v4-design.md)。本轮不升级正式库 |
+
 ## 5. 当前离线 JSON 文件映射
 
 | 离线数据包 | 对应 API | 用途 |

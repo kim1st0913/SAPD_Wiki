@@ -2,9 +2,9 @@
 
 ## 1. 文档状态
 
-- 契约版本：`1.1`
-- 确认日期：`2026-07-19`
-- 当前状态：`implemented / verified（2026-07-27）`
+- 契约版本：`1.2`
+- 初始确认日期：`2026-07-19`
+- 当前状态：0.4.3 保护规则已实现，2026-12-13 隔离验收通过。真实批次和正式发布另验。
 - 适用范围：项目正式基础库的 Excel 导入、审批、来源追踪、导入摘要导出和 staging / review 生命周期。
 - 不适用范围：用户库导入、成熟度客户资料导入、前端页面导入向导和历史重复来源引用的存量去重。
 
@@ -58,13 +58,21 @@ stage
 
 ## 4. 批准状态门禁
 
+### 4.0 预览、冲突与人工保留
+
+`stage-excel` 将本次选择的工作表、来源、目标及依赖状态绑定到 `stage_summary.review_preview`。审批时重新计算。无预览、摘要或来源变化、阻断校验、未处置冲突、端点缺失时停止。即使来源文件相同，也不能借已批准的工作表放行其他表。
+
+人工对象、关系及其来源在更新和清理前均需检查。保留现值使用 `keep-manual <import_job_id> --staging-id <id> --preview-digest <digest> --reviewer <name> --reason <text>`，一条决定只适用于这一版预览中的一个受保护目标。姓名与理由用于追溯，不能代替授权。决定失效后需重新预览，不能强行覆盖或自动忽略可选关系。
+
+基础库导出复核已批准范围、受保护决定和有向关系。内容发布另核父版本及查询、资产候选的指纹。验证失败时保留上一可用版本。验收见[四组验收记录](../06-implementation/four-group-acceptance-0.4.3.md)。
+
 ### 4.1 允许状态
 
 只有 `status=reviewing` 的 job 可以进入 approve。状态判定必须与正式表写入位于同一个 `BEGIN IMMEDIATE` 事务中。
 
 | 当前状态 | approve 行为 |
 |---|---|
-| `reviewing` | 允许继续，执行现有 validation 和正式表写入 |
+| `reviewing` | 在同一写事务里重建预览并检查阻断、人工裁定、来源与依赖，全部通过后才写正式表 |
 | `approved` | 拒绝且不写入，返回 `IMPORT_ALREADY_APPROVED` |
 | `pending` / `parsed` | 拒绝且不写入，返回 `IMPORT_NOT_STAGED` |
 | `rejected` / `failed` | 拒绝且不写入，返回 `IMPORT_JOB_CLOSED` |
@@ -203,7 +211,7 @@ LIMIT 1;
 ## 8. 每次导入后的标准操作
 
 1. `stage-excel` 创建新的 reviewing job。
-2. 检查 validation、候选数量、来源 hash 和 selected sheets。
+2. 核对校验结果、候选数、来源指纹、工作表和预览摘要，逐条处理阻断或人工冲突。
 3. 显式记录本次 job ID，后续命令不依赖“最新任务”猜测。
 4. 只批准一次；重复批准必须被状态门禁阻止。
 5. 使用本 job ID 生成导入摘要、数据包和审计报告。

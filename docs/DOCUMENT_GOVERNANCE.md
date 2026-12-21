@@ -127,7 +127,6 @@
 - `09-delivery/desktop-packaging-runbook.md`
 - `09-delivery/mac-dmg-browser-parity-contract.md`
 - `09-delivery/release-acceptance-matrix-0.1.md`
-- `09-delivery/windows-github-installer-migration-plan-2026-07-27.md`
 
 ## 7. 归档规则
 

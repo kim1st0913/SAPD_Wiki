@@ -4,9 +4,10 @@
 
 ## 摘要
 
-- 生成日期：2026-06-01
-- 问题总数：197
-- 当前未关闭问题数：5
+- 更新日期：2026-12-13
+- 问题总数：202
+- 当前未关闭问题数：8
+- 当前文件另保留 1 项已退役记录和 1 项已关闭记录。
 - 已关闭归档问题数：192
 - 当前入口：`docs/06-implementation/open-issues.md`
 - 已关闭归档：`docs/05-archive/open-issues-history/2026-06.md`
@@ -15,17 +16,18 @@
 
 | 状态 | 数量 |
 |---|---:|
-| (空) | 1 |
-| 部分完成 | 1 |
-| 部分完成 / Web 与 Windows 构建链路通过，安装态矩阵待完成 | 1 |
-| 待业务确认 / 映射门禁阻断 | 1 |
-| 业务接受 | 6 |
-| 已关闭 | 56 |
-| 已关闭 / 自动验收通过 | 1 |
-| 已规划 / 待用户明确启动，不进入当前开发 | 1 |
-| 已回退 | 1 |
 | 已修复 | 127 |
+| 业务接受 | 6 |
 | 已修复，后续可继续优化 | 1 |
+| 已回退 | 1 |
+| 已关闭 | 56 |
+| 已关闭 / 自动验收通过 | 2 |
+| 方案已定，待实施与验收 | 1 |
+| 隔离验收通过，正式环境待验 | 3 |
+| 独立 Demo，待迁移裁定 | 1 |
+| 本机限定路径部分接收，性能与跨端待验 | 1 |
+| 已退役 / 不执行 | 1 |
+| V3 提案已就绪 / 分批业务复核中 | 1 |
 | 暂不修复 / 已回退 | 1 |
 
 ## 重复编号
@@ -234,8 +236,13 @@
 | OI-190 | 业务接受 | macOS DMG 外部分发签名公证、安装与更新机制待确认 | macOS 交付 / 签名公证 / 安装更新机制 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-192 | 已关闭 | 成熟度评分工作台服务、评分定义与主动作契约未按截图落地 | 前端 / 成熟度评分 / 产品设计 / 防回归审计 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-191 | 已关闭 | 全局共享标题区视觉 token 偏离旧 DMG 基线 | 前端 / 共享 App Shell / 设计 / 审计 | docs/05-archive/open-issues-history/2026-06.md |
-| OI-199 | 部分完成 / Web 与 Windows 构建链路通过，安装态矩阵待完成 | 本地 MCP 正式知识访问已接入，安装态与客户端矩阵仍待完成 | 架构 / 本地 API / OAuth / TLS / 数据授权 / 审计 / macOS / Windows | docs/06-implementation/open-issues.md |
-| OI-200 | 已规划 / 待用户明确启动，不进入当前开发 | MCP 2026-07-28 双时代协议与 Web/App 前端分流 | 架构 / MCP 协议 / OAuth / shared runtime / Web / App / 客户端兼容 / 打包 | docs/06-implementation/open-issues.md |
-| OI-197 | 待业务确认 / 映射门禁阻断 | 成熟度评分依据与当前能力字典尚未全量映射 | 数据 / 成熟度 / 当前字典 / 源 Excel / 业务确认 | docs/06-implementation/open-issues.md |
+| OI-205 | 隔离验收通过，正式环境待验 | 跨模块定位与证据回看可能落到错误分支 | shared runtime / 标准 / 环境 / 生命周期 | docs/06-implementation/open-issues.md |
+| OI-204 | 隔离验收通过，正式环境待验 | 草稿保护、批量结果与 Issue 回到原对象 | shared runtime / 用户状态 / 导航 | docs/06-implementation/open-issues.md |
+| OI-203 | 隔离验收通过，正式环境待验 | 重导可能覆盖人工裁定，阻断批次仍能批准 | ETL / 数据治理 / 审批与发布 | docs/06-implementation/open-issues.md |
+| OI-202 | 方案已定，待实施与验收 | 成熟度重导、锁定快照与 L2 草稿的评分一致性 | 成熟度 / 评分 / 导入 / 报告 | docs/06-implementation/open-issues.md |
+| OI-201 | 独立 Demo，待迁移裁定 | 安全运行知识页面、来源保真、结构化调研题与 MCP 查询 | 产品 / 内容治理 / 数据 / MCP | docs/06-implementation/open-issues.md |
+| OI-199 | 本机限定路径部分接收，性能与跨端待验 | MCP 正确性、性能、连接与审计、跨端和安装态 | MCP / 审计 / macOS / Windows | docs/06-implementation/open-issues.md |
+| OI-200 | 已退役 / 不执行 | MCP 双时代协议与 Web/App 前端分流 | 架构 / MCP / Web / App | docs/06-implementation/open-issues.md |
+| OI-197 | V3 提案已就绪 / 分批业务复核中 | 成熟度评分依据与当前能力字典尚未全量映射 | 数据 / 成熟度 / 当前字典 / 源 Excel / 业务确认 | docs/06-implementation/open-issues.md |
 | OI-138 | 暂不修复 / 已回退 | 关注点关系图谱标签与节点 / 连线碰撞 | 前端 / 图谱布局 / 设计 | docs/06-implementation/open-issues.md |
-| OI-128 | 部分完成 | USER-WRITE-UI-1：批注 / 工作台用户写入入口 | 前端 / 用户数据 / Delivery Bundle | docs/06-implementation/open-issues.md |
+| OI-128 | 已关闭 / 自动验收通过 | USER-WRITE-UI-1：批注 / 工作台用户写入入口 | 前端 / 用户数据 / Delivery Bundle | docs/06-implementation/open-issues.md |

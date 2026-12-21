@@ -25,9 +25,9 @@
     todo: "待处理",
     reviewing: "处理中",
     waiting_confirm: "待确认",
-    confirmed: "已确认",
+    confirmed: "已采纳",
     closed: "已关闭",
-    deferred: "暂不处理",
+    deferred: "已忽略",
   };
 
   const ANCHOR_LABELS = {
@@ -184,13 +184,17 @@
     return raw.replace("T", " ").replace("Z", "").slice(0, 16);
   }
 
-  function renderNoteCard(note, { editingNoteId = "", editDraft = "", currentTargetRef = "", currentNoteId = "", index = 0, expandedNoteIds = [], noteContexts = {} } = {}) {
+  function renderNoteCard(note, { editingNoteId = "", editDraft = "", currentTargetRef = "", currentNoteId = "", index = 0, expandedNoteIds = [], noteContexts = {}, deleteNoteId = "", saving = false } = {}) {
+    const disabled = saving ? " disabled" : "";
+    const deleting = text(note.id).trim() === deleteNoteId;
     const status = text(note.status || "todo");
     const editing = text(note.id).trim() === text(editingNoteId).trim();
     const anchorType = text(note.anchor_type || "object");
     const anchorLabel = ANCHOR_LABELS[anchorType] || "对象";
     const noteTarget = text(note.object_title || note.object_type || note.page_title || "当前页面");
-    const isCurrent = text(note.id).trim() === text(currentNoteId).trim() || text(note.target_ref).trim() === text(currentTargetRef).trim();
+    const isCurrent = currentNoteId
+      ? text(note.id).trim() === text(currentNoteId).trim()
+      : text(note.target_ref).trim() === text(currentTargetRef).trim();
     const noteNumber = index + 1;
     const expanded = editing || list(expandedNoteIds).map(text).includes(text(note.id).trim());
     const context = noteContexts[text(note.id).trim()] || note.display_context || {};
@@ -221,26 +225,30 @@
           </div>
           ${
             editing
-              ? `<textarea class="annotation-note-edit" data-user-note-edit-draft="${escape(note.id)}" rows="4">${escape(editDraft || note.body || "")}</textarea>`
+              ? `<textarea class="annotation-note-edit" data-user-note-edit-draft="${escape(note.id)}" rows="4"${disabled}>${escape(editDraft)}</textarea>`
               : `<p>${escape(note.body || "暂无批注内容")}</p>`
           }
           <div class="annotation-note-footer">
-            <select data-user-note-status="${escape(note.id)}" aria-label="修改批注状态">
+            <select data-user-note-status="${escape(note.id)}" aria-label="修改 Issue 状态"${disabled}>
               ${Object.entries(STATUS_LABELS)
                 .map(([value, label]) => `<option value="${escape(value)}"${value === status ? " selected" : ""}>${escape(label)}</option>`)
                 .join("")}
             </select>
             <span class="annotation-note-actions">
-              <button type="button" data-user-note-jump="${escape(note.id)}">定位</button>
+              <button type="button" data-user-note-jump="${escape(note.id)}"${disabled}>定位</button>
+              <button type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${escape(note.id)}"${disabled}>查看详情</button>
               ${
                 editing
                   ? `
-                    <button type="button" data-user-note-edit-save="${escape(note.id)}">保存</button>
-                    <button type="button" data-user-note-edit-cancel>取消</button>
+                    <button type="button" data-user-note-edit-save="${escape(note.id)}"${disabled}>保存</button>
+                    <button type="button" data-user-note-edit-cancel${disabled}>取消</button>
                   `
-                  : `<button type="button" data-user-note-edit="${escape(note.id)}">编辑</button>`
+                  : `<button type="button" data-user-note-edit="${escape(note.id)}"${disabled}>编辑</button>`
               }
-              <button type="button" data-user-note-delete="${escape(note.id)}">删除</button>
+              ${deleting
+                ? `<button type="button" data-user-note-delete-confirm="${escape(note.id)}"${disabled}>确认删除</button>
+                   <button type="button" data-user-note-delete-cancel${disabled}>取消</button>`
+                : `<button type="button" data-user-note-delete="${escape(note.id)}"${disabled}>删除</button>`}
             </span>
           </div>
         </div>
@@ -298,36 +306,39 @@
     `;
   }
 
-  function render({ open = false, target, pageTarget, notes = [], noteContexts = {}, favorite, status = {}, draft = "", editingNoteId = "", editDraft = "", expandedNoteIds = [], currentNoteId = "", pendingTargetLabel = "", contextMenu = null, jumpFailure = null }) {
+  function render({ open = false, target, pageTarget, notes = [], noteContexts = {}, favorite, status = {}, draft = "", editingNoteId = "", editDraft = "", expandedNoteIds = [], currentNoteId = "", pendingTargetLabel = "", contextMenu = null, jumpFailure = null, returnToIssueId = "", deleteNoteId = "" }) {
     const currentTarget = target || pageTarget;
     if (!currentTarget?.targetRef) return "";
-    const loading = status.state === "loading";
-    const unavailable = status.state === "api_unavailable" || status.state === "api_error";
+    const loading = status.noteDataState === "loading";
+    const unavailable = status.noteDataState === "error";
     const saving = Boolean(status.savingNote);
     const pageRoute = text(pageTarget?.code || "").trim();
     const canonicalPageRoute = canonicalAnnotationRoute(pageRoute);
     const pageNotes = list(notes).filter((note) => isSameAnnotationPageRoute(note.page_route, pageRoute));
     const currentPageCount = pageNotes.length;
-    const disabledAttr = loading || unavailable || saving ? " disabled" : "";
+    const disabledAttr = saving ? " disabled" : "";
+    const countLabel = unavailable ? "读取失败" : loading ? "正在读取" : `当前页 ${currentPageCount} 条`;
     const title = currentTarget.title || currentTarget.code || currentTarget.targetRef;
     const pageTitle = pageTarget?.title || pageTarget?.code || "当前页面";
     const anchorLabel = currentTarget.objectType === "page" ? "当前页面" : currentTarget.objectLabel || "当前对象";
     const targetMeta = annotationTargetMeta(currentTarget);
     const draftGuard = Boolean(status.draftGuard);
-    const tabAriaLabel = `${open ? "收起" : "展开"}批注面板，当前页 ${currentPageCount} 条批注`;
+    const tabCount = unavailable || loading ? countLabel : `当前页 ${currentPageCount} 条批注`;
+    const tabAriaLabel = `${open ? "收起" : "展开"}批注面板，${tabCount}`;
     return `
       ${renderContextMenu(contextMenu)}
       <aside class="user-annotation-drawer ${open ? "is-open" : ""} ${unavailable ? "is-unavailable" : ""} ${currentPageCount ? "has-notes" : ""}" aria-label="批注工作台" data-annotation-drawer data-annotation-page-route="${escape(canonicalPageRoute)}">
         <button class="annotation-drawer-tab" type="button" data-annotation-drawer-toggle aria-expanded="${open ? "true" : "false"}" aria-label="${escape(tabAriaLabel)}" title="${escape(tabAriaLabel)}">
-          <span class="annotation-tab-count" aria-hidden="true">${escape(currentPageCount)}</span>
+          <span class="annotation-tab-count" aria-hidden="true">${unavailable ? "!" : loading ? "…" : escape(currentPageCount)}</span>
           <span class="annotation-tab-label">批注</span>
         </button>
         <section class="annotation-drawer-panel" aria-hidden="${open ? "false" : "true"}">
           <header class="annotation-drawer-header">
             <div>
-              <span class="annotation-kicker">当前页 ${escape(currentPageCount)} 条</span>
+              <span class="annotation-kicker">${escape(countLabel)}</span>
               <h2>批注</h2>
             </div>
+            ${returnToIssueId ? `<button type="button" class="annotation-drawer-close" data-app-route="/workbench/annotations" data-issue-return="${escape(returnToIssueId)}">回到清单</button>` : ""}
             <button type="button" class="annotation-drawer-close" data-annotation-drawer-close aria-label="收起批注面板">收起</button>
           </header>
           <div class="annotation-drawer-fixed">
@@ -340,23 +351,25 @@
               draftGuard
                 ? `
                   <div class="annotation-draft-guard" role="alert">
-                    <strong>当前批注尚未保存</strong>
+                    <strong>当前 Issue 尚未保存</strong>
                     <span>准备切换到：${escape(pendingTargetLabel || "新页面")}</span>
                     <div>
                       <button type="button" data-annotation-draft-save-switch${disabledAttr}>保存并切换</button>
                       <button type="button" data-annotation-draft-discard-switch${disabledAttr}>放弃并切换</button>
-                      <button type="button" data-annotation-draft-cancel-switch>继续编辑</button>
+                      <button type="button" data-annotation-draft-cancel-switch${disabledAttr}>继续编辑</button>
                     </div>
                   </div>
                 `
                 : ""
             }
+            ${status.noteError ? `<div class="annotation-jump-failure" role="alert"><p>${escape(status.noteError)}</p></div>` : ""}
+            ${unavailable ? `<div class="annotation-jump-failure" role="alert"><p>Issue 读取失败。${pageNotes.length ? "仍显示上次的记录。" : ""}</p><button type="button" data-user-notes-retry>重新读取</button></div>` : ""}
             ${renderJumpFailure(jumpFailure)}
             <form class="annotation-create-form" data-user-note-form>
               <label for="userAnnotationDraft">添加批注</label>
               <textarea id="userAnnotationDraft" data-user-note-draft rows="5" placeholder="记录复核结论、待确认点或需要后续处理的问题。" ${disabledAttr}>${escape(draft)}</textarea>
               <div class="annotation-form-tools">
-                <button type="submit"${disabledAttr}>${escape(saving ? "保存中" : "保存批注")}</button>
+                <button type="submit"${draftGuard ? " disabled" : disabledAttr}>${escape(saving ? "保存中" : "保存批注")}</button>
               </div>
             </form>
           </div>
@@ -364,7 +377,7 @@
             ${renderLegacyFavorite(favorite)}
             <section class="annotation-section">
               <h3>${escape(pageTitle)} 批注</h3>
-              ${renderNoteList(pageNotes, loading ? "正在读取批注..." : "当前页面暂无批注", { editingNoteId, editDraft, expandedNoteIds, currentTargetRef: currentTarget.targetRef, currentNoteId, noteContexts })}
+              ${renderNoteList(pageNotes, unavailable ? "暂时无法显示 Issue。" : loading ? "正在读取批注..." : "当前页面暂无批注", { editingNoteId, editDraft, expandedNoteIds, currentTargetRef: currentTarget.targetRef, currentNoteId, noteContexts, deleteNoteId, saving: saving || draftGuard })}
             </section>
           </div>
         </section>

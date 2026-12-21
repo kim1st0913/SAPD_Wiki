@@ -1947,7 +1947,7 @@ body.is-resizing {
 }
 
 .standards-mode .source-nav-pane,
-.standards-mode .source-detail-pane,
+.standards-mode .source-detail-pane:not([data-shell-open="true"]),
 .standards-mode .workspace-resizer {
   display: none;
 }
@@ -1968,7 +1968,7 @@ body.is-resizing {
   grid-column: 1 / -1;
 }
 
-.knowledge-directory-mode .source-detail-pane,
+.knowledge-directory-mode .source-detail-pane:not([data-shell-open="true"]),
 .knowledge-directory-mode .workspace-resizer {
   display: none;
 }

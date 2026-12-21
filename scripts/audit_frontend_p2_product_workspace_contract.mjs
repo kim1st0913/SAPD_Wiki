@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { frontendIndexAsset } from "./search_entry_scripts.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const configPath = path.join(projectRoot, "config/frontend-p2-product-workspace.json");
@@ -67,7 +68,7 @@ async function main() {
   const directoryActions = capabilityDirectoryActions(directoryRenderSource);
 
   assert(routePackagesSource.includes('return ["analyticsSummary", "maintenanceIndex", "dashboardKnowledgeSummary"]'), "P2-1 总览未使用三个轻量权威摘要", issues);
-  assert(includesAll(overviewSource, ["P2ProductWorkspace", "workbenchIssueSummary", "workbenchRecentIssueRows(issueRows, 5)", "dashboardSnapshot?.(3)", "dashboardSummaries"]), "P2-1 工作台与知识库概览组件接入不完整", issues);
+  assert(includesAll(overviewSource, ["P2ProductWorkspace", "workbenchIssueSummary", "issueSummary.activeGroup?.recent", "dashboardSnapshot?.(3)", "dashboardSummaries"]), "P2-1 工作台与知识库概览组件接入不完整", issues);
   assert(includesAll(dataClientSource, ["dashboardKnowledgeSummary", "/api/v1/dashboard/knowledge-summary", "getDashboardKnowledgeSummary"]), "P2-1 轻量统计客户端契约不完整", issues);
   assert(includesAll(apiSource, ["def dashboard_knowledge_summary", '"information_environments"', '"environment_segment_types"', '"information_objects"', '"environment_master_records"', '"application_system_types"', '"work_functions"', '"standard_frameworks"', '"lc_ap_stages"', '"lc_dt_stages"', '"slide_decks"']), "P2-1 服务端轻量统计字段不完整", issues);
   assert(serverSource.includes('/api/v1/dashboard/knowledge-summary'), "P2-1 5173 开发服务未暴露轻量统计接口", issues);
@@ -84,7 +85,8 @@ async function main() {
   assert(config.p2_1?.dashboardComposition?.rule === "action-lists-are-bounded-subsections-not-recent-content-walls" && config.p2_1?.dashboardComposition?.forbiddenRegression === "flat-list-only-workbench", "P2-1 待办中心与内部任务列表的层级契约未固化", issues);
   assert(config.p2_1?.dashboardComposition?.title === "待办工作" && config.p2_1?.dashboardComposition?.crossStreamSummary === "forbidden" && !config.p2_1?.dashboardComposition?.layers?.includes("work-status-overview"), "P2-1 ISSUE 与成熟度评估仍可能被混进统计区", issues);
   assert(config.p2_1?.usageGuide?.pattern === "single-document-directory" && config.p2_1?.usageGuide?.groups?.operational?.length === 3 && !config.p2_1?.usageGuide?.groups?.knowledge && config.p2_1?.usageGuide?.routes?.length === 3 && config.p2_1?.usageGuide?.placement?.primary === "beside-work-items" && config.p2_1?.usageGuide?.columnBalance === "work-items-65-quick-start-35", "P2-1 快速开始与待办并列布局契约不完整", issues);
-  assert(includesAll(workspaceSource, ["function renderUsageGuide", "function renderUsageGuideRow", "QUICK START", "快速开始", "MCP 集成", "ISSUE 生成与管理", "成熟度评估", "生成本机安全连接证书", "业务页面创建 Issue", "创建项目 → 选择模板", "进入设置", "进入清单", "开始评估", "状态、优先级、页面定位、处理结果和导出统一管理。", "项目、模板、评分、复核、结果与报告统一管理。", 'route: "/settings/ai-integration"', 'route: "/workbench/annotations"', 'route: "/workbench/maturity"', "dashboard-usage-guide-item"]), "P2-1 快速开始、证书步骤、工作流摘要或操作不完整", issues);
+  assert(includesAll(workspaceSource, ["function renderUsageGuide", "function renderUsageGuideRow", "QUICK START", "快速开始", "MCP 集成", "ISSUE 生成与管理", "成熟度评估", "启动本机 MCP", "复制本机 HTTP 地址", "业务页面创建 Issue", "创建项目 → 选择模板", "进入设置", "进入清单", "开始评估", "状态、优先级、页面定位、处理结果和导出统一管理。", "项目、模板、评分、复核、结果与报告统一管理。", 'route: "/settings/ai-integration"', 'route: "/workbench/annotations"', 'route: "/workbench/maturity"', "dashboard-usage-guide-item"]), "P2-1 快速开始、本机连接步骤、工作流摘要或操作不完整", issues);
+  assert(excludesAll(workspaceSource, ["生成本机安全连接证书", "本机批准授权"]), "快速开始仍引导使用退役的 MCP 证书或授权流程", issues);
   assert(excludesAll(workspaceSource, ["知识库概况", "知识库与指南说明", "KNOWLEDGE GUIDE", "dashboard-dictionary-summary"]), "P2-1 首页仍保留知识概况或独立导航统计表", issues);
   assert(!workspaceSource.includes("选择知识域 → 展开目录") && !workspaceSource.includes("打开安全指南 → 选择主题"), "P2-1 知识库与指南静态说明仍保留重复流程解释", issues);
   assert(workspaceSource.indexOf("${renderKnowledge(summary)}") < workspaceSource.indexOf('<div class="dashboard-p2-action-grid">') && workspaceSource.indexOf("${renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary })}") < workspaceSource.indexOf('${renderUsageGuide(guides.operational, "operational")}'), "P2-1 首页顺序不是统计、待办、快速开始", issues);
@@ -93,7 +95,7 @@ async function main() {
   assert(includesAll(workspaceSource, ["待办工作", "renderWorkstreamLead", "dashboard-workstream-lead", "dashboard-workstream-list-head", "dashboard-workbench-foot", "处理架构评审问题", "继续客户评估项目", "继续处理", "继续评估"]), "P2-1 待办工作仍缺少独立工作流、快捷继续或分组摘要", issues);
   assert(excludesAll(workspaceSource, ["renderWorkbenchOverview", "dashboard-workbench-overview", "本地工作进度", "继续评审与评估", "ISSUE 总数"]), "P2-1 仍保留跨 ISSUE / 成熟度评估混合概览", issues);
   assert(excludesAll(workspaceSource, ["dashboard-workbench-card", ">进入<", "进入<em>工作台", "dashboard-workbench-updated"]), "P2-1 首页回退到旧大入口卡或重复更新时间", issues);
-  assert(includesAll(appSource, ["function workbenchRecentIssueRows", "workbenchIssueDateValue(right) - workbenchIssueDateValue(left)", "dashboardIssueId", "options.workbenchIssueId", "{ workbenchIssueId: dashboardIssueId }", 'state.workbenchIssueSortKey = "updated"']), "P2-1 最近 ISSUE 排序或显式对象打开契约未固化", issues);
+  assert(includesAll(appSource, ["function workbenchRecentIssueRows", "workbenchIssueDateValue(right) - workbenchIssueDateValue(left)", "dashboardIssueId", "options.workbenchIssueId", "workbenchIssueId: dashboardIssueId", 'state.workbenchIssueSortKey = previous?.sort || "updated"', "workbenchRecentIssueRows(matching, 3)", "issue.statusValue === status"]), "P2-1 最近 ISSUE 排序或显式对象打开契约未固化", issues);
   assert(includesAll(maturitySource, ["function dashboardSnapshot(limit = 3)", "statisticsReadyForDisplay(detail)", "resultReadyCount", "resultReady", "ensureDashboardData()", "loadPromise"]), "P2-1 成熟度最近项目摘要未复用真实项目与正式统计口径", issues);
   assert(includesAll(cssSource, ["width: min(100%, 1560px)", "dashboard-stat-mosaic-secondary", "dashboard-navigation-stats", "dashboard-workstream-lead", "dashboard-workstream-list-head", "dashboard-recent-row", "dashboard-overflow-popover", "dashboard-workbench-foot", "grid-template-columns: repeat(6, minmax(0, 1fr))", "grid-auto-rows: 64px", "tone-ocean", "tone-sunset", "tone-orchid", "oklch"]), "P2-1 Apple 待办工作、紧凑单排核心统计或次级统计样式不完整", issues);
   assert(!/\.dashboard-knowledge-stat\[data-dashboard-stat=[^}]+grid-(?:column|row):\s*span/s.test(cssSource), "P2-1 核心统计仍存在跨列或跨行布局，无法保持宽屏单排", issues);
@@ -116,7 +118,9 @@ async function main() {
   assert(includesAll(guideSource, ["P2-3 V2: larger reading canvas", ".main { max-width: 1120px", "body { font-size: 17px", ".hero { height: 194px", ".section h2 { margin-bottom: 14px; font-size: 30px"]), "P2-3 阅读列、字号或封面密度未落地", issues);
   assert(appSource.includes("density=p2-3-guide-density-20260716-2"), "P2-3 指南 iframe 缓存版本未更新", issues);
   assert(includesAll(cssSource, ["grid-template-columns: 244px minmax(0, 1fr)", "min-height: 44px", "font-size: 14px"]), "P2-3 指南目录宽度或可读性未放大", issues);
-  assert(includesAll(indexSource, ["p2-product-workspace.css?v=p2-product-workspace-20260727-1-compact-overview", "P2ProductWorkspace.js?v=p2-product-workspace-20260726-7-action-dashboard", "maturity-report-v2-authoring-20260718-1", "p2-workbench-dashboard-20260716-1", "p2-dashboard-header-20260716-1", "p2-default-collapse-20260716-1", "p2-dashboard-summary-20260716-1", "p2-2-directory-navigation-20260716-3"]), "P2 V9 入口或缓存版本不完整", issues);
+  const assets = ["app.js", "components/AppShell.js", "components/CapabilityDirectoryMaintenanceTable.js",
+    "components/P2ProductWorkspace.js", "components/MaturityAssessmentWorkbench.js", "p2-product-workspace.css"];
+  const indexed = assets.map((asset) => frontendIndexAsset(indexSource, asset));
 
   const forbiddenFields = ["raw_value", "source_file", "import_id", "source_id", "source_ref", "source_label", "generated_at", "metadata", "intermediate"];
   assert(excludesAll(`${workspaceSource}\n${directoryRenderSource}`, forbiddenFields), "P2 主展示区泄露非业务字段", issues);
@@ -124,23 +128,20 @@ async function main() {
   const baseUrl = argValue("--url");
   if (baseUrl) {
     try {
-      const [liveIndex, liveApp, liveAppShell, liveDirectory, liveWorkspace, liveMaturity, liveCss, liveGuide, liveSummary] = await Promise.all([
-        fetchText(baseUrl, "index.html"),
-        fetchText(baseUrl, "app.js"),
-        fetchText(baseUrl, "components/AppShell.js?v=p2-dashboard-header-20260716-1"),
-        fetchText(baseUrl, "components/CapabilityDirectoryMaintenanceTable.js?v=p2-2-directory-navigation-20260716-3"),
-        fetchText(baseUrl, "components/P2ProductWorkspace.js?v=global-navigation-data-20260726-1"),
-        fetchText(baseUrl, "components/MaturityAssessmentWorkbench.js?v=maturity-report-v2-authoring-20260718-1"),
-        fetchText(baseUrl, "p2-product-workspace.css?v=p2-product-workspace-20260726-7-action-dashboard"),
+      const liveIndex = await fetchText(baseUrl, "index.html");
+      const paths = assets.map((path) => frontendIndexAsset(liveIndex, path));
+      assert(paths.every((path, i) => path === indexed[i]), "当前网页的工作台资源版本不匹配", issues);
+      const [liveApp, liveAppShell, liveDirectory, liveWorkspace, liveMaturity, liveCss, liveGuide, liveSummary] = await Promise.all([
+        ...paths.map((path) => fetchText(baseUrl, path)),
         fetchText(baseUrl, "assets/guides/maturity-model-usage.html?embed=1&density=p2-3-guide-density-20260716-2"),
         fetchJson(baseUrl, "api/v1/dashboard/knowledge-summary"),
       ]);
       const summary = liveSummary?.data || liveSummary;
-      assert(liveIndex.includes("p2-product-workspace-20260727-1-compact-overview") && liveIndex.includes("p2-product-workspace-20260726-7-action-dashboard") && liveIndex.includes("p2-workbench-dashboard-20260716-1") && liveIndex.includes("p2-dashboard-header-20260716-1") && liveIndex.includes("p2-2-directory-navigation-20260716-3"), "5173 未加载 P2 V9 入口", issues);
-      assert(liveApp.includes("dashboardKnowledgeSummary") && liveApp.includes("workbenchRecentIssueRows(issueRows, 5)") && liveApp.includes("dashboardSnapshot?.(3)") && liveApp.includes("p2-3-guide-density-20260716-2") && !liveApp.includes("capabilityDirectoryRecent"), "5173 app 未接入 P2 V7", issues);
+      assert(liveApp === appSource && liveWorkspace === workspaceSource && liveCss === cssSource, "网页没有加载本次验收的首页代码", issues);
+      assert(liveApp.includes("dashboardKnowledgeSummary") && liveApp.includes("issueSummary.activeGroup?.recent") && liveApp.includes("dashboardSnapshot?.(3)") && liveApp.includes("p2-3-guide-density-20260716-2") && !liveApp.includes("capabilityDirectoryRecent"), "5173 app 未接入 P2 V7", issues);
       assert(liveAppShell.includes('title: "全局导航"') && liveAppShell.includes("查看系统数据、处理待办工作，并按主要业务流程进入对应页面。") && liveAppShell.includes("hideTypeLabel: true"), "5173 AppShell 未加载全局导航标题契约", issues);
       assert(JSON.stringify(capabilityDirectoryActions(liveDirectory)) === JSON.stringify(["expand-all", "collapse-l0"]) && excludesAll(liveDirectory, ["定位最近", "目录层级", "默认全部收起"]), "5173 能力目录工具栏不是无外框双动作", issues);
-      assert(liveWorkspace.includes("recentIssues.slice(0, 3)") && liveWorkspace.includes("projects.slice(0, 3)") && liveWorkspace.includes("待办工作") && !liveWorkspace.includes("dashboard-workbench-overview") && liveWorkspace.includes("dashboard-workstream-lead") && liveWorkspace.includes("dashboard-overflow-menu") && liveWorkspace.includes("SYSTEM OVERVIEW") && liveWorkspace.includes("全局导航数据") && liveWorkspace.includes("快速开始") && !liveWorkspace.includes("知识库与指南说明") && liveWorkspace.includes("生成本机安全连接证书") && liveWorkspace.includes("dashboard-stat-mosaic-secondary"), "5173 首页缺少系统统计、待办工作、快速开始或证书步骤", issues);
+      assert(liveWorkspace.includes("recentIssues.slice(0, 3)") && liveWorkspace.includes("projects.slice(0, 3)") && liveWorkspace.includes("待办工作") && !liveWorkspace.includes("dashboard-workbench-overview") && liveWorkspace.includes("dashboard-workstream-lead") && liveWorkspace.includes("dashboard-overflow-menu") && liveWorkspace.includes("SYSTEM OVERVIEW") && liveWorkspace.includes("全局导航数据") && liveWorkspace.includes("快速开始") && !liveWorkspace.includes("知识库与指南说明") && liveWorkspace.includes("复制本机 HTTP 地址") && !liveWorkspace.includes("生成本机安全连接证书") && liveWorkspace.includes("dashboard-stat-mosaic-secondary"), "5173 首页缺少系统统计、待办工作、快速开始或本机连接步骤", issues);
       assert(liveMaturity.includes("function dashboardSnapshot(limit = 3)") && liveMaturity.includes("statisticsReadyForDisplay(detail)") && liveMaturity.includes("resultReadyCount"), "5173 成熟度项目摘要不是正式统计口径", issues);
       assert(!liveCss.includes("dashboard-workbench-overview") && liveCss.includes("dashboard-workstream-lead") && liveCss.includes("dashboard-overflow-popover") && liveCss.includes("dashboard-workbench-foot") && liveCss.includes("dashboard-stat-mosaic-secondary") && liveCss.includes("dashboard-navigation-stats") && liveCss.includes("dashboard-p2-action-grid") && liveCss.includes("grid-template-columns: repeat(6, minmax(0, 1fr))") && liveCss.includes("grid-auto-rows: 64px") && liveCss.includes("grid-template-rows: auto minmax(0, 1fr) auto") && liveCss.includes("justify-content: flex-end"), "5173 CSS 不是 P2 V9 或缺少紧凑统计 / 行动区样式", issues);
       assert(liveGuide.includes("P2-3 V2: larger reading canvas") && liveGuide.includes("max-width: 1120px"), "5173 指南不是 P2-3 V2", issues);

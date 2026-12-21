@@ -4,6 +4,12 @@
 
 ## 当前关键决策
 
+- 2026-12-13 [四组验收](docs/06-implementation/four-group-acceptance-0.4.3.md)固定三条边界。批准跟随可复核的批次快照，导出与内容发布独立复查。Issue 定位必须确认对象和分支，扩展坐标仅在内存或演练副本启用。MCP 只在有效初始化响应成功发出后登记，连接或审计失败不能推导服务已停。
+
+- 2026-12-12 用户确认[四线实施方案第六节](docs/06-implementation/four-track-plan-0.4.3.md)所列规则。成熟度默认仅改点选维度，重导采用可见自评并保留历史。人工修订对象和关系遇冲突暂停。用户库升级限隔离副本。全应用重新设计包含 Dashboard，旧 B+ 仅供比较，正式新界面须在双方审阅一致后由用户确认。
+
+- 2026-12-12 [四线实施方案](docs/06-implementation/four-track-plan-0.4.3.md)。首批优先保护评分、知识审批及草稿。普通评估项目七态中仅草稿、模板配置中、评分中、评分检查中计进行中。首页先筛状态再截取，最近更新和最近进行中分别给出。Issue 先处理草稿再切换，回访以精确引用、所属分支和版本为依据。MCP 消费质量与查询性能分开验收。B+ 只作为首页设计候选。
+
 - 2026-12-12 版本核对。0.4.2 桌面包按[打包手册](docs/09-delivery/desktop-packaging-runbook.md)冻结。开发版 0.4.3 以 9 月 20 日最后确认的操作为准。L2 适用性在能力摘要保留一处，当前和目标各有四维“统一设置”和“清空已选”。关注点评分不显示下级统一设置。下级单独调整后，L2 回显结果并锁定对应侧的普通编辑。旧版独立滑块和关注点批量入口仅作历史记录。
 - 9 月 9 日全能力雷达修复已进入 0.4.2。结果和报告从雷达剔除全不适用能力，部分适用能力仍保留，未评分不按零分处理。能力明细保留完整集合。此规则和 L2 页面“归属关注点雷达图”的未评分留空是两种不同的展示口径。
 
@@ -181,7 +187,7 @@
   私有交付域。当前业务愿景与架构入口分别为 `docs/00-overview/project-vision.md` 和
   `docs/01-architecture/architecture.md`。
 - 2026-07-27 文档权威顺序冻结为“当前状态 / 现行合同 / 操作手册 / 历史证据”四层：`CURRENT_STATE.md` 说明当前事实，`task_plan.md` 只保留未完成主线，`docs/README.md` 按场景导航，`docs/DOCUMENT_GOVERNANCE.md` 定义状态和归档；completed / historical / retired 文档不得指导新实现。依赖已删除分支、旧任务机制、ZIP alpha 或 Mac 手工组装 Windows 安装器的材料统一进入 `docs/05-archive/`，不再留在当前治理和交付目录。
-- 2026-07-27 Windows GitHub Installer 迁移冻结为“macOS 本地不迁移 + 私有仓主动拉取公开源码 + 私有构建”：Windows 源码以公开 `main` 为唯一事实源，私有仓按精确 `source_sha` 与不可变 Delivery Data 在 `windows-2022` Runner 生成完整 MCP backend、Electron Runtime 和 NSIS `Setup.exe`；正式 SQLite、Delivery Data 和安装器不进入公开仓。W0—W5、相同输入双构建和指纹比较曾完成，旧 backend-only / Mac组装流程与 `codex/windows-electron` 分支已经退役；当前安装包作为 Internal Release 可直接使用，未执行真实 Windows 10/11 UAT 时不得伪装为正式实测通过。2026-08-03 静态检查发现 watcher 未向 builder 传递必填 `app_version`，因此历史完成不代表当前自动触发健康；修复前只允许显式传版本的手工 dispatch。macOS 继续读取正式 Mac 主工作区批准数据库并本地打 DMG，不依赖 Windows Delivery Data。详细入口见 `docs/09-delivery/desktop-packaging-runbook.md` 与 `docs/09-delivery/windows-github-installer-migration-plan-2026-07-27.md`。
+- 2026-07-27 Windows GitHub Installer 迁移冻结为“macOS 本地不迁移 + 私有仓主动拉取公开源码 + 私有构建”：Windows 源码以公开 `main` 为唯一事实源，私有仓按精确 `source_sha` 与不可变 Delivery Data 在 `windows-2022` Runner 生成完整 MCP backend、Electron Runtime 和 NSIS `Setup.exe`；正式 SQLite、Delivery Data 和安装器不进入公开仓。W0—W5、相同输入双构建和指纹比较曾完成，旧 backend-only / Mac组装流程与 `codex/windows-electron` 分支已经退役；当前安装包作为 Internal Release 可直接使用，未执行真实 Windows 10/11 UAT 时不得伪装为正式实测通过。2026-08-03 静态检查发现 watcher 未向 builder 传递必填 `app_version`，因此历史完成不代表当前自动触发健康；修复前只允许显式传版本的手工 dispatch。macOS 继续读取正式 Mac 主工作区批准数据库并本地打 DMG，不依赖 Windows Delivery Data。详细入口见 `docs/09-delivery/desktop-packaging-runbook.md` 与 `docs/05-archive/delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md`。
 - 2026-08-03 桌面打包目录 owner 冻结为“平台源码在 `apps/`、共享生产脚本留在 `scripts/` 根、公开仓只放公开安全门禁、Windows 编排和 Release 在私有交付仓、本地历史产物只进各平台 archive”：私有 Windows workflow 仍按公开仓现有精确脚本路径取数，因此不得为了目录美观单仓移动生产脚本；未来若下沉目录，必须同步修改公开源码引用和私有四条 workflow，并以精确 SHA 完成一次 Runner 实包验证。当前地图为 `docs/09-delivery/packaging-directory-map.md`。
 - 2026-07-27 MCP 凭据与审计展示合同冻结为“1小时短期访问 + 原始审计逐条保留 + 低风险成功事件界面聚合”：Access Token 默认TTL为3600秒，refresh token仍为30天并保持单次轮换、复用即撤销及Resource/scope/runtime绑定。只允许在控制API展示投影合并24小时内同一客户端的成功`TOKEN_REFRESHED`和同名成功`TOOL_CALL`，次数、最早/最近时间、返回数和耗时必须显式投影；任何授权、签发、撤销、失败、异常或其他安全事件均不得合并并切断当前聚合段。`event_count`、保留上限和清理策略继续基于独立控制库的原始逐条记录，不得为了界面降噪修改或删除底层审计。
 - 2026-07-26 Draw.io 内容入库粒度冻结为“有效页签独立内容、空页不入库、来源物理定位不重编号”：0节点且0连线的页签不是知识对象，不得生成片段、关系、证据或有效数量；有内容页签各自可精确查询。为保持可追溯性，过滤空页后仍沿用源文件物理页签序号和定位，因此本例有效ref为 `page:001` 与 `page:003`，不得把底图伪装成物理第2页。对外文档元数据只声明 `contentUnitCount` 和 `contentUnitMode=independent`，不把源文件物理页签数描述为业务内容页数；源Draw.io与其资产BLOB保持不变。

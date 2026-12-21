@@ -898,6 +898,11 @@ class ControlStore:
                 self._revoke_family_locked(row["family_id"])
             return len(rows)
 
+    def external_data_version(self) -> int:
+        """Detect commits from the sidecar on this supervisor connection only."""
+        with self._lock:
+            return int(self._connection.execute("PRAGMA data_version").fetchone()[0])
+
     def list_client_summaries(self) -> list[dict[str, Any]]:
         with self._lock:
             clients = self._connection.execute(

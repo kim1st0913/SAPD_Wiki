@@ -162,8 +162,8 @@
       </details>`;
   }
 
-  function renderWorkstreamLead({ tone, label, title, description, primaryLabel, primaryRoute, primaryIssueId = "", metric, metricLabel, supporting, menu }) {
-    const issueAttribute = primaryIssueId ? ` data-dashboard-issue-id="${utils.escapeHtml(primaryIssueId)}"` : "";
+  function renderWorkstreamLead({ tone, label, title, description, primaryLabel, primaryRoute, primaryIssueStatus = "", metric, metricLabel, supporting, menu }) {
+    const issueAttribute = primaryIssueStatus ? ` data-dashboard-issue-status="${utils.escapeHtml(primaryIssueStatus)}"` : "";
     const metricDisplay = typeof metric === "number" ? formatNumber(metric) : utils.text(metric) || "—";
     return `
       <header class="dashboard-workstream-lead tone-${utils.escapeHtml(tone)}">
@@ -183,8 +183,11 @@
       </header>`;
   }
 
-  function renderRecentIssues(recentIssues, dataState) {
+  function renderRecentIssues(recentIssues, dataState, summary) {
     if (dataState === "loading") return `<div class="dashboard-recent-empty"><strong>正在读取 ISSUE清单</strong><span>从本地用户库加载最近更新。</span></div>`;
+    if (dataState !== "ready") return `<div class="dashboard-recent-empty" role="alert"><strong>Issue 读取失败</strong><button type="button" class="dashboard-workstream-primary" data-user-notes-retry>重新读取</button></div>`;
+    if (!recentIssues.length && summary.unknownCount) return `<div class="dashboard-recent-empty"><strong>有 Issue 状态待核</strong><span>请在完整清单中核对。</span></div>`;
+    if (!recentIssues.length && summary.total) return `<div class="dashboard-recent-empty"><strong>待办已全部处理</strong><span>可打开清单查看历史记录。</span></div>`;
     if (!recentIssues.length) return `<div class="dashboard-recent-empty"><strong>暂无 ISSUE</strong><span>在业务页面创建 Issue 后，最近记录会显示在这里。</span></div>`;
     return recentIssues.slice(0, 3).map((issue) => `
       <button class="dashboard-recent-row dashboard-issue-row" type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${utils.escapeHtml(issue.id)}" aria-label="打开 ISSUE：${utils.escapeHtml(issue.title)}">
@@ -213,7 +216,8 @@
   function renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary }) {
     const visibleIssues = utils.list(recentIssues);
     const visibleProjects = utils.list(maturitySummary.projects);
-    const firstIssue = visibleIssues[0] || {};
+    const issueReady = issueDataState === "ready";
+    const activeGroup = issueReady ? issueSummary.activeGroup : null;
     const firstProject = visibleProjects[0] || {};
     const maturitySummaryReady = maturitySummary.dataState === "ready";
     return `
@@ -226,16 +230,16 @@
               label: "ISSUE清单",
               title: "处理架构评审问题",
               description: "状态、优先级、页面定位、处理结果和导出统一管理。",
-              primaryLabel: firstIssue.id ? "继续处理" : "打开清单",
+              primaryLabel: activeGroup ? "继续处理" : "打开清单",
               primaryRoute: "/workbench/annotations",
-              primaryIssueId: firstIssue.id,
-              metric: issueSummary.todoCount,
-              metricLabel: "待处理",
-              supporting: `${formatNumber(issueSummary.total)} 条全部`,
-              menu: { label: "ISSUE清单更多", route: "/workbench/annotations", actionLabel: `查看全部 ${formatNumber(issueSummary.total)} 条 ISSUE` },
+              primaryIssueStatus: activeGroup?.status,
+              metric: issueReady ? activeGroup?.count || 0 : "—",
+              metricLabel: activeGroup?.label || "待处理",
+              supporting: issueReady ? `${formatNumber(issueSummary.total)} 条全部` : issueDataState === "loading" ? "正在读取" : "读取失败",
+              menu: { label: "ISSUE清单更多", route: "/workbench/annotations", actionLabel: issueReady ? `查看全部 ${formatNumber(issueSummary.total)} 条 ISSUE` : "查看完整清单" },
             })}
-            <div class="dashboard-workstream-list-head"><strong>最近待办</strong><span>${Math.min(3, visibleIssues.length)} 条</span></div>
-            <div class="dashboard-recent-list" role="group" aria-label="最近 3 条 ISSUE">${renderRecentIssues(visibleIssues, issueDataState)}</div>
+            <div class="dashboard-workstream-list-head"><strong>最近待办</strong><span>${issueReady ? `${Math.min(3, visibleIssues.length)} 条` : "—"}</span></div>
+            <div class="dashboard-recent-list" role="group" aria-label="最近 3 条 ISSUE">${renderRecentIssues(visibleIssues, issueDataState, issueSummary)}</div>
           </section>
           <section class="dashboard-workstream" aria-label="成熟度评估工作区">
             ${renderWorkstreamLead({
@@ -254,7 +258,7 @@
             <div class="dashboard-recent-list" role="group" aria-label="最近 3 个成熟度项目结果">${renderMaturityProjects(maturitySummary)}</div>
           </section>
         </div>
-        <footer class="dashboard-workbench-foot"><span>本地数据实时读取</span><span>ISSUE ${utils.escapeHtml(firstIssue.updated || "暂无更新")} · 评估 ${utils.escapeHtml(firstProject.updatedAt || "暂无更新")}</span></footer>
+        <footer class="dashboard-workbench-foot"><span>本地数据</span><span>ISSUE ${utils.escapeHtml(issueReady ? issueSummary.latestIssue?.updated || "暂无更新" : "待读取")} · 评估 ${utils.escapeHtml(firstProject.updatedAt || "暂无更新")}</span></footer>
       </section>`;
   }
 
@@ -282,7 +286,7 @@
             id: "mcp",
             title: "MCP 集成",
             description: "将外部 AI 客户端安全连接到本机 SAPD Wiki，只读使用受控知识内容。",
-            flow: "系统设置 → 生成本机安全连接证书 → 启动 MCP → 复制连接地址 → 客户端连接 → 本机批准授权 → 查看访问审计",
+            flow: "系统设置 → AI 集成 → 启动本机 MCP → 复制本机 HTTP 地址 → 客户端连接 → 查看连接与访问审计",
             actionLabel: "进入设置",
             route: "/settings/ai-integration",
           },
@@ -340,17 +344,47 @@
       </section>`;
   }
 
-  function render({ summary, issueSummary, recentIssues = [], issueDataState = "loading", maturitySummary = {} }) {
+  function renderLayout(knowledge, workbench) {
     const guides = usageGuideGroups();
     return `
       <section class="dashboard-p2-layout">
-        ${renderKnowledge(summary)}
+        ${knowledge}
         <div class="dashboard-p2-action-grid">
-          ${renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary })}
+          ${workbench}
           ${renderUsageGuide(guides.operational, "operational")}
         </div>
       </section>`;
   }
 
-  components.P2ProductWorkspace = { render };
+  function panels({ summary, issueSummary, recentIssues = [], issueDataState = "loading", maturitySummary = {} }) {
+    return {
+      knowledge: renderKnowledge(summary),
+      workbench: renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary }),
+    };
+  }
+
+  function render(model) {
+    const { knowledge, workbench } = panels(model);
+    return renderLayout(knowledge, workbench);
+  }
+
+  // Independent reads finish at different times. Keep the static guide and
+  // unchanged panels in the DOM so a pending click or focus isn't discarded.
+  const lastPanels = new WeakMap();
+  function mount(root, model) {
+    if (!root) return;
+    const next = panels(model);
+    const previous = lastPanels.get(root);
+    const knowledge = root.querySelector(".dashboard-knowledge-panel");
+    const workbench = root.querySelector(".dashboard-workbench-entry");
+    if (!previous || !knowledge || !workbench) {
+      root.innerHTML = renderLayout(next.knowledge, next.workbench);
+    } else {
+      if (previous.knowledge !== next.knowledge) knowledge.outerHTML = next.knowledge.trim();
+      if (previous.workbench !== next.workbench) workbench.outerHTML = next.workbench.trim();
+    }
+    lastPanels.set(root, next);
+  }
+
+  components.P2ProductWorkspace = { render, mount };
 })();

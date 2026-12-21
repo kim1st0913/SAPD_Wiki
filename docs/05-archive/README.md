@@ -21,6 +21,7 @@
 | `open-issues-history/` | 已关闭 Open Issues |
 | `document-retirement-2026-05/` | 早期文档退役记录 |
 | `delivery-retired-2026-07/` | ZIP alpha、旧 Windows backend-only / Mac 组装交付链路 |
+| [delivery-retired-2026-12/](delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md) | Windows 旧版 NSIS、私有整包 Runner 和发布迁移记录。当前以[打包手册](../09-delivery/desktop-packaging-runbook.md)为准 |
 | `governance-retired-2026-07/` | 已停用的执行线和旧多会话治理机制 |
 | `overview-retired-2026-07/` | 已被当前导航和实现规格取代的概览 / 设计交接 |
 | `architecture-retired-2026-07/` | 已完成或被现行合同取代的架构盘点与收口说明 |

@@ -81,37 +81,37 @@ class ControlService:
         snapshot = self._read_projected_snapshot()
         return self._envelope(snapshot["state_version"], snapshot["recent_errors"])
 
+    def _read_history_version(self) -> int:
+        # Current supervisors expose the revision independently. Compatible
+        # gateways can still supply it in a snapshot without projecting status.
+        reader = getattr(self._gateway, "read_state_version", None)
+        value = reader() if callable(reader) else self._gateway.read_snapshot()["state_version"]
+        return require_int(value, error_code="SNAPSHOT_INVALID")
+
     def get_connections(self) -> dict[str, Any]:
-        snapshot = self._read_projected_snapshot()
-        reader = getattr(self._gateway, "read_connections", None)
         try:
-            raw = reader() if callable(reader) else []
-            data = self._project_connections(raw)
+            version = self._read_history_version()
+            data = self._project_connections(self._gateway.read_connections())
         except ControlError:
             raise
         except Exception as exc:
             raise ControlError("SUPERVISOR_UNAVAILABLE", status=503, retryable=True) from exc
-        return self._envelope(snapshot["state_version"], data)
+        return self._envelope(version, data)
 
     def get_audit_page(self, *, page: int = 1, page_size: int = 10) -> dict[str, Any]:
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ControlError("INVALID_REQUEST", status=400)
         if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size != 10:
             raise ControlError("INVALID_REQUEST", status=400)
-        snapshot = self._read_projected_snapshot()
-        reader = getattr(self._gateway, "read_audit_page", None)
         try:
-            raw = (
-                reader(page=page, page_size=page_size)
-                if callable(reader)
-                else self._empty_audit_page(page=page, page_size=page_size)
-            )
+            version = self._read_history_version()
+            raw = self._gateway.read_audit_page(page=page, page_size=page_size)
             data = self._project_audit_page(raw)
         except ControlError:
             raise
         except Exception as exc:
             raise ControlError("SUPERVISOR_UNAVAILABLE", status=503, retryable=True) from exc
-        return self._envelope(snapshot["state_version"], data)
+        return self._envelope(version, data)
 
     def start(self, *, request_id: str, expected_state_version: int) -> dict[str, Any]:
         return self._simple_mutation(
@@ -293,24 +293,6 @@ class ControlService:
                 }
             )
         return projected
-
-    @staticmethod
-    def _empty_audit_page(*, page: int, page_size: int) -> dict[str, Any]:
-        return {
-            "state": "unknown",
-            "enabled": False,
-            "event_count": 0,
-            "last_event_at": None,
-            "retention_days": 0,
-            "max_events": 0,
-            "retention_bytes": 0,
-            "auto_prune_audit": False,
-            "display_limit": 0,
-            "page": page,
-            "page_size": page_size,
-            "page_count": 1,
-            "recent_events": [],
-        }
 
     @staticmethod
     def _project_audit_page(raw: Any) -> dict[str, Any]:

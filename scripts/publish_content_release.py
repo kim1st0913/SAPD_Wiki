@@ -22,6 +22,9 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from sapd_wiki.import_publication import validate_approved_job
+
 DEFAULT_RELEASE_MANIFEST = ROOT / "config/content-release-manifest.v2.json"
 DEFAULT_FORMAL_QUERY = ROOT / "data/database/sapd_wiki.sqlite3"
 DEFAULT_FORMAL_ASSET = ROOT / "data/database/sapd_content_assets.sqlite3"
@@ -47,6 +50,12 @@ PROTECTED_BASE_TABLES = (
     "knowledge_items",
     "knowledge_relations",
     "source_references",
+    "source_files",
+    "import_jobs",
+    "change_logs",
+    "staging_items",
+    "staging_relations",
+    "review_decisions",
 )
 TRANSITIONS = {
     "prepared": {"built"},
@@ -314,20 +323,15 @@ def validate_approved_import_jobs(
     formal_query: Path,
     job_ids: list[str],
 ) -> list[dict[str, Any]]:
+    if not isinstance(job_ids, list) or any(not isinstance(job_id, str) or not job_id.strip() for job_id in job_ids):
+        raise ValueError("approved_import_jobs must be a list of import job IDs")
     if not job_ids:
         return []
     with closing(readonly_connection(formal_query)) as connection:
+        connection.execute("BEGIN")
         result = []
         for job_id in job_ids:
-            row = connection.execute(
-                "SELECT id, status, summary_json FROM import_jobs WHERE id=?",
-                (job_id,),
-            ).fetchone()
-            if row is None or row["status"] != "approved":
-                raise ValueError(
-                    f"content release input job is not approved: {job_id}"
-                )
-            summary = json.loads(row["summary_json"] or "{}")
+            summary = validate_approved_job(connection, job_id)
             cleanup = (
                 summary.get("import_lifecycle", {})
                 .get("intermediate_cleanup", {})
@@ -336,7 +340,7 @@ def validate_approved_import_jobs(
             result.append(
                 {
                     "id": job_id,
-                    "status": row["status"],
+                    "status": "approved",
                     "finalize_status": cleanup or "retained_for_acceptance",
                 }
             )
@@ -399,12 +403,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
 
     approved_jobs = validate_approved_import_jobs(
         formal_query,
-        list(
-            release_manifest.get("approval", {}).get(
-                "approved_import_jobs",
-                [],
-            )
-        ),
+        release_manifest["approval"].get("approved_import_jobs", []),
     )
     inputs = {
         "release_manifest_sha256": sha256_file(release_manifest_path),
@@ -565,6 +564,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     base_after = protected_base_digests(candidate_query)
     if base_before != base_after:
         raise ValueError("content build changed protected base knowledge tables")
+    validate_approved_import_jobs(candidate_query, [row["id"] for row in state["inputs"]["approved_import_jobs"]])
     diff = {
         "query": logical_diff(
             logical_rows(formal_query, LOGICAL_QUERY_TABLES),
@@ -692,6 +692,17 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
             "sha256": sha256_file(approval_path),
         }
     blockers: list[str] = []
+    for label, path in (("query", candidate_query), ("asset", candidate_asset)):
+        if sha256_file(path) != state["build"]["candidate"][f"{label}_sha256"]:
+            blockers.append(f"CONTENT_RELEASE_CANDIDATE_{label.upper()}_CHANGED")
+    try:
+        if protected_base_digests(candidate_query) != state["build"]["protected_base_digests"]:
+            blockers.append("content verification changed protected base knowledge tables")
+        validate_approved_import_jobs(
+            candidate_query, [row["id"] for row in state["inputs"]["approved_import_jobs"]],
+        )
+    except (ValueError, KeyError, sqlite3.Error) as exc:
+        blockers.append(f"content import verification failed: {exc}")
     try:
         require_method_publication(Path(state["paths"]["content_manifest"]), candidate_query)
     except (ValueError, KeyError, TypeError) as exc:

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { frontendIndexAsset } from "./search_entry_scripts.mjs";
 
 const root = process.cwd();
 const appPath = path.join(root, "frontend/capability-browser/app.js");
@@ -28,11 +29,15 @@ const checks = [
   },
   {
     name: "issue-item-select-helper",
-    ok: app.includes("function selectWorkbenchReviewItem(reviewItem)") && app.includes("updateWorkbenchReviewInspector(reviewItem);"),
+    ok: app.includes("function selectWorkbenchReviewItem(reviewItem)") &&
+      app.includes("deferIssueNavigation(select,") &&
+      app.includes("state.workbenchSelectedIssueId = noteId;") &&
+      app.includes("restoreWorkbenchPanes(null, noteId);"),
   },
   {
-    name: "checkbox-click-enters-item",
-    ok: /const reviewItem = event\.target\.closest\("\[data-review-item\]"\);[\s\S]*?!event\.target\.closest\("select, textarea, button"\)[\s\S]*?selectWorkbenchReviewItem\(reviewItem\);/.test(app),
+    name: "checkbox-click-only-changes-multiselection",
+    ok: /const reviewItem = event\.target\.closest\("\[data-review-item\]"\);[\s\S]*?!event\.target\.closest\("input, select, textarea, button"\)[\s\S]*?selectWorkbenchReviewItem\(reviewItem\);/.test(app) &&
+      /matches\?\.\("\.workbench-review-checkbox"\)[^{]*\{\s*updateWorkbenchReviewSelection\(\);/.test(app),
   },
   {
     name: "issue-item-keyboard-entry",
@@ -44,7 +49,7 @@ const checks = [
   },
   {
     name: "cache-busted",
-    ok: index.includes("issue-list-click-20260701-3"),
+    ok: ["app.js", "components/UserAnnotationDrawer.js"].every((path) => frontendIndexAsset(index, path)),
   },
 ];
 

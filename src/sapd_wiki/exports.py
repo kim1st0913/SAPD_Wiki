@@ -3,17 +3,26 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from functools import wraps
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
 from .excel_reader import _load_openpyxl
+from .import_publication import validate_approved_job, validate_base_export
 from .paths import PROJECT_ROOT, resolve_project_path
+from .source_files import sha256_file
+from .standard_control_mapping import extract_focus_codes
 from .queries import item_counts_by_type, relation_counts_by_type, table_counts
 from .transformers import is_blank_or_placeholder, service_parts, split_multivalue_text, split_scope_values
 
@@ -208,6 +217,95 @@ CANONICAL_ITEM_TITLES: dict[tuple[str, str], str] = {
     ("capability", "T-AD.SA"): "态势感知能力",
     ("scope_type", "I-OS"): "操作系统（主机/终端）",
 }
+
+
+_candidate_dirs = ContextVar("sapd_export_candidate_dirs", default=None)
+
+
+def _install_candidate(candidate: Path, output: Path, backup: Path) -> None:
+    """Check every artifact before replacing any file. Compensate a partial install."""
+    files = [p for p in candidate.rglob("*") if p.is_file()]
+    for path in files:
+        if path.suffix == ".json":
+            json.loads(path.read_text(encoding="utf-8"))
+    installed = []
+    try:
+        for path in files:
+            relative = path.relative_to(candidate)
+            dest = output / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            previous = None
+            if dest.exists():
+                previous = backup / relative
+                previous.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, previous)
+            os.replace(path, dest)
+            installed.append((dest, previous))
+    except BaseException:
+        for dest, previous in reversed(installed):
+            if previous is None:
+                dest.unlink(missing_ok=True)
+            else:
+                os.replace(previous, dest)
+        raise
+
+
+@contextmanager
+def export_candidate(conn: sqlite3.Connection, output: Path, **scope):
+    """Select the approved version and build its projections in one SQLite read view."""
+    conn.execute("SAVEPOINT base_export")
+    try:
+        validate_base_export(conn, **scope)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".sapd-export-", dir=output.parent) as raw:
+            candidate = Path(raw) / "candidate"
+            candidate.mkdir()
+            token = _candidate_dirs.set((candidate, output))
+            try:
+                yield candidate
+            finally:
+                _candidate_dirs.reset(token)
+            _install_candidate(candidate, output, Path(raw) / "previous")
+    finally:
+        conn.execute("RELEASE base_export")
+
+
+def _published_export(*, item_types=None, relation_types=None, directory=None):
+    def decorate(function):
+        @wraps(function)
+        def publish(conn, **kwargs):
+            if _candidate_dirs.get() is not None:
+                return function(conn, **kwargs)
+            scope = dict(item_types=item_types, relation_types=relation_types)
+            if directory == "items":
+                scope.update(include_inactive=True)
+                if kwargs.get("item_type"):
+                    scope["item_types"] = (kwargs["item_type"],)
+            elif directory == "relations":
+                scope.update(include_inactive=kwargs.get("include_deprecated", False))
+                if kwargs.get("relation_type"):
+                    scope["relation_types"] = (kwargs["relation_type"],)
+            if directory:
+                default = FRONTEND_DATA_DIR if directory == "workbenches" else DEFAULT_EXPORT_DIR
+                output = resolve_project_path(kwargs.get("output_dir") or default)
+            else:
+                destination = resolve_project_path(kwargs["output_path"])
+                output = destination.parent
+            with export_candidate(conn, output, **scope) as candidate:
+                if directory:
+                    kwargs["output_dir"] = candidate
+                else:
+                    kwargs["output_path"] = candidate / destination.name
+                result = function(conn, **kwargs)
+                files = []
+                for path in result["files"]:
+                    if not Path(path).is_file():
+                        raise ValueError(f"EXPORT_CANDIDATE_MISSING: {path}")
+                    files.append(str(output / Path(path).relative_to(candidate)))
+                result["files"] = files
+                return result
+        return publish
+    return decorate
 
 
 def _ensure_dir(path: str | Path | None) -> Path:
@@ -758,6 +856,7 @@ def validation_messages(conn: sqlite3.Connection, import_job_id: str) -> list[di
     return list(stage_summary.get("validations", []))
 
 
+@_published_export(relation_types=(), directory="items")
 def export_items(
     conn: sqlite3.Connection,
     *,
@@ -812,6 +911,7 @@ def export_items(
     return {"count": len(data), "files": written}
 
 
+@_published_export(item_types=(), directory="relations")
 def export_relations(
     conn: sqlite3.Connection,
     *,
@@ -1000,6 +1100,7 @@ def _item_payload(item: dict[str, Any], source_refs: dict[str, list[dict[str, An
     }
 
 
+@_published_export()
 def export_capability_tree(
     conn: sqlite3.Connection,
     *,
@@ -1499,6 +1600,7 @@ def _shared_lookups_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+@_published_export(item_types=SERVICE_MODULE_INDEX_ITEM_TYPES, relation_types=SERVICE_MODULE_INDEX_RELATION_TYPES)
 def export_shared_lookups(
     conn: sqlite3.Connection,
     *,
@@ -1719,24 +1821,31 @@ def _source_payload(row: int, column: str, cell: str | None, raw_value: object) 
     }
 
 
-def _latest_xlsx_source_paths(conn: sqlite3.Connection) -> list[Path]:
+def _latest_xlsx_source_paths(conn: sqlite3.Connection, sheet: str) -> list[Path]:
     rows = conn.execute(
         """
-        SELECT DISTINCT source_file.file_path, import_job.finished_at, import_job.started_at
+        SELECT DISTINCT source_file.file_path, source_file.file_hash, import_job.id,
+               import_job.finished_at, import_job.started_at
         FROM import_jobs AS import_job
         JOIN source_files AS source_file ON source_file.id = import_job.source_file_id
         WHERE import_job.status = 'approved'
           AND source_file.file_type = 'xlsx'
           AND source_file.status = 'active'
-        ORDER BY import_job.finished_at DESC, import_job.started_at DESC
-        """
+          AND EXISTS (SELECT 1 FROM json_each(import_job.summary_json, '$.selected_sheets')
+                      WHERE value = ?)
+        ORDER BY import_job.finished_at DESC, import_job.started_at DESC, import_job.rowid DESC
+        """,
+        (sheet,),
     ).fetchall()
     paths: list[Path] = []
     seen: set[Path] = set()
     for row in rows:
         path = resolve_project_path(row["file_path"])
-        if path.name.startswith("~$") or path in seen:
+        if path.name.startswith("~$") or path in seen or not path.is_file():
             continue
+        if sha256_file(path) != row["file_hash"]:
+            raise ValueError(f"IMPORT_PUBLICATION_BLOCKED: source hash changed for {row['id']}")
+        validate_approved_job(conn, row["id"])
         seen.add(path)
         paths.append(path)
     return paths
@@ -1838,7 +1947,7 @@ def _scene_measure_candidates_from_xlsx(path: Path) -> list[dict[str, Any]]:
 
 
 def _security_technical_measure_candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    for path in _latest_xlsx_source_paths(conn):
+    for path in _latest_xlsx_source_paths(conn, SCENE_TECHNICAL_MAPPING_SHEET):
         candidates = _scene_measure_candidates_from_xlsx(path)
         if candidates:
             return candidates
@@ -1960,7 +2069,7 @@ def _data_lifecycle_policy_rows_from_xlsx(
         return modules, measures
 
     load_workbook = _load_openpyxl()
-    for path in _latest_xlsx_source_paths(conn):
+    for path in _latest_xlsx_source_paths(conn, DATA_LIFECYCLE_POLICY_MAPPING_SHEET):
         if not path.exists():
             continue
         workbook = load_workbook(path, read_only=True, data_only=True)
@@ -2037,7 +2146,7 @@ def _data_lifecycle_policy_rows_from_xlsx(
 def _scope_catalog_rows_from_xlsx(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     sheet_name = "安全能力作用域目录"
     load_workbook = _load_openpyxl()
-    for path in _latest_xlsx_source_paths(conn):
+    for path in _latest_xlsx_source_paths(conn, sheet_name):
         if not path.exists():
             continue
         workbook = load_workbook(path, read_only=True, data_only=True)
@@ -2159,7 +2268,7 @@ def _lcdt_measure_relation_hints(
     measure_by_title = {_normalize_measure_name(item.get("title")): item_id for item_id, item in technical_measures.items()}
     hints: dict[str, dict[str, Any]] = {}
     load_workbook = _load_openpyxl()
-    for path in _latest_xlsx_source_paths(conn):
+    for path in _latest_xlsx_source_paths(conn, DATA_LIFECYCLE_POLICY_MAPPING_SHEET):
         if not path.exists():
             continue
         workbook = load_workbook(path, read_only=True, data_only=True)
@@ -2431,6 +2540,7 @@ def _build_security_technical_measures(
     )
 
 
+@_published_export(item_types=SOURCE_PAGE_ITEM_TYPES, relation_types=SOURCE_PAGE_RELATION_TYPES)
 def export_management_knowledge(
     conn: sqlite3.Connection,
     *,
@@ -3154,6 +3264,7 @@ def export_management_knowledge(
     return {"count": len(work_function_layers), "files": [str(output)], "stats": payload["stats"]}
 
 
+@_published_export(item_types=SOURCE_PAGE_ITEM_TYPES, relation_types=SOURCE_PAGE_RELATION_TYPES)
 def export_maintenance_knowledge(
     conn: sqlite3.Connection,
     *,
@@ -3177,6 +3288,8 @@ def export_maintenance_knowledge(
     }
 
 
+@_published_export(item_types=LIFECYCLE_ITEM_TYPES + SERVICE_MODULE_INDEX_ITEM_TYPES,
+                   relation_types=LIFECYCLE_RELATION_TYPES + SERVICE_MODULE_INDEX_RELATION_TYPES)
 def export_lifecycle_knowledge(
     conn: sqlite3.Connection,
     *,
@@ -3667,6 +3780,10 @@ WORKBENCH_TOP_LEVEL_KEYS = (
 
 
 def _frontend_data_path(file_name: str) -> Path:
+    if roots := _candidate_dirs.get():
+        for directory in roots:
+            if (directory / file_name).is_file():
+                return directory / file_name
     return FRONTEND_DATA_DIR / file_name
 
 
@@ -3914,11 +4031,22 @@ def _normalize_mapping_control_id(framework_code: str, control_id: str) -> str:
     return normalized
 
 
-def _capability_standard_mapping_rows() -> list[dict[str, Any]]:
+def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     if not STANDARD_MAPPING_WORKBOOK.exists():
         return []
+    # Check the same bytes that will be parsed. A matching file only identifies
+    # a candidate; its mapping pairs must still match the approved controls.
+    workbook_bytes = STANDARD_MAPPING_WORKBOOK.read_bytes()
+    if not conn.execute(
+        """SELECT 1 FROM source_files f JOIN knowledge_items i ON i.source_file_id=f.id
+           WHERE f.status='active' AND f.file_hash=? AND i.source_hash=f.file_hash
+             AND i.status='active' AND i.type IN ('capability_focus','standard_control','standard_framework')
+             AND EXISTS (SELECT 1 FROM import_jobs j WHERE j.source_file_id=f.id AND j.status='approved')""",
+        (hashlib.sha256(workbook_bytes).hexdigest(),),
+    ).fetchone():
+        raise ValueError("IMPORT_PUBLICATION_BLOCKED: standard mapping workbook has no matching approved version")
     load_workbook = _load_openpyxl()
-    workbook = load_workbook(STANDARD_MAPPING_WORKBOOK, read_only=True, data_only=True)
+    workbook = load_workbook(BytesIO(workbook_bytes), read_only=True, data_only=True)
     if STANDARD_MAPPING_SHEET not in workbook.sheetnames:
         workbook.close()
         return []
@@ -3987,6 +4115,8 @@ def _standard_items_for_workbench(conn: sqlite3.Connection) -> tuple[dict[str, d
         original_control_id = metadata.get("original_control_id") or ""
         if not framework_code or not original_control_id:
             continue
+        if (framework_code, original_control_id) in controls:
+            raise ValueError(f"IMPORT_PUBLICATION_BLOCKED: ambiguous control {framework_code} {original_control_id}")
         controls[(framework_code, original_control_id)] = {
             "id": row["id"],
             "type": "standard_control",
@@ -4051,6 +4181,7 @@ def _empty_workbench(page: dict[str, Any], generated_at: str | None, source_pack
     }
 
 
+@_published_export()
 def export_capability_workbench(
     conn: sqlite3.Connection,
     *,
@@ -4093,7 +4224,7 @@ def export_capability_workbench(
     measures = _wb_list(maintenance.get("security_technical_measures"))
     _, focus_by_code = _capability_lookups(capability_tree)
     standard_frameworks_by_code, standard_controls_by_key = _standard_items_for_workbench(conn)
-    standard_mapping_rows = _capability_standard_mapping_rows()
+    standard_mapping_rows = _capability_standard_mapping_rows(conn)
     standard_mapping_missing_controls: list[dict[str, Any]] = []
     standard_mapping_unmatched_focuses: list[dict[str, Any]] = []
     standard_mapping_source_pairs: set[tuple[str, str, str]] = set()
@@ -4201,10 +4332,13 @@ def export_capability_workbench(
             domain_nodes.append(_wb_navigator_node(domain, "capability_domain", capability_nodes))
         navigator_tree.append(_wb_navigator_node(category, "capability_category", domain_nodes))
 
+    active_focus_ids: dict[str, set[str]] = {}
+    for row in conn.execute("SELECT id,code FROM knowledge_items WHERE type='capability_focus' AND status='active'"):
+        active_focus_ids.setdefault(row["code"], set()).add(row["id"])
     for mapping in standard_mapping_rows:
         standard_mapping_source_pairs.add((mapping["focus_code"], mapping["framework_code"], mapping["normalized_control_id"]))
         focus_item = focus_by_code.get(mapping["focus_code"])
-        if not focus_item:
+        if not focus_item or active_focus_ids.get(mapping["focus_code"]) != {focus_item.get("id")}:
             standard_mapping_unmatched_focuses.append(mapping)
             continue
         focus_obj = objects["capability_focus"].get(_wb_key(focus_item)) or _wb_add_object(objects, evidence_refs, focus_item, "capability_focus")
@@ -4239,11 +4373,12 @@ def export_capability_workbench(
         )
 
     standard_projection_pairs: set[tuple[str, str, str]] = set()
+    supported_frameworks = {framework for framework, _, _ in STANDARD_MAPPING_COLUMNS}
     for (framework_code, original_control_id), control_item in standard_controls_by_key.items():
-        related_codes = _related_capability_focus_codes(control_item.get("related_capability_focus") or "").splitlines()
-        for focus_code in related_codes:
-            if focus_code:
-                standard_projection_pairs.add((focus_code, framework_code, _normalize_mapping_control_id(framework_code, original_control_id)))
+        if framework_code not in supported_frameworks:
+            continue
+        for focus_code in extract_focus_codes(control_item.get("related_capability_focus")):
+            standard_projection_pairs.add((focus_code, framework_code, _normalize_mapping_control_id(framework_code, original_control_id)))
     missing_in_standard_projection = sorted(standard_mapping_source_pairs - standard_projection_pairs)
     extra_in_standard_projection = sorted(standard_projection_pairs - standard_mapping_source_pairs)
 
@@ -4284,13 +4419,14 @@ def export_capability_workbench(
         "capability-workbench.json 当前由 capability-tree.json、shared-lookups.json、maintenance-knowledge.json 与 capability-first 标准 / 框架映射表整理生成。",
         "标准 / 框架映射以 capability-first 映射表为业务主源，并与标准 Sheet 已投影的关联关注点字段做双向验证。",
     ]
-    if standard_mapping_missing_controls:
-        payload["compatibility"]["warnings"].append(f"标准映射中有 {len(standard_mapping_missing_controls)} 条控制项未匹配到当前标准主数据。")
-    if standard_mapping_unmatched_focuses:
-        payload["compatibility"]["warnings"].append(f"标准映射中有 {len(standard_mapping_unmatched_focuses)} 条关注点未匹配到能力树。")
-    if missing_in_standard_projection or extra_in_standard_projection:
-        payload["compatibility"]["warnings"].append(
-            f"标准映射双向验证存在差异：标准页缺少 {len(missing_in_standard_projection)} 条，标准页额外 {len(extra_in_standard_projection)} 条。"
+    # The mapping sheet has no standalone approval workflow. A sibling sheet's
+    # approval cannot authorize an addition, removal or reassignment here.
+    if (standard_mapping_missing_controls or standard_mapping_unmatched_focuses
+            or missing_in_standard_projection or extra_in_standard_projection):
+        raise ValueError(
+            "IMPORT_PUBLICATION_BLOCKED: STANDARD_MAPPING_SCOPE_MISMATCH "
+            "请核对映射表与已批准的关注点、框架和控制项。"
+            + json.dumps(payload["meta"]["standardMappingValidation"], sort_keys=True)
         )
     output = resolve_project_path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -4298,6 +4434,7 @@ def export_capability_workbench(
     return {"count": len(relations), "files": [str(output)], "stats": stats}
 
 
+@_published_export()
 def export_environment_workbench(
     conn: sqlite3.Connection,
     *,
@@ -4443,6 +4580,7 @@ def export_environment_workbench(
     return {"count": len(relations), "files": [str(output)], "stats": stats}
 
 
+@_published_export()
 def export_lifecycle_workbench(
     conn: sqlite3.Connection,
     *,
@@ -4748,6 +4886,7 @@ def export_lifecycle_workbench(
     return {"count": len(relations), "files": [str(output)], "stats": stats}
 
 
+@_published_export(directory="workbenches")
 def export_frontend_workbenches(
     conn: sqlite3.Connection,
     *,
@@ -4801,6 +4940,7 @@ def _related_capability_focus_codes(value: Any) -> str:
     return "\n".join(dict.fromkeys(codes))
 
 
+@_published_export(item_types=("standard_control", "standard_tier"), relation_types=())
 def export_standard_frameworks_data(
     conn: sqlite3.Connection,
     *,

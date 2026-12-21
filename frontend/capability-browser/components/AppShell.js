@@ -374,6 +374,19 @@
     }
 
     if (normalized.startsWith("/search")) return { view: "search", route: "/search", canonicalRoute: "/search" };
+    if (normalized.startsWith("/standards/")) {
+      return {
+        view: "maintenance",
+        maintenancePage: "standards",
+        standardFramework: normalized.slice("/standards/".length),
+        route: normalized,
+        canonicalRoute: normalized,
+        targetMissing: true,
+      };
+    }
+    if (normalized.startsWith("/guides/")) {
+      return { view: "content", contentPage: "html", route: normalized, canonicalRoute: normalized, targetMissing: true };
+    }
     if (normalized.startsWith("/settings")) {
       const route = normalized === "/settings" || normalized === "/settings/basic" ? "/settings/system" : normalized;
       return { view: "settings", route, canonicalRoute: route };
@@ -405,7 +418,10 @@
   }
 
   function routeForView({ view, activeMaintenancePage, activeReferenceTab, activeContentPage, activeStandardFramework } = {}) {
-    if (view === "maintenance" && activeMaintenancePage === "standards") return `/standards/${activeStandardFramework || "mlps-level-3"}`;
+    if (view === "maintenance" && activeMaintenancePage === "standards") {
+      if (activeStandardFramework === "workforce-reference-standards") return "/standards/workforce-reference";
+      return `/standards/${activeStandardFramework || "mlps-level-3"}`;
+    }
     if (view === "search") return VIEW_ROUTES.search;
     if (view === "maintenance") return MAINTENANCE_ROUTES[activeMaintenancePage] || VIEW_ROUTES.maintenance;
     if (view === "content") return CONTENT_ROUTES[activeContentPage] || VIEW_ROUTES.content;
@@ -582,18 +598,19 @@
     });
   }
 
-  function syncNavigationGroups(activeRoute = "/", { scroll = true } = {}) {
+  function syncNavigationGroups(activeRoute = "/", { scroll = true, preserveExpansion = false } = {}) {
     const manifestRoute = manifestRouteFor(activeRoute);
     let activeTarget = null;
     document.querySelectorAll(".navigation-group").forEach((group) => {
       const parent = NAV_MANIFEST.navigation.find((item) => item.id === group.dataset.navId);
       const active = parent ? parent.route === manifestRoute || childRouteActive(parent, manifestRoute) : false;
       group.classList.toggle("active", active);
-      group.open = active;
+      if (!preserveExpansion) group.open = active;
       const summary = group.querySelector(":scope > summary");
       summary?.classList.toggle("active", active);
       summary?.setAttribute("aria-current", active && parent?.route === manifestRoute ? "page" : "false");
-      if (active) activeTarget = group.querySelector(`[data-app-route="${CSS.escape(manifestRoute)}"]`) || summary;
+      if (active && group.open) activeTarget = group.querySelector(`[data-app-route="${CSS.escape(manifestRoute)}"]`) || summary;
+      if (preserveExpansion && group.open && !active) activeTarget = summary;
     });
     activeTarget ||= document.querySelector(`[data-app-route="${CSS.escape(manifestRoute)}"]`);
     if (!scroll || !activeTarget) return;
@@ -611,8 +628,13 @@
 
   function revealCurrentNavigationAfterExpansion(activeRoute = "/") {
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    window.requestAnimationFrame(() => syncNavigationGroups(activeRoute));
-    if (!reducedMotion) window.setTimeout(() => syncNavigationGroups(activeRoute), 440);
+    const reveal = () => {
+      if (document.getElementById("app")?.dataset.shellRoute === activeRoute) {
+        syncNavigationGroups(activeRoute, { preserveExpansion: true });
+      }
+    };
+    window.requestAnimationFrame(reveal);
+    if (!reducedMotion) window.setTimeout(reveal, 440);
   }
 
   function breadcrumbItems(route) {
@@ -855,7 +877,6 @@
     document.body?.classList.add("app-shell-locked");
     const app = document.getElementById("app");
     app?.classList.add("app-shell-integrated");
-    if (app) app.dataset.shellRoute = normalizeRoute(activeRoute);
     const sidebar = document.querySelector(".app-sidebar");
     const topbar = document.querySelector(".topbar");
     if (sidebar) sidebar.innerHTML = renderSideNavigation(activeRoute);
@@ -869,14 +890,17 @@
 
   function updateApplicationShell({ activeRoute = "/", activeModelingLanguageTab = "overview", activeEnvironmentTab = "topology" } = {}) {
     const app = document.getElementById("app");
-    if (app) app.dataset.shellRoute = normalizeRoute(activeRoute);
+    const normalized = normalizeRoute(activeRoute);
+    const routeChanged = app?.dataset.shellRoute !== normalized;
+    if (app) app.dataset.shellRoute = normalized;
     const manifestRoute = manifestRouteFor(activeRoute);
     document.querySelectorAll("[data-app-route]").forEach((element) => {
       const active = element.dataset.appRoute === manifestRoute;
       element.classList.toggle("active", active);
       element.setAttribute("aria-current", active ? "page" : "false");
     });
-    syncNavigationGroups(activeRoute);
+    // Finishing an async read on the same route must not close a menu in use.
+    if (routeChanged) syncNavigationGroups(activeRoute);
     ensurePageHeader({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
   }
 
@@ -985,12 +1009,12 @@
       stopped: ["已停止", "neutral"],
       error: ["异常", "danger"],
     };
-    const [serviceLabel, tone] = error ? ["状态不可用", "danger"] : (labels[state] || ["未启动", "neutral"]);
+    const [serviceLabel, tone] = error ? ["状态不可用", "danger"] : (labels[state] || ["状态未知", "neutral"]);
     const endpoint = text(snapshot?.settings?.canonical_url).trim() || "http://127.0.0.1:28775/mcp";
     return {
       tone,
       serviceLabel,
-      serviceMeta: state === "ready" ? endpoint : "启动后提供本机只读工具",
+      serviceMeta: error || !labels[state] ? "请到 AI 功能集成页刷新状态" : state === "ready" ? endpoint : "启动后提供本机只读工具",
       endpoint,
     };
   }
@@ -1068,7 +1092,7 @@
     getRouteTarget,
     getRouteInfo(route) {
       const requested = normalizeRoute(route);
-      const normalized = ROUTE_TARGETS[requested] || requested.startsWith("/security-operations/") ? requested : "/";
+      const normalized = ROUTE_TARGETS[requested] || requested.startsWith("/security-operations/") || getRouteTarget(requested).targetMissing ? requested : "/";
       const item = findNavItem(normalized);
       const rootRoute = parentForRoute(normalized)?.route || normalized;
       return {

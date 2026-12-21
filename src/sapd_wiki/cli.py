@@ -7,9 +7,11 @@ import subprocess
 import sys
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
 from .db import connect, run_migrations
 from .exports import (
+    export_candidate,
     export_capability_workbench,
     export_capability_tree,
     export_content_views,
@@ -30,6 +32,7 @@ from .exports import (
 )
 from .excel_reader import inspect_workbook, workbook_summary_to_dict
 from .loader import approve_import
+from .import_review import keep_manual
 from .import_lifecycle import (
     finalize_import,
     require_project_database_write_permission,
@@ -250,7 +253,7 @@ def cmd_stage_excel(args: argparse.Namespace) -> int:
             job_type="initial_import",
             status="reviewing",
         )
-        stage_summary = write_staging(conn, import_job_id, parse_result)
+        stage_summary = write_staging(conn, import_job_id, parse_result, selected_sheets=selected_sheets)
         payload = {
             "source_file": {
                 "id": source_file.id,
@@ -280,6 +283,9 @@ def cmd_stage_excel(args: argparse.Namespace) -> int:
         print(f"objects_staged: {stage_summary.objects_staged}")
         print(f"relations_total: {stage_summary.relations_total}")
         print(f"relations_staged: {stage_summary.relations_staged}")
+        print(f"preview_digest: {stage_summary.review_preview['digest']}")
+        for issue in stage_summary.review_preview["issues"]:
+            print(f"  - {issue['code']} {issue['kind']} {issue['staging_id']}")
         print("object_counts:")
         for key, value in stage_summary.object_counts.items():
             print(f"  - {key}: {value}")
@@ -292,6 +298,15 @@ def cmd_stage_excel(args: argparse.Namespace) -> int:
                 print(f"  - [{validation['level']}] {validation['sheet']}:{validation['row']} {validation['message']}")
         else:
             print("validations: none")
+    return 0
+
+
+def cmd_keep_manual(args: argparse.Namespace) -> int:
+    db_path = require_project_database_write_permission(args.db, allowed=args.allow_project_db_write)
+    with closing(connect(db_path)) as conn:
+        keep_manual(conn, args.import_job_id, staging_id=args.staging_id, preview_digest=args.preview_digest,
+                    reviewer=args.reviewer, reason=args.reason)
+    print(f"keep_manual: {args.import_job_id} {args.staging_id}")
     return 0
 
 
@@ -578,7 +593,7 @@ def _stage_and_approve_bootstrap_sheet_set(
             job_type="initial_import",
             status="reviewing",
         )
-        stage_summary = write_staging(conn, import_job_id, parse_result)
+        stage_summary = write_staging(conn, import_job_id, parse_result, selected_sheets=selected_sheets)
         payload = {
             "source_file": {
                 "id": source_file.id,
@@ -605,7 +620,9 @@ def _stage_and_approve_bootstrap_sheet_set(
             f"导入暂存: sheets={sheet_set}, import_job_id={import_job_id}, "
             f"validations={len(stage_summary.validations)}, blocking={len(blocking)}"
         )
-        if blocking and not allow_validation_errors:
+        if blocking:
+            if allow_validation_errors:
+                print("--allow-validation-errors 不能跳过审批阻断。")
             for item in blocking[:10]:
                 print(f"  - [{item.get('level')}] {item.get('sheet')}:{item.get('row')} {item.get('message')}")
             print("存在阻断级校验问题，已停止审批入库。可修正源文件后重跑。")
@@ -624,17 +641,22 @@ def _stage_and_approve_bootstrap_sheet_set(
 
 def _export_bootstrap_outputs(db_path, latest_import_job_id: str | None) -> None:
     with closing(connect(db_path)) as conn, conn:
-        export_steps = [
-            export_maintenance_knowledge(conn, output_path="frontend/capability-browser/public/data/maintenance-knowledge.json"),
-            export_shared_lookups(conn, output_path="frontend/capability-browser/public/data/shared-lookups.json"),
-            export_lifecycle_knowledge(conn, output_path="frontend/capability-browser/public/data/lifecycle-knowledge.json"),
-            export_standard_frameworks_data(conn, output_path="frontend/capability-browser/public/data/standards-index.json"),
-            export_content_views(conn, output_path="frontend/capability-browser/public/data/content-views.json"),
-            export_capability_tree(conn, output_path="frontend/capability-browser/public/data/capability-tree.json"),
-            export_frontend_workbenches(conn, output_dir=str(FRONTEND_DATA_DIR)),
+        with export_candidate(conn, FRONTEND_DATA_DIR) as candidate:
+            export_steps = [
+                export_maintenance_knowledge(conn, output_path=candidate / "maintenance-knowledge.json"),
+                export_shared_lookups(conn, output_path=candidate / "shared-lookups.json"),
+                export_lifecycle_knowledge(conn, output_path=candidate / "lifecycle-knowledge.json"),
+                export_standard_frameworks_data(conn, output_path=candidate / "standards-index.json"),
+                export_content_views(conn, output_path=candidate / "content-views.json"),
+                export_capability_tree(conn, output_path=candidate / "capability-tree.json"),
+                export_frontend_workbenches(conn, output_dir=candidate),
+            ]
+            for result in export_steps:
+                result["files"] = [str(FRONTEND_DATA_DIR / Path(p).relative_to(candidate)) for p in result["files"]]
+        export_steps.extend([
             export_items(conn, fmt="all"),
             export_relations(conn, fmt="all"),
-        ]
+        ])
         if latest_import_job_id:
             export_steps.extend(
                 [
@@ -978,6 +1000,15 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--json", action="store_true", help="Print JSON summary.")
     approve.set_defaults(func=cmd_approve_import)
 
+    preserve = subparsers.add_parser("keep-manual", help="Retain one protected target in this exact preview.")
+    preserve.add_argument("import_job_id")
+    preserve.add_argument("--staging-id", required=True)
+    preserve.add_argument("--preview-digest", required=True)
+    preserve.add_argument("--reviewer", required=True)
+    preserve.add_argument("--reason", required=True)
+    preserve.add_argument("--allow-project-db-write", action="store_true")
+    preserve.set_defaults(func=cmd_keep_manual)
+
     finalize = subparsers.add_parser(
         "finalize-import",
         help="Dry-run or apply per-job staging/review cleanup after acceptance.",
@@ -1048,7 +1079,7 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument(
         "--allow-validation-errors",
         action="store_true",
-        help="Continue approval even when error/blocking validations exist. Intended for investigation only.",
+        help="Legacy compatibility only. Error/blocking validations always prevent approval.",
     )
     bootstrap.add_argument(
         "--allow-protected-baseline-reset",

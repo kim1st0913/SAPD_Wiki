@@ -165,8 +165,40 @@ function runBehaviorChecks() {
     search: "",
     relationshipFilters: {},
   });
-  assert.equal(capabilityDefault.selection.status, "default_landing");
-  assert.equal(capabilityDefault.selectedCapability.id, "cap-cat-tech");
+  assert.equal(capabilityDefault.selection.status, "no_selection");
+  assert.equal(capabilityDefault.selectedCapability, null);
+  assert.equal(capabilityDefault.localRelationMap, null);
+  for (const [id, type] of [
+    ["cap-cat-tech", "capability_category"],
+    ["cap-domain-pd", "capability_domain"],
+    ["cap-application-protection", "capability"],
+    ["focus-app-watermark", "capability_focus"],
+  ]) {
+    const selected = viewModels.buildCapabilityWorkspaceViewModel({
+      capabilityTree, selectedCapabilityId: id, management: {}, standards: {}, relationshipFilters: {},
+    });
+    assert.equal(selected.selection.status, "selected");
+    assert.equal(selected.selectedCapability.id, id);
+    assert.equal(selected.selectedCapability.type, type);
+  }
+  const focus = capabilityTree.categories[0].domains[0].capabilities[0].focuses[0];
+  const wrongFocus = { ...focus, id: "other-focus" };
+  for (const [selected, projected] of [[wrongFocus, focus], [focus, wrongFocus]]) {
+    const result = viewModels.buildCapabilityWorkspaceViewModel({
+      capabilityTree, management: {}, standards: {}, selectedCapabilityId: focus.id, relationshipFilters: {},
+      capabilityProjection: { data_state: "ready", selected, localRelationMapsByFocusId: { [focus.id]: { focus: projected } } },
+    });
+    assert.equal(result.selectedCapability.id, focus.id);
+    assert.equal(result.localRelationMapSource, "viewmodel_fallback");
+  }
+  const duplicateTree = createCapabilityTree();
+  duplicateTree.categories[0].domains[0].capabilities[0].focuses.push({ ...focus });
+  const duplicate = viewModels.buildCapabilityWorkspaceViewModel({
+    capabilityTree: duplicateTree, management: {}, standards: {}, selectedCapabilityId: focus.id, relationshipFilters: {},
+  });
+  assert.equal(duplicate.selection.status, "ambiguous");
+  assert.equal(duplicate.selectedCapability, null);
+  assert.equal(duplicate.localRelationMap, null);
 
   const capabilityMiss = viewModels.buildCapabilityWorkspaceViewModel({
     capabilityTree,
@@ -224,8 +256,13 @@ function runBehaviorChecks() {
     selectedId: "",
     search: "",
   });
-  assert.equal(maintenanceDefault.selection.status, "default_landing");
-  assert.equal(maintenanceDefault.selectedId, "scope-cloud");
+  assert.equal(maintenanceDefault.selection.status, "no_selection");
+  assert.equal(maintenanceDefault.selectedId, null);
+  const selectedScope = viewModels.buildMaintenanceWorkspaceViewModel({
+    capabilityTree, management: maintenance, section: "scopes", selectedId: "scope-client", search: "",
+  });
+  assert.equal(selectedScope.selection.status, "selected");
+  assert.equal(selectedScope.selectedId, "scope-client");
 
   const maintenanceMiss = viewModels.buildMaintenanceWorkspaceViewModel({
     capabilityTree,

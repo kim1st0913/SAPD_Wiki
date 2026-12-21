@@ -63,11 +63,14 @@ function validateIssueContract(contract, app, css) {
   assert(issueSelection.includes(`state.${contract.issue_contract.current_object_key} = noteId`), "row activation does not set the explicit Issue id");
   assert(!issueSelection.includes(`state.${contract.issue_contract.batch_selection_key}.add(noteId)`), "opening detail still mutates the batch selection set");
   assert(!checkboxHandler.includes(`state.${contract.issue_contract.current_object_key}`), "batch checkbox still opens or replaces the current Issue detail");
-  assert(routeActivation.includes("if (routeChanged && isWorkbenchIssueRoute)"), "entering the Issue route does not clear stale selection");
-  assert(routeActivation.includes(`state.${contract.issue_contract.current_object_key} = "";`), "stale Issue current id is not cleared on route entry");
-  assert(routeActivation.includes(`state.${contract.issue_contract.batch_selection_key} = new Set();`), "stale Issue batch selection is not cleared on route entry");
+  const enterIssues = sourceSection(app, "function enterWorkbenchIssues", "function renderWorkbench()");
+  assert(routeActivation.includes("const enterIssues = isWorkbenchIssueRoute && (routeChanged") && routeActivation.includes("if (enterIssues) enterWorkbenchIssues(options);"), "Issue route entry missing");
+  assert(enterIssues.includes("state.workbenchIssueReturn = null;") && enterIssues.includes("const noteId = text(options.workbenchIssueId).trim();"), "return snapshot must be consumed once or superseded by an explicit ID");
+  assert(enterIssues.includes(`state.${contract.issue_contract.current_object_key} = previous?.noteId || noteId;`), "stale Issue current id is not cleared on route entry");
+  assert(enterIssues.includes(`state.${contract.issue_contract.batch_selection_key} = new Set(previous?.checked || []);`), "stale Issue batch selection is not cleared on route entry");
   assert(app.includes("function closeWorkbenchReviewInspector"), "Issue inspector close helper missing");
-  assert(app.includes("当前 Issue 有未保存修改，请先保存或取消，再关闭详情。"), "dirty inspector close guard missing");
+  assert(app.includes("deferIssueNavigation(closeWorkbenchReviewInspector,") &&
+    ["save", "discard", "cancel"].every((action) => app.includes(`data-annotation-draft-${action}-switch`)), "dirty inspector close guard missing");
   assert(app.includes("focus({ preventScroll: true })"), "closing Issue detail does not restore row focus");
   for (const key of contract.issue_contract.keyboard_keys) {
     const expected = key === "Space" ? 'event.key !== " "' : key === "Enter" ? 'event.key !== "Enter"' : `event.key === "${key}"`;

@@ -2,11 +2,13 @@
 
 > 状态：`active / current source of truth`
 >
-> 更新日期：2026-12-12
+> 更新日期：2026-12-13
 >
 > 适用产物：macOS ARM64 DMG、Windows x64 no-license ZIP
 
 ## 当前版本与冻结记录
+
+0.4.3 [四组开发与隔离验收](../06-implementation/four-group-acceptance-0.4.3.md)已完成 Web 与临时运行时验证。本轮未构建、安装或发布。下一次交付按实际平台分别验证进程退出、MCP 分项状态、原对象回访、旧用户库兼容与导出路径。正式迁移须另有授权和可恢复备份。发布前仍须处置成熟度原有断言失败。
 
 Web、macOS 和 Windows 的开发版本为 `0.4.3`。2026-12-12 冻结 `0.4.2`，保留已有源码检查点 `6a46064fb7c2ea66d0f4f2abbf3e8b87401f3aea` 及下列本地制品。检查点用于追溯源码，两个包按各自的文件指纹识别。未重新构建，也未把 9 月 20 日的成熟度修改追记为旧版交付内容。
 
@@ -58,7 +60,7 @@ macOS 不迁移到 GitHub Runner。DMG 继续在正式 Mac 主工作区本地构
 | 最终格式 | no-license `.zip` | `.dmg` |
 | 产物位置 | `apps/electron/releases/<version>/SAPD-Wiki-<version>-no-license-win-x64-<YYYYMMDD-HHMMSS>.zip` | `apps/macos/SAPDWiki/dist/` |
 | 用户数据库 | 不包含真实用户库；本地创建空模板 | 不包含真实用户库；构建时创建空模板 |
-| 正式发布前 | Windows 10 / 11 实机 UAT | DMG 挂载、App Runtime、证书和目标客户端 UAT |
+| 正式发布前 | Windows 10 / 11 实机 UAT | DMG 挂载、App Runtime、本机 MCP 和目标客户端 UAT |
 
 目录、脚本、GitHub workflow 和本地产物的 owner 统一见
 `docs/09-delivery/packaging-directory-map.md`。Windows 最终 ZIP 只进入 `apps/electron/releases/`；
@@ -98,9 +100,7 @@ macOS 不迁移到 GitHub Runner。DMG 继续在正式 Mac 主工作区本地构
 }
 ```
 
-当前 macOS 0.4.1 路径通过 `/usr/bin/security` 使用登录钥匙串；Keychain 暂时不可
-访问时提示用户解锁并重试，不把它误判为证书永久失效。任何后续安全存储架构或正式
-签名 / 公证改造必须单独立项和验收。
+此开关负责启动本地集成。当前 MCP 连接按[本机 HTTP v2 合同](../01-architecture/contracts/mcp/loopback-http-v2/README.md)验收。旧版本的用户 CA、证书、OAuth 与密钥存储步骤已退役。保留旧数据，升级时不得自动清除。
 
 ## 4. Windows 打包流程
 
@@ -178,9 +178,8 @@ apps/electron/releases/<version>/SAPD-Wiki-<version>-no-license-win-x64-<YYYYMMD
 - 首页、导航和搜索；
 - 导入与导出；
 - MCP 五工具；
-- DPAPI CurrentUser；
-- CurrentUser Root 写入、确认和清理；
-- 原生确认、TLS / OAuth 和目标 Codex 客户端；
+- 本机固定地址、端口冲突提示和正常退出后的端口释放。
+- 目标客户端完成初始化、五工具调用和实际结果展示，核对连接与审计。
 - 覆盖升级；
 - 退出后的进程清理；
 - 移除程序目录后仍保留用户已选数据路径和 `D:\SAPD WIKI\SAPDWiki\Runtime`；
@@ -297,16 +296,7 @@ node scripts/run_project_test_suite.mjs --suite artifact-validation --variant no
 Translocation 变化后可能再次要求手工允许。正式分发仍需另行实现和验收 Developer ID、
 notarization 与 stapling；不得用当前脚本产物冒充正式包。
 
-当前 macOS App 已恢复 0.3.0 的 `/usr/bin/security` 登录钥匙串路径；Native Security
-Broker、Data Protection Keychain 和 `app` profile 强制门禁不属于当前源码或当前
-打包合同。首次安装用户 CA 信任时允许出现 macOS 系统认证面板；Keychain 暂时不可访问
-时应提示用户解锁，不得误判为证书永久失效，也不得删除或重建健康证书。
-
-下一次出包必须从同一当前源码重建本轮授权变体的 staging，并在最新实包内
-验证首次建证、完全退出重开、锁屏 / 解锁后的明确恢复路径，以及 App MCP `28776` 的
-OAuth、五工具和 `TOOL_CALL` 审计。现有 0.3.0 安装包或 Web `28775` 的结果不能替代
-该验收。任何 Native Broker、Data Protection Keychain、Developer ID 或 notarization
-方案都必须作为独立任务重新取得范围与验收授权。
+下一次出包应从同一当前源码重建所选变体的 staging。安装后使用固定本机端口 `28775` 验证启动、完全退出、重新打开、握手失败不登记、正常调用与 `TOOL_CALL` 审计。另用隔离测试数据验证 Issue 回访、导出与旧库可读。Web 和包内服务脚本的通过记录只覆盖相应入口。
 
 ## 6. 用户数据与升级
 
@@ -317,7 +307,7 @@ OAuth、五工具和 `TOOL_CALL` 审计。现有 0.3.0 安装包或 Web `28775` 
 - 程序 Runtime 可以更新；
 - 正式只读数据库可以随新版本替换；
 - 已存在的用户数据库必须保留；
-- MCP 控制状态、证书和用户选择的数据目录不得被静默删除；
+- MCP 控制状态、历史资料和用户选择的数据目录不得被静默删除。
 - 卸载默认不得删除用户选择的 `SAPDWiki` 数据目录。
 
 任何需要迁移真实用户库 schema 的版本，都必须单独提供备份、dry-run、迁移和恢复证据，不能借打包流程静默执行。
@@ -337,7 +327,7 @@ Windows 不要求独立 hash、SHA 或签名门禁，也不上传完整 ZIP 或�
 
 ## 8. 相关入口
 
-- Windows 旧 NSIS / 私有 Runner 迁移记录（历史）：`windows-github-installer-migration-plan-2026-07-27.md`
+- [Windows 旧版安装器迁移记录](../05-archive/delivery-retired-2026-12/windows-github-installer-migration-plan-2026-07-27.md)　仅供追溯
 - macOS App 具体命令：`../../apps/macos/SAPDWiki/README.md`
 - macOS DMG / Web 一致性：`mac-dmg-browser-parity-contract.md`
 - 发布验收矩阵：`release-acceptance-matrix-0.1.md`

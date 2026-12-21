@@ -4,6 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 sys.path.insert(0, str(SRC_ROOT))
@@ -17,38 +18,8 @@ from sapd_wiki.local_mcp.control_models import (
 from sapd_wiki.local_mcp.control_service import ControlService, SupervisorGateway
 
 
-NATIVE_CAPABILITY = "N" * 48
-
-
-def sample_certificate() -> dict:
-    return {
-        "schema_version": 1,
-        "state": "not_configured",
-        "reason_code": None,
-        "managed_by_app": True,
-        "profile": "dev",
-        "install_id_suffix": None,
-        "generation_id": None,
-        "subject": "127.0.0.1",
-        "san": ["127.0.0.1"],
-        "ca_display_name": None,
-        "ca_fingerprint_sha256": None,
-        "server_fingerprint_sha256": None,
-        "valid_from": None,
-        "valid_until": None,
-        "remaining_days": None,
-        "trust_scope": "current_user",
-        "trust_backend": "fake_current_user_trust",
-        "secret_backend": "in_memory_test_only",
-        "trust_policy": "ssl_loopback_only",
-        "trust_verified_at": None,
-        "last_rotated_at": None,
-        "operation": None,
-        "cleanup_pending": False,
-        "client_restart_required": False,
-        "old_generation_retained_until": None,
-        "next_action": "certificate_provision",
-    }
+VERSION = "sapd-mcp-control-v2"
+TIME = "2026-07-23T01:02:00Z"
 
 
 def sample_snapshot() -> dict:
@@ -57,92 +28,102 @@ def sample_snapshot() -> dict:
         "status": {
             "desired_state": "disabled",
             "service_state": "stopped",
-            "authorization_state": "no_clients",
-            "activity_state": "never",
-            "knowledge_state": "ready",
-            "audit_state": "ready",
             "last_success_at": None,
             "recoverable_error": None,
         },
         "settings": {
             "enabled": False,
-            "configured_port": 18775,
+            "configured_port": 28775,
+            "bind_host": "127.0.0.1",
+            "canonical_url": "http://127.0.0.1:28775/mcp",
+            "transport": "streamable_http",
+            "auth_mode": "none",
             "release_channel": "stable",
-            "canonical_resource": "https://127.0.0.1:18775/mcp",
             "control_capabilities": {
                 "service_control": True,
-                "client_revocation": True,
-                "audit_clear": True,
-                "native_reset_confirmation": True,
+                "port_configuration": False,
+                "diagnostics_check": True,
             },
-        },
-        "certificate": sample_certificate(),
-        "clients": [
-            {
-                "client_id": "client-0001",
-                "display_name": "Synthetic Codex",
-                "trust_state": "verified",
-                "scopes": ["sapd.base.public.summary.read"],
-                "authorized_at": "2026-07-23T01:00:00Z",
-                "last_used_at": None,
-                "policy_version": "policy-v1",
-                "status": "authorized",
-            }
-        ],
-        "audit": {
-            "enabled": True,
-            "state": "ready",
-            "retention_days": 30,
-            "max_events": 100,
-            "retention_bytes": 20 * 1024 * 1024,
-            "auto_prune_audit": True,
-            "display_limit": 30,
-            "event_count": 14,
-            "last_event_at": "2026-07-23T01:02:00Z",
-            "page": 1,
-            "page_size": 10,
-            "page_count": 2,
-            "recent_events": [
-                {
-                    "occurred_at": "2026-07-23T01:02:00Z",
-                    "event_type": "TOOL_CALL",
-                    "client_id": "client-0001",
-                    "tool_name": "search_knowledge",
-                    "result_code": "OK",
-                    "returned_count": 3,
-                    "duration_ms": 18,
-                }
-            ],
         },
         "diagnostics": {
             "overall_state": "ready",
-            "last_checked_at": "2026-07-23T01:03:00Z",
+            "last_checked_at": TIME,
             "checks": [
                 {
-                    "check_id": "runtime",
+                    "check_id": "loopback_http",
                     "status": "pass",
                     "error_code": None,
                     "recovery_action": None,
                 }
             ],
         },
+        "recent_errors": [
+            {"occurred_at": TIME, "code": "PORT_IN_USE", "recovery_action": "stop_the_other_local_service"}
+        ],
     }
 
 
 class FakeSupervisorGateway:
+    """Only the active v2 projection and four commands, with separate history reads."""
+
     def __init__(self) -> None:
         self.snapshot = sample_snapshot()
         self.calls: list[tuple[str, str]] = []
-        self.native_capabilities = {NATIVE_CAPABILITY}
-        self.prepared_resets = {"reset-0001"}
+        self.connections = [
+            {
+                "connection_id": "observed:001",
+                "display_name": "Synthetic client",
+                "client_version": "1.0",
+                "protocol_version": "2025-11-25",
+                "first_connected_at": TIME,
+                "last_connected_at": TIME,
+                "last_tool_call_at": None,
+                "status": "observed",
+            }
+        ]
+        self.audit = {
+            "enabled": True,
+            "state": "ready",
+            "retention_days": 30,
+            "max_events": 100,
+            "retention_bytes": 20 * 1024 * 1024,
+            "auto_prune_audit": False,
+            "display_limit": 30,
+            "event_count": 114,
+            "last_event_at": TIME,
+            "page": 1,
+            "page_size": 10,
+            "page_count": 3,
+            "recent_events": [
+                {
+                    "occurred_at": TIME,
+                    "first_occurred_at": TIME,
+                    "last_occurred_at": TIME,
+                    "occurrence_count": 10,
+                    "event_type": "TOOL_CALL",
+                    "tool_name": "search_knowledge",
+                    "result_code": "OK",
+                    "returned_count": 3,
+                    "duration_ms": 18,
+                    "correlation_id": "group-1",
+                }
+            ],
+        }
 
     def read_snapshot(self) -> dict:
         return deepcopy(self.snapshot)
 
+    def read_state_version(self) -> int:
+        return self.snapshot["state_version"]
+
+    def read_connections(self) -> list[dict]:
+        return deepcopy(self.connections)
+
     def read_audit_page(self, *, page: int, page_size: int) -> dict:
-        result = deepcopy(self.snapshot["audit"])
+        result = deepcopy(self.audit)
         result["page"] = min(max(page, 1), result["page_count"])
         result["page_size"] = page_size
+        result["recent_events"][0]["correlation_id"] = f"group-{result['page']}"
         return result
 
     def _mutate(self, action: str, request_id: str, expected_state_version: int) -> dict:
@@ -168,168 +149,15 @@ class FakeSupervisorGateway:
 
     def stop_service(self, *, request_id: str, expected_state_version: int) -> dict:
         result = self._mutate("stop", request_id, expected_state_version)
-        self.snapshot["status"]["service_state"] = "stopped"
+        self.snapshot["status"].update(desired_state="disabled", service_state="stopped")
+        self.snapshot["settings"]["enabled"] = False
         return result
 
     def retry_service(self, *, request_id: str, expected_state_version: int) -> dict:
         return self._mutate("retry", request_id, expected_state_version)
 
-    def update_port(
-        self,
-        *,
-        configured_port: int,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        result = self._mutate("update_port", request_id, expected_state_version)
-        self.snapshot["settings"]["configured_port"] = configured_port
-        self.snapshot["settings"]["canonical_resource"] = f"https://127.0.0.1:{configured_port}/mcp"
-        return result
-
-    def decide_authorization(
-        self,
-        *,
-        authorization_request_id: str,
-        allow: bool,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        del authorization_request_id, allow
-        return self._mutate("decide_authorization", request_id, expected_state_version)
-
     def check_service(self, *, request_id: str, expected_state_version: int) -> dict:
         return self._mutate("check_service", request_id, expected_state_version)
-
-    def revoke_client(
-        self,
-        *,
-        client_id: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        result = self._mutate("revoke_client", request_id, expected_state_version)
-        self.snapshot["clients"] = [
-            item for item in self.snapshot["clients"] if item["client_id"] != client_id
-        ]
-        self.snapshot["status"]["authorization_state"] = "revoked"
-        return result
-
-    def clear_audit(self, *, request_id: str, expected_state_version: int) -> dict:
-        result = self._mutate("clear_audit", request_id, expected_state_version)
-        self.snapshot["audit"]["event_count"] = 0
-        self.snapshot["audit"]["last_event_at"] = None
-        self.snapshot["audit"]["page"] = 1
-        self.snapshot["audit"]["page_count"] = 1
-        self.snapshot["audit"]["recent_events"] = []
-        return result
-
-    def prepare_certificate_action(
-        self,
-        *,
-        action: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        result = self._mutate(
-            "prepare_certificate_action",
-            request_id,
-            expected_state_version,
-        )
-        effects = (
-            [
-                "repair_current_item_access",
-                "preserve_managed_identity",
-                "preserve_client_authorization",
-            ]
-            if action == "certificate_repair_secret_access"
-            else [
-                "create_managed_identity",
-                "install_current_user_trust",
-            ]
-        )
-        result.update(
-            {
-                "confirmation_id": "certificate-confirmation-0001",
-                "expires_at": "2026-07-23T01:05:00Z",
-                "effects": effects,
-                "action": action,
-                "profile": "dev",
-                "expected_ca_fingerprint_sha256": None,
-                "confirmation_mode": "web",
-            }
-        )
-        return result
-
-    def confirm_certificate_action(
-        self,
-        *,
-        confirmation_id: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        del confirmation_id
-        result = self._mutate(
-            "confirm_certificate_action",
-            request_id,
-            expected_state_version,
-        )
-        result["operation_id"] = "certificate-operation-0001"
-        return result
-
-    def prepare_reset(
-        self,
-        *,
-        audit_disposition: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        result = self._mutate("prepare_reset", request_id, expected_state_version)
-        result.update(
-            {
-                "reset_id": "reset-0001",
-                "expires_at": "2026-07-23T01:05:00Z",
-                "effects": [
-                    "stop_service",
-                    "revoke_all_clients",
-                    "delete_managed_trust",
-                    "delete_managed_secrets",
-                    "clear_audit" if audit_disposition == "clear" else "retain_audit",
-                ],
-            }
-        )
-        return result
-
-    def confirm_reset(
-        self,
-        *,
-        reset_id: str,
-        native_confirmation_capability: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        if (
-            reset_id not in self.prepared_resets
-            or native_confirmation_capability not in self.native_capabilities
-        ):
-            raise GatewayActionError("NATIVE_CONFIRMATION_INVALID")
-        result = self._mutate("confirm_reset", request_id, expected_state_version)
-        self.native_capabilities.remove(native_confirmation_capability)
-        self.prepared_resets.remove(reset_id)
-        return result
-
-    def confirm_web_reset(
-        self,
-        *,
-        reset_id: str,
-        request_id: str,
-        expected_state_version: int,
-    ) -> dict:
-        del reset_id
-        return self._mutate(
-            "confirm_web_reset",
-            request_id,
-            expected_state_version,
-        )
 
 
 class ControlServiceTests(unittest.TestCase):
@@ -340,97 +168,104 @@ class ControlServiceTests(unittest.TestCase):
     def test_gateway_satisfies_protocol(self) -> None:
         self.assertIsInstance(self.gateway, SupervisorGateway)
 
-    def test_control_panel_is_closed_projection_with_derived_display_state(self) -> None:
-        panel = self.service.get_control_panel()
-        self.assertEqual(panel["contract_version"], "sapd-mcp-control-v1")
-        self.assertEqual(panel["state_version"], 0)
-        self.assertEqual(panel["status"]["display_state"], "disabled")
-        self.assertEqual(
-            set(panel),
-            {
-                "contract_version",
-                "state_version",
-                "status",
-                "settings",
-                "certificate",
-                "authorization_requests",
-                "clients",
-                "audit",
-                "diagnostics",
-            },
-        )
+    def test_control_panel_is_closed_and_excludes_histories_and_retired_state(self) -> None:
+        with patch.object(self.gateway, "read_connections", side_effect=AssertionError), \
+             patch.object(self.gateway, "read_audit_page", side_effect=AssertionError):
+            panel = self.service.get_control_panel()
+        self.assertEqual(panel, {"contract_version": VERSION, **sample_snapshot()})
+        self.assertNotIn("display_state", panel["status"])
+        self.assertNotIn("connections", panel)
+        self.assertNotIn("audit", panel)
 
     def test_individual_read_interfaces_share_the_versioned_projection(self) -> None:
-        self.assertEqual(self.service.get_status()["data"]["service_state"], "stopped")
-        self.assertEqual(self.service.get_settings()["data"]["configured_port"], 18775)
-        self.assertEqual(
-            self.service.get_certificate()["data"]["state"], "not_configured"
-        )
-        self.assertEqual(self.service.get_clients()["data"][0]["client_id"], "client-0001")
-        self.assertEqual(self.service.get_audit()["data"]["event_count"], 14)
-        self.assertEqual(
-            self.service.get_audit()["data"]["recent_events"][0]["tool_name"],
-            "search_knowledge",
-        )
-        second_page = self.service.get_audit(page=2, page_size=10)["data"]
-        self.assertEqual(second_page["page"], 2)
-        self.assertEqual(second_page["page_size"], 10)
-        self.assertEqual(second_page["page_count"], 2)
-        self.assertEqual(
-            self.service.get_diagnostics()["data"]["checks"][0]["check_id"],
-            "runtime",
-        )
+        self.gateway.snapshot["state_version"] = 4
+        for reader, expected in (
+            (self.service.get_status, self.gateway.snapshot["status"]),
+            (self.service.get_settings, self.gateway.snapshot["settings"]),
+            (self.service.get_diagnostics, self.gateway.snapshot["diagnostics"]),
+            (self.service.get_errors, self.gateway.snapshot["recent_errors"]),
+            (self.service.get_connections, self.gateway.connections),
+            (self.service.get_audit_page, self.gateway.audit),
+        ):
+            with self.subTest(reader=reader.__name__):
+                self.assertEqual(reader(), {"contract_version": VERSION, "state_version": 4, "data": expected})
 
-    def test_certificate_operation_projects_transaction_phase(self) -> None:
-        self.gateway.snapshot["certificate"].update(
-            {
-                "state": "valid",
-                "operation": {
-                    "operation_id": "operation-certificate-0001",
-                    "state": "running",
-                    "phase": "retiring",
-                },
-                "cleanup_pending": True,
-                "client_restart_required": True,
-                "old_generation_retained_until": "2026-07-24T10:00:00Z",
-                "next_action": None,
-            }
-        )
-        certificate = self.service.get_certificate()["data"]
-        self.assertEqual(certificate["operation"]["phase"], "retiring")
-        self.assertTrue(certificate["cleanup_pending"])
-        self.assertTrue(certificate["client_restart_required"])
+    def test_history_reads_are_independent_and_support_snapshot_only_version_readers(self) -> None:
+        with patch.object(self.gateway, "read_snapshot", side_effect=RuntimeError("offline")):
+            self.assertEqual(self.service.get_connections()["data"], self.gateway.connections)
+            self.assertEqual(self.service.get_audit_page()["data"], self.gateway.audit)
+        with patch.object(self.gateway, "read_state_version", None):
+            self.gateway.snapshot["state_version"] = 5
+            self.assertEqual(self.service.get_connections()["state_version"], 5)
+            self.assertEqual(self.service.get_audit_page()["state_version"], 5)
 
-    def test_certificate_prepare_and_confirm_use_shared_idempotency_and_version(self) -> None:
-        prepared = self.service.prepare_certificate_action(
-            action="certificate_provision",
-            request_id="request-certificate-prepare-0001",
-            expected_state_version=0,
-        )
-        self.assertTrue(
-            prepared["certificate_confirmation"]["web_confirmation_required"]
-        )
-        confirmed = self.service.confirm_certificate_action(
-            confirmation_id=prepared["certificate_confirmation"]["confirmation_id"],
-            request_id="request-certificate-confirm-0001",
-            expected_state_version=1,
-        )
-        self.assertEqual(confirmed["operation_id"], "certificate-operation-0001")
+    def test_audit_pagination_preserves_total_grouping_and_retention_policy(self) -> None:
+        for requested, actual in ((1, 1), (2, 2), (4, 3)):
+            page = self.service.get_audit_page(page=requested, page_size=10)["data"]
+            self.assertEqual((page["page"], page["page_size"], page["page_count"]), (actual, 10, 3))
+            self.assertEqual((page["event_count"], page["display_limit"]), (114, 30))
+            self.assertFalse(page["auto_prune_audit"])
+            event, = page["recent_events"]
+            self.assertEqual((event["occurrence_count"], event["correlation_id"]), (10, f"group-{actual}"))
+            self.assertNotIn("client_id", event)
+        for page, size in ((0, 10), (True, 10), (1, 0), (1, 9), (1, 11), (1, True)):
+            with self.subTest(page=page, size=size), self.assertRaises(ControlError) as raised:
+                self.service.get_audit_page(page=page, page_size=size)
+            self.assertEqual((raised.exception.status, raised.exception.code), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.gateway.calls, [])
 
-    def test_keychain_access_repair_projects_narrow_preservation_effects(self) -> None:
-        prepared = self.service.prepare_certificate_action(
-            action="certificate_repair_secret_access",
-            request_id="request-keychain-repair-prepare-0001",
-            expected_state_version=0,
-        )
-        self.assertEqual(
-            prepared["certificate_confirmation"]["effects"],
-            [
-                "repair_current_item_access",
-                "preserve_managed_identity",
-                "preserve_client_authorization",
-            ],
-        )
+    def test_history_rejects_authorization_fields_invalid_group_counts_and_unknown_status(self) -> None:
+        connection = self.gateway.connections[0]
+        event = self.gateway.audit["recent_events"][0]
+        with patch.dict(connection, {"status": "historical"}):
+            self.assertEqual(self.service.get_connections()["data"][0]["status"], "historical")
+        for row, extra, reader in (
+            (connection, {"status": "authorized"}, self.service.get_connections),
+            (connection, {"client_id": "legacy"}, self.service.get_connections),
+            (event, {"occurrence_count": 0}, self.service.get_audit_page),
+            (event, {"client_id": "legacy"}, self.service.get_audit_page),
+            (self.gateway.audit, {"auto_prune_audit": 1}, self.service.get_audit_page),
+        ):
+            with self.subTest(extra=extra), patch.dict(row, extra), self.assertRaises(ControlError) as raised:
+                reader()
+            self.assertEqual((raised.exception.status, raised.exception.code), (502, "SNAPSHOT_INVALID"))
+
+    def test_certificate_and_oauth_state_are_rejected_even_with_valid_v2_fields(self) -> None:
+        for field in ("certificate", "authorization_requests", "clients", "audit"):
+            with self.subTest(field=field), patch.dict(self.gateway.snapshot, {field: {}}), \
+                 self.assertRaises(ControlError) as raised:
+                self.service.get_control_panel()
+            self.assertEqual((raised.exception.status, raised.exception.code), (502, "SNAPSHOT_INVALID"))
+        for field, value in (
+            ("auth_mode", "oauth"), ("transport", "sse"), ("bind_host", "localhost"),
+            ("canonical_url", "https://127.0.0.1:28775/mcp"),
+            ("canonical_url", "http://127.0.0.1:28776/mcp"),
+        ):
+            with self.subTest(field=field), patch.dict(self.gateway.snapshot["settings"], {field: value}), \
+                 self.assertRaises(ControlError) as raised:
+                self.service.get_settings()
+            self.assertEqual((raised.exception.status, raised.exception.code), (502, "SNAPSHOT_INVALID"))
+
+    def test_retired_certificate_keychain_reset_and_client_operations_are_unavailable(self) -> None:
+        for method in (
+            "get_certificate", "prepare_certificate_action", "confirm_certificate_action",
+            "get_clients", "decide_authorization", "revoke_client", "update_port", "clear_audit",
+            "prepare_reset", "confirm_reset", "confirm_web_reset",
+        ):
+            with self.subTest(method=method):
+                self.assertFalse(hasattr(self.service, method))
+        self.assertEqual(self.gateway.calls, [])
+
+    def test_recent_error_and_recovery_projection_remain_bounded(self) -> None:
+        recovery = {"code": "PORT_IN_USE", "recovery_action": "stop_the_other_local_service"}
+        self.gateway.snapshot["status"].update(service_state="error", recoverable_error=recovery)
+        self.assertEqual(self.service.get_status()["data"]["recoverable_error"], recovery)
+        self.gateway.snapshot["recent_errors"] *= 20
+        self.assertEqual(len(self.service.get_errors()["data"]), 20)
+        self.gateway.snapshot["recent_errors"].append({"occurred_at": TIME, **recovery})
+        with self.assertRaises(ControlError) as raised:
+            self.service.get_errors()
+        self.assertEqual((raised.exception.status, raised.exception.code), (502, "SNAPSHOT_INVALID"))
 
     def test_sensitive_gateway_field_is_rejected_recursively(self) -> None:
         self.gateway.snapshot["diagnostics"]["checks"][0]["access_token"] = "not-returned"
@@ -489,54 +324,56 @@ class ControlServiceTests(unittest.TestCase):
         self.assertEqual(self.gateway.calls, [])
 
     def test_actions_are_separate_gateway_commands(self) -> None:
-        self.service.start(request_id="request-start-0002", expected_state_version=0)
-        self.service.stop(request_id="request-stop-0001", expected_state_version=1)
-        self.service.retry(request_id="request-retry-0001", expected_state_version=2)
-        self.service.revoke_client(
-            client_id="client-0001",
-            request_id="request-revoke-001",
-            expected_state_version=3,
-        )
-        self.service.clear_audit(
-            request_id="request-audit-0001",
-            expected_state_version=4,
-        )
-        self.assertEqual(
-            [name for name, _ in self.gateway.calls],
-            ["start", "stop", "retry", "revoke_client", "clear_audit"],
-        )
-
-    def test_reset_requires_and_consumes_one_time_native_capability(self) -> None:
-        prepared = self.service.prepare_reset(
-            request_id="request-prepare-01",
-            expected_state_version=0,
-            audit_disposition="clear",
-        )
-        self.assertTrue(prepared["reset"]["native_confirmation_required"])
-        self.assertNotIn("native_confirmation_capability", prepared["reset"])
-
-        confirmed = self.service.confirm_reset(
-            reset_id=prepared["reset"]["reset_id"],
-            native_confirmation_capability=NATIVE_CAPABILITY,
-            request_id="request-confirm-01",
-            expected_state_version=1,
-        )
-        replay = self.service.confirm_reset(
-            reset_id=prepared["reset"]["reset_id"],
-            native_confirmation_capability=NATIVE_CAPABILITY,
-            request_id="request-confirm-01",
-            expected_state_version=1,
-        )
-        self.assertEqual(confirmed, replay)
-
-        with self.assertRaises(ControlError) as raised:
-            self.service.confirm_reset(
-                reset_id=prepared["reset"]["reset_id"],
-                native_confirmation_capability=NATIVE_CAPABILITY,
-                request_id="request-confirm-02",
-                expected_state_version=2,
+        for version, command in enumerate(("start", "stop", "retry", "check_service")):
+            response = getattr(self.service, command)(
+                request_id=f"request-{command}-0002", expected_state_version=version,
             )
-        self.assertEqual(raised.exception.code, "NATIVE_CONFIRMATION_INVALID")
+            self.assertEqual(response, {
+                "contract_version": VERSION, "state_version": version + 1, "result": "completed", "changed": True,
+            })
+        self.assertEqual([name for name, _ in self.gateway.calls], ["start", "stop", "retry", "check_service"])
+
+    def test_idempotency_protects_cached_result_and_includes_version_in_fingerprint(self) -> None:
+        params = {"request_id": "request-cached-0001", "expected_state_version": 0}
+        first = self.service.start(**params)
+        first["state_version"] = 99
+        self.assertEqual(self.service.start(**params)["state_version"], 1)
+        with self.assertRaises(ControlError) as raised:
+            self.service.start(request_id=params["request_id"], expected_state_version=1)
+        self.assertEqual((raised.exception.status, raised.exception.code), (409, "REQUEST_ID_REUSED"))
+        self.assertEqual(len(self.gateway.calls), 1)
+
+    def test_evicted_replay_cannot_bypass_current_version_guard(self) -> None:
+        service = ControlService(self.gateway, idempotency_capacity=2)
+        start = dict(request_id="request-start-lru", expected_state_version=0)
+        stop = dict(request_id="request-stop-lru", expected_state_version=1)
+        first = service.start(**start)
+        service.stop(**stop)
+        self.assertEqual(service.start(**start), first)
+        service.check_service(request_id="request-check-lru", expected_state_version=2)
+        self.assertEqual(service.start(**start), first)
+        with self.assertRaises(ControlError) as raised:
+            service.stop(**stop)
+        self.assertEqual((raised.exception.code, raised.exception.current_state_version), ("STATE_VERSION_CONFLICT", 3))
+        self.assertEqual(len(self.gateway.calls), 3)
+
+    def test_failed_or_invalid_commands_are_not_cached(self) -> None:
+        params = dict(request_id="request-check-retry", expected_state_version=0)
+        for error, code, status in (
+            (RuntimeError("private detail"), "SUPERVISOR_UNAVAILABLE", 503),
+            (GatewayActionError("PORT_IN_USE"), "PORT_IN_USE", 409),
+            (GatewayActionError("unpublished detail"), "ACTION_REJECTED", 409),
+        ):
+            with self.subTest(code=code), patch.object(self.gateway, "check_service", side_effect=error), \
+                 self.assertRaises(ControlError) as raised:
+                self.service.check_service(**params)
+            self.assertEqual((raised.exception.code, raised.exception.status), (code, status))
+        with patch.object(self.gateway, "check_service", return_value={"state_version": 1}), \
+             self.assertRaises(ControlError) as raised:
+            self.service.check_service(**params)
+        self.assertEqual(raised.exception.code, "SNAPSHOT_INVALID")
+        self.assertEqual(self.service.check_service(**params)["state_version"], 1)
+        self.assertEqual(len(self.gateway.calls), 1)
 
 
 if __name__ == "__main__":

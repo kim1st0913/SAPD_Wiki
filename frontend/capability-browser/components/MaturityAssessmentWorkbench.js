@@ -180,6 +180,7 @@
     projectHistoryPage: 0,
     projectInfoEditId: "",
     projectInfoDraft: {},
+    savingProjectInfo: null,
     projectInfoErrors: {},
     unlockConfirmProjectId: "",
     projectDeleteCandidateId: "",
@@ -369,6 +370,8 @@
         return "已有本地成熟度数据无法解析；为保护现有数据，本次未写入。请保留当前数据并联系维护人员处理。";
       case "read_invalid_structure":
         return "已有本地成熟度数据结构无效；为保护现有数据，本次未写入。请保留当前数据并联系维护人员处理。";
+      case "project_changed":
+        return "此项目已在另一处修改或删除，当前输入已保留。请重新载入并核对。";
       case "serialize_failed":
         return `${label}无法序列化，本次未写入。请撤销最近一次编辑后重试；持续失败请提供诊断信息。`;
       case "write_unavailable":
@@ -634,7 +637,7 @@
 
   function compactMaturityStoreForRetry(store) {
     Object.values(store.projects || {}).forEach((stored) => {
-      if (!stored || typeof stored !== "object") return;
+      if (!stored || typeof stored !== "object" || LOCKED_ASSESSMENT_STATUSES.has(stored.project?.status)) return;
       if (stored.template?.type === "custom") stored.template = compactTemplateForLocalStorage(stored.template);
       stored.exchangeBatches = list(stored.exchangeBatches).slice(-8);
       stored.scoreImportIssues = list(stored.scoreImportIssues).slice(-80);
@@ -654,7 +657,7 @@
   // inputs. Older payloads that still contain result remain readable.
   function compactDerivedResultsForLocalStorage(store) {
     Object.values(store.projects || {}).forEach((stored) => {
-      if (!stored || typeof stored !== "object") return;
+      if (!stored || typeof stored !== "object" || LOCKED_ASSESSMENT_STATUSES.has(stored.project?.status)) return;
       if (stored.result && typeof stored.result === "object") {
         stored.result = null;
         stored.resultStale = true;
@@ -663,14 +666,290 @@
     return store;
   }
 
+  // Only the opt-in test workspace owns these revisions. Legacy browser
+  // records stay in their original storage and are never promoted on load.
+  const isolated = () => model.workspace?.persistence === "isolated_sqlite";
+  const fixedOriginal = (detail) => Boolean(detail?.project?.fixedExample || CONTROLLED_DEMO_PROJECT_IDS.has(detail?.project?.id));
+  const immutable = (detail) => fixedOriginal(detail) || detail?.project?.status === "archived" || detail?.project?.snapshotMissing || detail?.project?.resumePending || detail?.project?.legacyLocked;
+  const canScore = (detail) => Boolean(detail?.project && !immutable(detail) && !detail.project.readOnly && !detail.project.templateWorkspace
+    && ["scoring", "score_review"].includes(detail.project.status) && (!isolated() || detail.project.binding));
+  const writes = new WeakMap();
+  const originalRecords = new WeakMap();
+  // Browser-local records have no revision counter. Compare only this
+  // project's actual persisted representation, before hydration expands it.
+  const localProjectVersions = new Map();
+
+  function projectStorageMatches(store, id, version = localProjectVersions.get(id)) {
+    if (!localStoreReadAvailable) return false;
+    if (list(store.deletedProjectIds).some((item) => text(item?.id || item) === id)
+        || JSON.stringify(store.projects?.[id]) !== version) {
+      recordLocalStoreFailure({ stage: "write", kind: "project_changed" });
+      return false;
+    }
+    return true;
+  }
+
+  function rememberPosition(detail) {
+    if (!detail?.scoringLocation) return true;
+    const location = { ...detail.scoringLocation, binding: detail.project.binding || detail.project.templateSnapshotId };
+    const item = list(detail.template?.scoreItems).find((i) => i.id === location.scoreItemId);
+    location.scopeCode = item?.scopeCode || "";
+    try {
+      window.localStorage?.setItem("sapd.maturity.position." + detail.project.id, JSON.stringify(location));
+      return true;
+    } catch { return false; }
+  }
+
+  function loadPosition(detail) {
+    try {
+      const raw = window.localStorage?.getItem("sapd.maturity.position." + detail.project.id);
+      if (raw) detail.scoringLocation = JSON.parse(raw);
+    } catch { /* An unavailable navigation preference cannot change scores. */ }
+  }
+
+  function prepareDetail(detail) {
+    detail.scoreEntries = normalizeScoreEntries(detail.scoreEntries);
+    if (detail.project.resumedFrom && !LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)) {
+      for (const entry of detail.scoreEntries) entry.reviewElements = {};
+    }
+    detail.reportNarrative ||= defaultReportNarrative();
+    detail.reportV2Conclusions ||= defaultReportV2Conclusions();
+    detail.calculationRevision ||= 0;
+    detail.localSaveState = "saved";
+    detail.resultStale = false;
+    loadPosition(detail);
+    return detail;
+  }
+
+  async function command(detail, action, payload = {}) {
+    const p = detail?.project;
+    const response = unwrap(await window.sapdDataClient.maturityProject({
+      action, requestId: uid("request"), ...(p ? { id: p.id, revision: p.revision, binding: p.binding } : {}), ...payload,
+    }));
+    if (!response?.ok) {
+      const message = response?.message || list(response?.rowErrors)[0]?.message || response?.error || "项目保存未完成，请检查测试工作区。";
+      throw Object.assign(new Error(message), { receipt: response });
+    }
+    if (response.summary) model.workspace.summary = response.summary;
+    return response;
+  }
+
+  function replaceDetail(detail, saved) {
+    if (!saved || model.details[detail.project.id] !== detail) return false;
+    const position = detail.scoringLocation;
+    const oldBinding = detail.project.binding;
+    const resumed = detail.project.resumePending && saved.project.binding;
+    const resumedPosition = resumed ? saved.scoringLocation : null;
+    if (resumed || (oldBinding && oldBinding !== saved.project.binding)) {
+      model.selectedCapabilityId = model.selectedFocusId = model.selectedScoreItemId = "";
+      model.selectedScoreViewLevel = model.selectedScoreViewId = "";
+      rememberPosition(saved);
+    }
+    const previousCalculation = detail.calculationRevision || 0;
+    Object.keys(detail).forEach((key) => delete detail[key]);
+    Object.assign(detail, prepareDetail(saved), { calculationRevision: previousCalculation + 1 });
+    if (resumed) detail.scoringLocation = resumedPosition;
+    else if (position && oldBinding === saved.project.binding) detail.scoringLocation = position;
+    return true;
+  }
+
+  function queueWrite(detail, action, payload) {
+    if (immutable(detail)) return false;
+    // Until an explicit retry the failed revision stays authoritative. The
+    // live detail continues to collect edits, including those made in flight.
+    if (detail.saveError) {
+      detail.localSaveState = "error";
+      return true;
+    }
+    const previous = writes.get(detail);
+    const store = model.workspace;
+    const deferred = (previous || Promise.resolve(true)).then(async (ok) => {
+      if (!ok || model.details[detail.project.id] !== detail || store !== model.workspace) return false;
+      try {
+        const response = await command(detail, action, { ...payload, compact: true });
+        if (model.details[detail.project.id] !== detail || store !== model.workspace) return false;
+        if (!response.unchanged) {
+          const saved = response.detail;
+          if (saved?.project?.id !== detail.project.id || !(saved.project.revision > detail.project.revision)) {
+            throw new Error("未收到当前项目的新修订，输入已保留。请重新核对。");
+          }
+          detail.project.revision = saved.project.revision;
+          detail.project.scoreRevision = saved.project.scoreRevision;
+          detail.project.updatedAt = saved.project.updatedAt;
+          detail.project.hasInput = saved.project.hasInput;
+          detail.source = saved.source;
+          if (saved.batchPolicy) detail.batchPolicy = saved.batchPolicy;
+          if (writes.get(detail) === deferred) {
+            if (saved.result) applyCalculatedResult(detail, saved.result);
+            if (saved.project.status === "scoring") detail.project.status = "scoring";
+            detail.scoreImportIssues = saved.scoreImportIssues || [];
+          }
+        }
+        if (writes.get(detail) === deferred) {
+          detail.localSaveState = "saved";
+          detail.dirty = false;
+          if (activeDetail() === detail && model.root) {
+            syncIsolatedSaveState(detail);
+            if (model.activeTab === "scoring") refreshScoringCalculatedState(detail);
+            else if (model.activeTab === "review") render();
+            else syncMaturityShellHeader(detail);
+          }
+        }
+        return true;
+      } catch (error) {
+        detail.localSaveState = "error";
+        detail.saveError = error.message || "保存未完成，输入仍保留在本页。";
+        if (activeDetail() === detail) render();
+        return false;
+      }
+    });
+    writes.set(detail, deferred);
+    detail.localSaveState = "pending";
+    syncIsolatedSaveState(detail);
+    return true;
+  }
+
+  function isolatedSaveMessage(detail) {
+    if (!isolated()) return "";
+    if (detail?.localSaveState === "error") return "保存失败，请重试";
+    if (detail?.localSaveState === "pending") return "正在保存，尚未确认";
+    return "";
+  }
+
+  function syncIsolatedSaveState(detail) {
+    if (!model.root || activeDetail() !== detail) return;
+    const label = isolatedSaveMessage(detail);
+    const header = document.getElementById("maturityShellHeaderActions");
+    const status = header?.querySelector(".maturity-v3-page-status [data-maturity-save-state]")
+      || model.root.querySelector("[data-maturity-save-state]");
+    if (status) {
+      status.textContent = label || "已自动保存";
+      status.className = label ? "" : "is-saved";
+    }
+    const footer = model.root.querySelector(".maturity-v3-score-footer > small");
+    if (footer && footer.textContent !== "未应用到下级") footer.textContent = label || "已保存";
+  }
+
+  async function flushWrites(detail) {
+    flushScheduledDetailPersistence();
+    let pending;
+    do {
+      pending = writes.get(detail);
+      if (pending && !(await pending)) throw new Error(detail.saveError || "未保存的修改仍保留在本页，请核对后再试。");
+    } while (pending !== writes.get(detail));
+    if (detail?.project && model.details[detail.project.id] !== detail) throw new Error("当前项目已变化，请重新选择。");
+  }
+
+  async function submit(detail, action, payload = {}, nextTab = "") {
+    if (!detail || model.submitting) return;
+    const route = normalizedRoute();
+    const tab = model.activeTab;
+    model.submitting = true;
+    try {
+      await flushWrites(detail);
+      if (normalizedRoute() !== route || activeDetail() !== detail) return;
+      const response = await command(detail, action, payload);
+      if (response.unchanged) return true;
+      if (!replaceDetail(detail, response.detail)) return;
+      if (normalizedRoute() !== route || activeDetail() !== detail || model.activeTab !== tab) return;
+      model.unlockConfirmProjectId = "";
+      model.projectInfoEditId = "";
+      if (nextTab) model.activeTab = nextTab;
+      render();
+      showToast("已保存 · " + (detail.project.statusLabel || detail.project.name), "success");
+      return true;
+    } catch (error) {
+      if (activeDetail() === detail) {
+        if (error.receipt?.validation) detail.validation = error.receipt.validation;
+        render();
+        showToast(error.message, "error");
+      }
+      return false;
+    } finally { model.submitting = false; }
+  }
+
+  function sourceFor(templateId) {
+    if (templateId === model.workspace?.template?.id) return model.workspace.standardSource;
+    return Object.values(model.details).find((d) => d.template?.id === templateId && d.available !== false)?.source;
+  }
+
+  async function createIsolated(action, payload) {
+    if (model.submitting) return;
+    const route = normalizedRoute();
+    const draft = model.createDraft;
+    const prior = ["draft", "create"].includes(action) ? model.details[model.createDraftProjectId] : null;
+    model.submitting = true;
+    try {
+      const receipt = await command(prior, action, payload);
+      const detail = prepareDetail(receipt.detail);
+      const id = detail.project.id;
+      model.details[id] = detail;
+      if (route !== normalizedRoute() || draft !== model.createDraft) return;
+      model.createOpen = false;
+      model.createDraftProjectId = "";
+      model.createErrors = {};
+      model.activeTab = detail.project.status === "template_configuring" ? "template" : "scoring";
+      model.selectedTemplateNodeId = "";
+      model.templateHistoryProjectId = "";
+      model.templateMindmapViewProjectId = "";
+      model.templateCollapseProjectId = "";
+      model.templateInspectorOpen = Boolean(detail.project.templateWorkspace);
+      if (action === "draft") {
+        render();
+        showToast("已保存建项草稿", "success");
+        return;
+      }
+      rememberProjectTab(model.activeTab, id);
+      model.navigate?.("/workbench/maturity/" + encodeURIComponent(id));
+    } catch (error) {
+      if (route !== normalizedRoute()) return;
+      model.createErrors = { templateType: error.message };
+      if (model.createOpen && model.createStep === 3) model.createStep = 2;
+      render();
+      showToast(error.message, "error");
+    } finally { model.submitting = false; }
+  }
+
+  async function removeIsolated(detail) {
+    if (!detail || model.submitting || immutable(detail)) return;
+    model.submitting = true;
+    try {
+      await flushWrites(detail);
+      await command(detail, "delete", { confirmed: true });
+      closeDeleteConfirmations();
+      await loadWorkspace({ force: true });
+      showToast("已删除本机项目记录，外部文件保持原样。", "success");
+    } catch (error) { closeDeleteConfirmations(); showToast(error.message, "error"); }
+    finally { model.submitting = false; }
+  }
+
+  function saveIsolated(detail) {
+    if (immutable(detail)) return false;
+    if (detail.project.status === "template_configuring") return queueWrite(detail, "candidate", { template: clone(detail.template) });
+    if (canScore(detail)) return queueWrite(detail, "save", { scoreEntries: clone(detail.scoreEntries) });
+    if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)) return queueWrite(detail, "save", {
+      reportNarrative: clone(detail.reportNarrative || {}), reportV2Conclusions: clone(detail.reportV2Conclusions || {}),
+      improvementRoadmap: clone(detail.improvementRoadmap || []),
+    });
+    return false;
+  }
+
   function persistDetail(detail) {
-    if (!detail?.project?.id) return false;
+    if (isolated()) return saveIsolated(detail);
+    if (!detail?.project?.id || detail.project.snapshotMissing) return false;
+    if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)
+        && (!detail.template || !detail.result?.ok || detail.resultStale)) return false;
     if (model.pendingPersistenceDetail === detail) {
       window.clearTimeout(model.persistenceTimer);
       model.persistenceTimer = 0;
       model.pendingPersistenceDetail = null;
     }
     const store = safeStore();
+    if (!projectStorageMatches(store, detail.project.id)) {
+      detail.localSaveState = "error";
+      syncPersistenceFeedback(detail);
+      return false;
+    }
     store.version = "2.1";
     store.projects = isRecord(store.projects) ? store.projects : {};
     const savedAt = nowLabel();
@@ -695,11 +974,27 @@
       scoreImportNotice: detail.scoreImportNotice || null,
       scoringLocation: detail.scoringLocation || null,
     };
+    if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status) && detail.result?.ok && !detail.resultStale) {
+      // A locked conclusion is a record, not a rebuildable cache. Keep the
+      // owning rubric once on the L2 and never fetch it from a newer template.
+      const original = clone(detail.template);
+      for (const item of list(original?.scoreItems)) {
+        if (item.rubricSourceType === "CAPABILITY_V1_6") {
+          delete item.assessmentRubricEntries;
+          delete item.rubricEntries;
+        }
+      }
+      persistedDetail.template = original;
+      persistedDetail.result = clone(detail.result);
+      for (const point of list(persistedDetail.result.scoreItemResults)) delete point.assessmentRubricEntries;
+      persistedDetail.resultStale = false;
+    }
     store.projects[detail.project.id] = persistedDetail;
     const compactStore = compactDerivedResultsForLocalStorage(store);
     const saved = writeStore(compactStore) || writeStore(compactMaturityStoreForRetry(compactStore));
     detail.localSaveState = saved ? "saved" : "error";
     if (saved) {
+      localProjectVersions.set(detail.project.id, JSON.stringify(compactStore.projects[detail.project.id]));
       clearLocalStoreFailure();
       detail.lastSavedAt = savedAt;
       updateDashboardSummary(detail);
@@ -767,6 +1062,10 @@
     const projectId = detail.project.id;
     const deletedAt = nowLabel();
     const store = safeStore();
+    if (!projectStorageMatches(store, projectId)) {
+      showToast(localStoreFailureMessage("项目删除"), "error");
+      return false;
+    }
     store.version = "2.1";
     store.projects = isRecord(store.projects) ? store.projects : {};
     delete store.projects[projectId];
@@ -792,6 +1091,7 @@
       return false;
     }
     removeDashboardSummary(projectId);
+    localProjectVersions.delete(projectId);
     delete model.details[projectId];
     clearRememberedProjectTab(projectId);
     if (model.expandedProjectId === projectId) model.expandedProjectId = "";
@@ -987,6 +1287,10 @@
   }
 
   function hydrateWorkspace(workspace) {
+    if (workspace.persistence === "isolated_sqlite") {
+      model.details = Object.fromEntries(Object.entries(workspace.projectDetails || {}).map(([id, detail]) => [id, prepareDetail(detail)]));
+      return;
+    }
     const localStore = safeStore();
     if (!localStoreReadAvailable) {
       throw new Error("本地成熟度工作区读取失败，请检查浏览器或 App 存储权限后重试。");
@@ -1052,9 +1356,11 @@
       };
     });
     const storedProjects = localStore.projects || {};
+    localProjectVersions.clear();
     Object.entries(storedProjects).forEach(([id, stored]) => {
       if (deletedProjectIds.has(id)) return;
       if (!stored?.project) return;
+      localProjectVersions.set(id, JSON.stringify(stored));
       const existing = details[id] || {};
       const storedProject = clone(stored.project);
       if (!existing.project && /^demo-project-\d{3}$/.test(id)) return;
@@ -1067,7 +1373,38 @@
         };
         return;
       }
-      if (LOCKED_ASSESSMENT_STATUSES.has(storedProject.status)) storedProject.readOnly = true;
+      const historical = LOCKED_ASSESSMENT_STATUSES.has(storedProject.status);
+      if (historical) storedProject.readOnly = true;
+      const oldVersion = storedProject.templateSnapshotId;
+      const selected = stored.template || (!historical ? existing.template : null);
+      const missingVersion = Boolean(oldVersion && (
+        (!selected && oldVersion !== workspace.template?.snapshotId)
+        || (selected && (selected.snapshotId !== oldVersion || templateStructureIsUninitialized(selected)))
+        || (selected?.type === "custom" && selected.sourceTemplateSnapshotId
+          && selected.sourceTemplateSnapshotId !== workspace.template?.snapshotId
+          && list(selected.scoreItems).some((row) => !list(row.rubricEntries).length && !list(row.assessmentRubricEntries).length
+            && !list(selected.capabilities).find((cap) => cap.id === row.capabilityId)?.rubricEntries?.length))));
+      if ((historical || missingVersion) && !fixedOriginal({ project: storedProject })) {
+        const original = clone(selected || {});
+        const originalRubrics = new Map(list(original.capabilities).map((cap) => [cap.id, cap]));
+        for (const item of list(original.scoreItems)) {
+          const cap = originalRubrics.get(item.capabilityId);
+          if (item.rubricSourceType === "CAPABILITY_V1_6" && !list(item.assessmentRubricEntries).length
+              && cap?.rubricSourceType === "CAPABILITY_V1_6" && rubricIsComplete(cap)) {
+            item.assessmentRubricEntries = clone(cap.rubricEntries);
+          }
+        }
+        const recorded = stored.result || (reportBelongsToProject(storedProject, stored.report)
+          ? stored.report.reportModel?.resultSnapshot : null);
+        const incomplete = missingVersion || !recorded?.ok || !list(original.scoreItems).length
+          || list(original.scoreItems).some((item) => !rubricIsComplete(item));
+        details[id] = { ...clone(stored), project: { ...storedProject, readOnly: true, snapshotMissing: incomplete },
+          template: original, scoreEntries: clone(stored.scoreEntries || []), result: clone(recorded || null),
+          resultStale: incomplete, localSaveState: "saved", locallyStored: true, calculationRevision: 0 };
+        if (incomplete && storedProject.id === id) originalRecords.set(details[id], stored);
+        loadPosition(details[id]);
+        return;
+      }
       const resolvedTemplate = hydrateProjectTemplate(storedProject, stored.template || existing.template || workspace.template, workspace.template);
       const currentSeedRevision = currentControlledRevisions.get(id) || CONTROLLED_DEMO_REVISIONS.get(id) || "";
       const controlledSeedRefreshRequired = CONTROLLED_DEMO_PROJECT_IDS.has(id)
@@ -1111,7 +1448,8 @@
     });
     model.details = details;
     Object.values(details).forEach((detail) => {
-      if (detail?.template?.type !== "custom") return;
+      loadPosition(detail);
+      if (detail?.template?.type !== "custom" || detail.project.readOnly || immutable(detail)) return;
       const corrected = enforceTemplateServiceRoles(detail);
       if (!corrected) return;
       detail.validation = null;
@@ -1149,7 +1487,7 @@
   }
 
   async function restorePersistedReports() {
-    const candidates = Object.values(model.details).filter((detail) => detail?.project?.id && formalAssessmentReady(detail));
+    const candidates = Object.values(model.details).filter((detail) => detail?.project?.id && !detail.reportNarrativeDirty && formalAssessmentReady(detail));
     await Promise.all(candidates.map(async (detail) => {
       if (reportExportReady(detail.report) && reportMatchesCurrentAssessment(detail, detail.report)) {
         return;
@@ -1176,6 +1514,7 @@
       const currentRun = detail.result?.calculationRun || {};
       if (
         model.details[requestContext.projectId] !== detail
+        || detail.reportNarrativeDirty
         || text(detail.report?.id) !== requestContext.reportId
         || text(currentPersistence.artifactId) !== requestContext.artifactId
         || text(currentRun.inputHash) !== requestContext.inputHash
@@ -1221,6 +1560,10 @@
   }
 
   function dashboardSnapshot(limit = 3) {
+    if (isolated() && model.workspace.summary) {
+      const result = model.workspace.summary;
+      return { ...result, projects: result.recentProjects.slice(0, limit) };
+    }
     const normalizedLimit = Math.max(0, Number(limit) || 0);
     if (!model.loaded) {
       const summary = readDashboardSummary();
@@ -1235,7 +1578,7 @@
         projects: projects.slice(0, normalizedLimit),
       };
     }
-    const projects = projectList().filter((detail) => !isControlledDemoProject(detail));
+    const projects = projectList().filter((detail) => !isControlledDemoProject(detail) && !detail.project.temporaryTrial);
     return {
       dataState: model.loaded && model.error ? "api_unavailable" : "ready",
       total: projects.length,
@@ -1616,7 +1959,12 @@
 
   function updateImprovementRoadmapField(detail, capabilityId, field, value) {
     if (!detail || !["action", "owner", "resources", "dependencies", "status"].includes(field)) return;
-    detail.improvementRoadmap = improvementRoadmapRows(detail).map((row) => row.capabilityId === capabilityId ? { ...row, [field]: value } : row);
+    if (immutable(detail)) return;
+    const existing = new Map(list(detail.improvementRoadmap).map((row) => [row.capabilityId, row]));
+    const item = existing.get(capabilityId) || improvementRoadmapRows(detail).find((row) => row.capabilityId === capabilityId);
+    if (!item) return;
+    existing.set(capabilityId, { ...item, [field]: value });
+    detail.improvementRoadmap = [...existing.values()];
     detail.reportNarrativeDirty = true;
     detail.project.updatedAt = nowLabel();
     scheduleDetailPersistence(detail);
@@ -1627,14 +1975,14 @@
     const records = [];
     if (baseTemplate?.id) records.push({ template: baseTemplate, source: "default", sourceProjectId: "", editDetailId: "", importedAt: "" });
     projectList().forEach((detail) => {
-      if (detail.template?.type !== "custom" || !detail.template?.id || detail.template.status !== "validated") return;
+      if (detail.template?.type !== "custom" || !detail.template?.id || detail.template.status !== "validated" || detail.project.temporaryTrial || detail.project.resumePending) return;
       records.push({ template: detail.template, source: "project", sourceProjectId: detail.project.id, editDetailId: detail.project.id, importedAt: detail.template.publishedAt || detail.project.updatedAt || "" });
     });
     templateWorkspaceList().forEach((detail) => {
       if (detail.template?.type !== "custom" || !detail.template?.id) return;
       records.push({ template: detail.template, source: "created", sourceProjectId: "", editDetailId: detail.project.id, importedAt: detail.template.publishedAt || detail.project.updatedAt || "" });
     });
-    list(safeStore().templateLibrary).forEach((item) => {
+    list(isolated() ? [] : safeStore().templateLibrary).forEach((item) => {
       const template = hydrateStandardTemplateDefinitions(clone(item?.template || item), baseTemplate);
       if (!template?.id) return;
       const librarySourceType = text(item?.librarySourceType || template?.librarySourceType).toUpperCase();
@@ -1685,7 +2033,7 @@
   }
 
   function templateImportHistory() {
-    const stored = list(safeStore().templateImportBatches);
+    const stored = list(isolated() ? [] : safeStore().templateImportBatches);
     const projectBatches = projectList().flatMap((detail) => list(detail.exchangeBatches).filter((item) => item?.exchangeType === "TEMPLATE_STRUCTURE"));
     const unique = new Map();
     [...stored, ...projectBatches].forEach((item) => {
@@ -1720,11 +2068,16 @@
   function renderTemplateManagerActions(record) {
     const templateId = escapeHtml(record.template.id);
     const actions = [];
+    const managed = model.details[record.editDetailId];
+    if (isolated() && sourceFor(record.template.id) && (record.template.type === "base" || record.template.status === "validated"))
+      actions.push(`<button type="button" class="maturity-v1-button is-primary" data-maturity-action="use-template" data-template-id="${templateId}">用此模板建项目</button>`);
     if (record.source === "project") {
-      actions.push(`<button class="maturity-v1-button is-primary maturity-v56-template-action" type="button" data-maturity-action="open-source-project-template" data-template-action-role="primary" data-project-id="${escapeHtml(record.sourceProjectId)}">进入项目优化</button>`);
+      actions.push(`<button class="maturity-v1-button is-primary maturity-v56-template-action" type="button" data-maturity-action="open-source-project-template" data-template-action-role="primary" data-project-id="${escapeHtml(record.sourceProjectId)}">查看快照</button>`);
       actions.push(`<button class="maturity-v1-button is-secondary maturity-v56-template-action" type="button" data-maturity-action="copy-template-to-manager" data-template-action-role="secondary" data-template-id="${templateId}" title="创建副本">创建副本</button>`);
     } else if (record.source === "created") {
-      actions.push(`<button class="maturity-v1-button is-primary maturity-v56-template-action" type="button" data-maturity-action="manage-template-project" data-template-action-role="primary" data-project-id="${escapeHtml(record.editDetailId)}">编辑</button>`);
+      if (isolated() && managed?.project.status === "template_ready" && managed.available)
+        actions.push(`<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="copy-template-to-manager" data-template-id="${templateId}">创建副本</button>`);
+      actions.push(`<button class="maturity-v1-button is-primary maturity-v56-template-action" type="button" data-maturity-action="manage-template-project" data-template-action-role="primary" data-project-id="${escapeHtml(record.editDetailId)}">${managed?.project.readOnly ? "查看快照" : "编辑"}</button>`);
     } else if (record.template.type === "custom") {
       actions.push(`<button class="maturity-v1-button is-secondary maturity-v56-template-action" type="button" data-maturity-action="copy-template-to-manager" data-template-action-role="secondary" data-template-id="${templateId}" title="创建副本">创建副本</button>`);
     }
@@ -1733,13 +2086,19 @@
       const deleteTitle = record.source === "project" ? "项目仍在使用；点击查看删除约束" : "删除模板";
       actions.push(`<button class="maturity-v1-button maturity-v53-delete-button maturity-v56-template-action" type="button" data-maturity-action="request-template-delete" data-template-action-role="danger" data-template-id="${templateId}" title="${deleteTitle}">删除</button>`);
     }
+    if (isolated() && managed?.project.templateWorkspace && managed.project.status === "template_ready" && !managed.project.retainedFrom) {
+      actions.push(`<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="${managed.available ? "retire" : "restore"}" data-project-id="${escapeHtml(managed.project.id)}">${managed.available ? "停用" : "修订恢复"}</button>`);
+    }
     const actionCount = actions.length;
     return `<div class="maturity-v56-template-action-grid has-${actionCount}-actions" role="group" aria-label="模板操作，共 ${actionCount} 项" data-template-action-count="${actionCount}">${actions.join("")}</div>`;
   }
 
   function templateLibraryStatus(record) {
+    const item = model.details[record.editDetailId];
+    if (item?.available === false) return { label: "已停用", className: "is-warn", title: "仅可查看已生效的历史快照" };
+    if (item?.project?.retainedFrom) return { label: "项目已删 · " + (record.template.status === "validated" ? "已校验" : "草稿"), className: "is-warn", title: "原项目已删除" };
     if (record.source === "project") {
-      return { label: "项目锁定", className: "is-locked", title: "项目来源模板仅允许在来源项目内修改" };
+      return { label: "项目锁定", className: "is-locked", title: "原项目快照只读，调整范围请先创建独立副本" };
     }
     const ready = record.template.type === "base" || record.template.status === "validated";
     return { label: ready ? "已校验" : "草稿", className: ready ? "is-good" : "is-warn", title: "" };
@@ -1753,7 +2112,7 @@
     const pagination = paginatedRows(templateRows, model.templateManagerPage, model.templateManagerPageSize);
     model.templateManagerPage = pagination.page;
     return `<section class="maturity-v24-home-section maturity-v24-template-manager" aria-labelledby="maturityTemplateManagerTitle">
-      <header class="maturity-v60-template-control-header"><div><span>模板资产</span><h2 id="maturityTemplateManagerTitle">模板管理</h2><p>模板管理自建内容可在这里继续优化；项目来源模板只能回到原项目修改，也可创建独立副本。</p></div><div class="maturity-v51-template-manager-actions"><button class="maturity-v1-button is-primary" type="button" data-maturity-action="new-template">新增模板</button><button class="maturity-v1-button is-secondary maturity-v28-import-button" type="button" data-maturity-action="trigger-global-template-import">导入自定义模板</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-template-library-file /></div></header>
+      <header class="maturity-v60-template-control-header"><div><span>模板资产</span><h2 id="maturityTemplateManagerTitle">模板管理</h2><p>已生效的项目模板保留原快照，调整范围请创建独立副本。</p></div><div class="maturity-v51-template-manager-actions"><button class="maturity-v1-button is-primary" type="button" data-maturity-action="new-template">新增模板</button><button class="maturity-v1-button is-secondary maturity-v28-import-button" type="button" data-maturity-action="trigger-global-template-import">导入自定义模板</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-template-library-file /></div></header>
       <nav class="maturity-v24-template-views" aria-label="模板管理视图">
         ${[["all", "全部模板", records.length], ["custom", "自定义模板", records.filter((item) => item.template.type === "custom").length], ["history", "导入任务", history.length]].map(([value, label, count]) => `<button class="${model.templateManagerView === value ? "is-active" : ""}" type="button" data-maturity-action="set-template-view" data-template-view="${value}" aria-label="${label}，${count} 项" aria-pressed="${model.templateManagerView === value}">${label}</button>`).join("")}
       </nav>
@@ -1826,6 +2185,10 @@
 
   function renderFeedback() {
     const detail = activeDetail();
+    if (isolated() && detail?.saveError) {
+      return `<div class="maturity-v24-feedback is-error" role="alert"><strong>保存失败</strong><span>${escapeHtml(detail.saveError)}</span>
+        <button type="button" aria-label="重试保存" title="重试保存" data-maturity-action="retry-save">↻</button></div>`;
+    }
     if (!model.toast && detail?.localSaveState === "error") return persistenceFailureFeedback();
     if (!model.toast || model.toastRoute !== normalizedRoute()) return "";
     const role = model.toastTone === "error" ? "alert" : "status";
@@ -1907,6 +2270,8 @@
   }
 
   function projectPrimaryAction(project) {
+    if (project?.resumePending) return ["核对原版本", "overview"];
+    if (project?.snapshotMissing) return ["查看原记录", "overview"];
     const actions = {
       draft: ["继续设置", "overview"],
       template_configuring: ["继续配置", "template"],
@@ -2070,7 +2435,7 @@
                   const project = detail.project;
                   const summary = summaryOf(detail);
                   const completedItems = Math.max(0, Number(summary.applicableItemCount || 0) - Number(summary.notScoredCount || 0));
-                  const totalItems = Number(summary.applicableItemCount || activeTemplateData(detail.template).scoreItems.length || 0);
+                  const totalItems = Number(summary.applicableItemCount ?? activeTemplateData(detail.template).scoreItems.length ?? 0);
                   const expanded = model.expandedProjectId === project.id;
                   const [primaryLabel, primaryTab] = projectPrimaryAction(project);
                   return `<tr class="maturity-v2-project-row maturity-v28-project-row ${expanded ? "is-expanded" : ""}" data-maturity-action="toggle-project-preview" data-project-id="${escapeHtml(project.id)}" tabindex="0" aria-label="${escapeHtml(project.name || "未命名项目")}，${escapeHtml(project.organization || "客户未填写")}，展开项目摘要" aria-expanded="${expanded}">
@@ -2078,7 +2443,7 @@
                     <td><span class="maturity-v1-status ${statusTone(project.status)}">${escapeHtml(PROJECT_STATUS_NAMES[project.status] || project.status)}</span></td>
                     <td><strong>${escapeHtml(displayTemplateName(detail))}</strong><span class="maturity-v2-template-kind">${project.templateType === "custom" ? "自定义" : project.templateType === "base" ? "固定" : "待选择"}</span></td>
                     <td><div class="maturity-v28-completion"><span class="maturity-v1-progress"><i style="width:${percent(summary.completionRate)}%"></i></span><strong>${percent(summary.completionRate).toFixed(0)}%</strong><small>${completedItems} / ${totalItems || "-"}</small></div></td>
-                    <td><div class="maturity-v53-project-row-actions"><button class="maturity-v1-button is-primary maturity-v2-row-primary" type="button" data-maturity-action="open-project-tab" data-project-id="${escapeHtml(project.id)}" data-project-tab="${escapeHtml(primaryTab)}">${escapeHtml(primaryLabel)}</button><button class="maturity-v1-button maturity-v53-project-delete" type="button" data-maturity-action="request-project-delete" data-project-id="${escapeHtml(project.id)}">删除</button></div></td>
+                    <td><div class="maturity-v53-project-row-actions"><button class="maturity-v1-button is-primary maturity-v2-row-primary" type="button" data-maturity-action="open-project-tab" data-project-id="${escapeHtml(project.id)}" data-project-tab="${escapeHtml(primaryTab)}">${escapeHtml(primaryLabel)}</button><button class="maturity-v1-button maturity-v53-project-delete" type="button" data-maturity-action="request-project-delete" data-project-id="${escapeHtml(project.id)}" ${immutable(detail) ? "disabled" : ""}>删除</button></div></td>
                   </tr>${expanded ? `<tr class="maturity-v2-project-preview maturity-v28-project-preview"><td colspan="5"><div><dl><div><dt>项目负责人</dt><dd class="maturity-v28-literal-value notranslate" translate="no" data-maturity-literal="project-owner" data-value="${escapeHtml(project.owner || "未填写")}" aria-label="${escapeHtml(project.owner || "未填写")}"></dd></div><div><dt>评估人员</dt><dd class="maturity-v28-literal-value notranslate" translate="no" data-maturity-literal="assessors" data-value="${escapeHtml(list(project.assessors).join("、") || "未填写")}" aria-label="${escapeHtml(list(project.assessors).join("、") || "未填写")}"></dd></div><div><dt>阻塞项</dt><dd>${Number(summary.reviewPendingCount || 0)}</dd></div><div><dt>不适用项</dt><dd>${Number(summary.notApplicableCount || 0)}</dd></div><div><dt>最近更新</dt><dd>${escapeHtml(project.updatedAt || "-")}</dd></div></dl></div></td></tr>` : ""}`;
                 }).join("") : `<tr><td colspan="5"><div class="maturity-v1-table-empty"><strong>${projects.length ? "当前筛选下没有评估项目" : "从企业组织项目开始"}</strong><span>${projects.length ? "调整筛选条件，或清空筛选后继续。" : "使用评估项目管理标题区的按钮创建项目，再选择固定或自定义模板。"}</span>${projects.length ? `<button class="maturity-v1-button is-primary" type="button" data-maturity-action="clear-list-filters">清空筛选</button>` : ""}</div></td></tr>`}
               </tbody>
@@ -2109,9 +2474,11 @@
     const fieldAttrs = (field) => `data-create-field="${field}"${model.createErrors?.[field] ? ` aria-invalid="true" aria-describedby="maturityCreateError-${field}"` : ""}`;
     const baseStats = templateStats(model.workspace?.template || {});
     const libraryRecords = templateLibraryRecords();
-    const reusableTemplates = libraryRecords.filter((item) => item.template.type === "custom");
+    const reusableTemplates = libraryRecords.filter((item) => item.template.type === "custom" && (!isolated() || sourceFor(item.template.id)));
     const selectedLibraryRecord = libraryRecords.find((item) => item.template.id === draft.templateLibraryId);
-    const selectedLibraryDisplayName = selectedLibraryRecord ? displayTemplateLibraryName(selectedLibraryRecord) : "SAPD标准模板";
+    const selectedLibraryDisplayName = selectedLibraryRecord ? displayTemplateLibraryName(selectedLibraryRecord) : "来源已失效，请重选";
+    const selectedStats = selectedLibraryRecord ? templateStats(selectedLibraryRecord.template) : {};
+    const canUseDirectly = selectedLibraryRecord?.template?.status === "validated" || selectedLibraryRecord?.template?.type === "base";
     return `
       <div class="maturity-v1-modal-backdrop maturity-v2-create-layer" data-maturity-create-layer data-shell-workflow-overlay="maturity-project-create">
         <button class="maturity-v2-create-scrim" type="button" data-maturity-action="close-create" aria-label="关闭新建评估项目浮层"></button>
@@ -2139,13 +2506,19 @@
                   <div><strong>SAPD标准模板</strong><span class="maturity-v2-readonly-badge">只读结构</span></div><span>按知识快照中的真实关注点、作用域与服务关系生成评估点。</span><small>V2.1 · ${baseStats.topCategories} 个能力 L0 / ${baseStats.domains} 个能力 L1 / ${baseStats.capabilities} 个能力 L2 / ${baseStats.focuses} 个关注点 / ${baseStats.scoreItems} 个评估点</small>
                 </button>
                 <button class="${draft.templateType === "custom" ? "is-selected" : ""}" type="button" data-maturity-action="choose-template" data-template-type="custom" role="radio" aria-checked="${draft.templateType === "custom"}">
-                  <div><strong>自定义模板</strong><span class="maturity-v2-template-kind">创建项目副本</span></div><span>从模板管理选择来源，创建项目专属副本后进入图谱工作台继续调整。</span><small>修改只写入新项目副本，不会覆盖标准模板或已保存的来源模板。</small>
+                  <div><strong>自定义模板</strong><span class="maturity-v2-template-kind">创建项目副本</span></div><span>沿用已校验的自定义版本，或复制来源后调整本次范围。</span><small>修改只写入新项目副本，不会覆盖标准模板或已保存的来源模板。</small>
                 </button>
               </div>
               ${draft.templateType === "custom" ? `<section class="maturity-v52-template-source-picker" aria-label="选择自定义模板来源"><label><span>来源模板</span><select data-create-template-library-id aria-describedby="maturityCustomTemplateSourceHint"><option value="${escapeHtml(model.workspace?.template?.id || "")}"${draft.templateLibraryId === model.workspace?.template?.id ? " selected" : ""}>SAPD标准模板</option>${reusableTemplates.map((item) => `<option value="${escapeHtml(item.template.id)}"${draft.templateLibraryId === item.template.id ? " selected" : ""}>${escapeHtml(displayTemplateLibraryName(item))} · ${item.template.status === "validated" ? "已校验" : "草稿"} · ${escapeHtml(templateLibrarySourceLabel(item))}</option>`).join("")}</select></label><div id="maturityCustomTemplateSourceHint"><strong>${escapeHtml(selectedLibraryDisplayName)}</strong><span>${escapeHtml(selectedLibraryRecord ? templateLibrarySourceLabel(selectedLibraryRecord) : "知识库稳定模板")} · 创建后生成新模板 ID，来源保持不变。</span></div></section>` : ""}
+              ${isolated() && draft.templateType === "custom" ? `<div class="maturity-v1-toolbar">
+                <button type="button" class="maturity-v1-button ${draft.intent === "direct" ? "is-primary" : "is-secondary"}" data-maturity-action="choose-intent" data-intent="direct" ${!canUseDirectly || selectedLibraryRecord?.template.type === "base" ? "disabled" : ""}>按此版本评估</button>
+                <button type="button" class="maturity-v1-button ${draft.intent === "adjust" ? "is-primary" : "is-secondary"}" data-maturity-action="choose-intent" data-intent="adjust">复制后调整 · 仅本项目</button>
+                <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="standalone-from-wizard">存为独立模板</button>
+              </div>` : ""}
               ${error("templateType")}
             ` : ""}
             ${model.createStep === 3 ? `
+              ${isolated() ? `<p class="maturity-v1-validation">${escapeHtml(selectedLibraryDisplayName)} · ${escapeHtml(selectedLibraryRecord?.template.version || "版本待核")} · ${selectedStats.capabilities || 0} 个能力 · ${selectedStats.focuses || 0} 个关注点 · ${selectedStats.scoreItems || 0} 个评估点 · ${draft.intent === "adjust" ? "复制后调整，校验后评分" : "按此版本开始空白评分"}</p>` : ""}
               <div class="maturity-v1-confirm-grid">
                 <section><div class="maturity-v2-confirm-heading"><strong>客户与项目</strong><button type="button" data-maturity-action="create-edit-step" data-step="1">修改</button></div><dl><div><dt>项目</dt><dd class="notranslate" translate="no" data-maturity-literal="project-name">${escapeHtml(draft.name)}</dd></div><div><dt>客户企业组织</dt><dd class="notranslate" translate="no" data-maturity-literal="organization">${escapeHtml(draft.organization)}</dd></div><div><dt>所属行业 / 规模</dt><dd>${escapeHtml(draft.industry)} / ${escapeHtml(draft.companySize)}</dd></div><div><dt>项目负责人</dt><dd class="notranslate" translate="no" data-maturity-literal="project-owner">${escapeHtml(draft.owner)}</dd></div><div><dt>评估对象</dt><dd>企业组织</dd></div></dl></section>
                 <section><div class="maturity-v2-confirm-heading"><strong>评估模板</strong><button type="button" data-maturity-action="create-edit-step" data-step="2">修改</button></div><div class="maturity-v1-confirm-template"><span>模板</span><strong>${draft.templateType === "custom" ? escapeHtml(standardProjectTemplateName(draft.name)) : "SAPD标准模板"}</strong><p>${draft.templateType === "custom" ? `将从“${escapeHtml(selectedLibraryDisplayName)}”创建项目专属模板；来源原件保持不变。` : "固定模板结构只读；作用域和服务均来自字典真实映射。"}</p></div></section>
@@ -2154,7 +2527,8 @@
           </div>
           <footer>
             <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="${model.createStep === 1 ? "close-create" : "create-back"}">${model.createStep === 1 ? "取消" : "返回"}</button>
-            <button class="maturity-v1-button is-primary" type="button" data-maturity-action="${model.createStep === 3 ? "create-project" : "create-next"}" ${model.createStep === 2 && !draft.templateType ? "disabled" : ""}>${model.createStep === 1 ? "下一步：选择模板" : model.createStep === 2 ? "下一步：确认信息" : draft.templateType === "custom" ? "创建并进入评估模板" : "创建并进入评分执行"}</button>
+            <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="save-create-draft">保存建项草稿</button>
+            <button class="maturity-v1-button is-primary" type="button" data-maturity-action="${model.createStep === 3 ? "create-project" : "create-next"}" ${model.createStep === 2 && !draft.templateType ? "disabled" : ""}>${model.createStep === 1 ? "下一步：选择模板" : model.createStep === 2 ? "下一步：确认信息" : isolated() && draft.intent === "direct" ? "确认并开始评分" : draft.templateType === "custom" ? "创建并进入评估模板" : "创建并进入评分执行"}</button>
           </footer>
         </aside>
       </div>
@@ -2181,7 +2555,7 @@
         <div class="maturity-v6-project-sticky-header" aria-label="当前项目与项目步骤">
           <div class="maturity-v21-project-tab-row">
             <nav class="maturity-v1-tabs" aria-label="${project.templateWorkspace ? "评估模板工作区" : "成熟度评估项目步骤"}">
-              ${tabs.map(([id, label]) => { const blocked = FORMAL_RESULT_TAB_IDS.has(id) && !formalReady; return `<button class="${model.activeTab === id ? "is-active" : ""}" type="button" data-maturity-tab="${id}" ${blocked ? 'disabled aria-disabled="true" title="完成全部适用评估点并正式完成评估后开放"' : ""}><span>${escapeHtml(label)}</span>${id === "scoring" && summary.notScoredCount ? `<b>${summary.notScoredCount}</b>` : ""}</button>`; }).join("")}
+              ${tabs.map(([id, label]) => { const blocked = (FORMAL_RESULT_TAB_IDS.has(id) && !formalReady) || (project.status === "template_configuring" && !["overview", "template"].includes(id)); return `<button class="${model.activeTab === id ? "is-active" : ""}" type="button" data-maturity-tab="${id}" ${blocked ? 'disabled aria-disabled="true" title="完成全部适用评估点并正式完成评估后开放"' : ""}><span>${escapeHtml(label)}</span>${id === "scoring" && summary.notScoredCount ? `<b>${summary.notScoredCount}</b>` : ""}</button>`; }).join("")}
             </nav>
             ${["report", "report-v2"].includes(model.activeTab) ? "" : renderProjectObjectSearch(detail)}
           </div>
@@ -2226,7 +2600,7 @@
       <aside class="maturity-v1-modal maturity-v33-report-download-modal" role="dialog" aria-modal="true" aria-labelledby="maturityReportDownloadTitle">
         <header><div><span>下载评估报告</span><h3 id="maturityReportDownloadTitle">确认报告格式</h3></div></header>
         <div class="maturity-v33-report-download-body">
-          <p>${exportReady ? "请选择本次下载格式。文件内容来自当前已生成的完整评估报告。" : "当前尚无可导出的完整报告。确认后会先生成最新评估报告，再下载所选格式。"}</p>
+          <p>${exportReady ? "请选择本次下载格式。文件内容来自当前已生成的完整评估报告。" : "当前没有已核实的正式版。请到评估报告页核对文字和文件。"}</p>
           <div role="radiogroup" aria-label="评估报告下载格式">
             <label class="${model.reportDownloadFormat === "html" ? "is-selected" : ""}"><input type="radio" name="maturity-report-download-format" value="html" data-maturity-report-download-format ${model.reportDownloadFormat === "html" ? "checked" : ""} /><span><strong>HTML</strong><small>适合管理层汇报、浏览器阅读与打印</small></span></label>
             <label class="${model.reportDownloadFormat === "markdown" ? "is-selected" : ""}"><input type="radio" name="maturity-report-download-format" value="markdown" data-maturity-report-download-format ${model.reportDownloadFormat === "markdown" ? "checked" : ""} /><span><strong>Markdown</strong><small>适合内容归档、知识库维护与二次编辑</small></span></label>
@@ -2240,8 +2614,9 @@
   function renderProjectInfoEditor(detail) {
     if (model.projectInfoEditId !== detail?.project?.id) return "";
     const draft = model.projectInfoDraft || {};
+    const saving = model.savingProjectInfo === draft;
     const error = (field) => model.projectInfoErrors?.[field] ? `<small id="maturityProjectInfoError-${field}" class="maturity-v2-field-error">${escapeHtml(model.projectInfoErrors[field])}</small>` : "";
-    const fieldAttrs = (field) => `data-project-info-field="${field}"${model.projectInfoErrors?.[field] ? ` aria-invalid="true" aria-describedby="maturityProjectInfoError-${field}"` : ""}`;
+    const fieldAttrs = (field) => `data-project-info-field="${field}"${saving ? " disabled" : ""}${model.projectInfoErrors?.[field] ? ` aria-invalid="true" aria-describedby="maturityProjectInfoError-${field}"` : ""}`;
     return `<div class="maturity-v1-modal-backdrop maturity-v2-create-layer maturity-v37-project-edit-layer" data-maturity-project-info-layer data-shell-workflow-overlay="maturity-project-info-edit">
       <button class="maturity-v2-create-scrim" type="button" data-maturity-action="cancel-project-info-edit" aria-label="关闭项目信息编辑浮层"></button>
       <aside class="maturity-v1-modal maturity-v2-create-workspace maturity-v37-project-edit-workspace" data-shell-overlay-surface="maturity-project-info-edit" role="dialog" aria-modal="true" aria-labelledby="maturityProjectInfoEditTitle">
@@ -2260,9 +2635,278 @@
             <label class="is-wide"><span>备注</span><textarea id="maturityProjectInfoNote" rows="2" ${fieldAttrs("note")}>${escapeHtml(draft.note)}</textarea></label>
           </div>
         </div>
-        <footer><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="cancel-project-info-edit">取消</button><button class="maturity-v1-button is-primary" type="button" data-maturity-action="save-project-info">保存修改</button></footer>
+        <footer><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="cancel-project-info-edit">取消</button><button class="maturity-v1-button is-primary" type="button" data-maturity-action="save-project-info" ${saving ? "disabled" : ""}>${saving ? "正在核对原快照…" : "保存修改"}</button></footer>
       </aside>
     </div>`;
+  }
+
+  function renderLifecycle(detail) {
+    if (!isolated()) return "";
+    const p = detail.project;
+    const history = list(detail.reportHistory).map((job) => `<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="history" data-artifact-id="${escapeHtml(job.artifactId)}">历史第 ${job.edition} 版 · ${escapeHtml(job.createdAt.slice(0, 10))}</button>`).join("");
+    const comparison = detail.comparison;
+    const alternatives = canScore(detail) && !p.hasInput && !p.temporaryTrial
+      ? templateLibraryRecords().filter(({ template }) => template.id !== p.templateId && sourceFor(template.id)
+        && (template.type === "base" || template.status === "validated")) : [];
+    return `<section class="maturity-v43-lifecycle"><div class="maturity-v1-toolbar">
+      ${p.fixedExample ? '<button class="maturity-v1-button is-primary" type="button" data-maturity-action="trial">创建临时试用副本</button><span>固定示例只读</span>' : ""}
+      ${p.temporaryTrial ? '<strong>临时试用，不计入项目统计。</strong><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="leave-trial">退出并丢弃试用</button>' : ""}
+      ${alternatives.length ? `<select data-replace-source aria-label="新评估模板"><option value="">选择其他有效模板</option>${alternatives.map(({ template }) => `<option value="${escapeHtml(template.id)}">${escapeHtml(template.name)} · ${template.scoreItems.length} 点</option>`).join("")}</select>
+      <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="replace-empty">更换空白评估模板</button>` : ""}
+      ${LOCKED_ASSESSMENT_STATUSES.has(p.status) && !p.temporaryTrial && !p.fixedExample ? '<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="reassess">发起复评</button>' : ""}
+      ${p.status === "reported" ? '<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="archive">归档项目</button>' : ""}
+      ${!immutable(detail) && !p.temporaryTrial && LOCKED_ASSESSMENT_STATUSES.has(p.status) && (!detail.report || detail.reportNarrativeDirty) ? '<button class="maturity-v1-button is-secondary" type="button" data-maturity-tab="report">核对报告及待补文字</button>' : ""}
+      ${history}
+    </div>${detail.reportDiagnostic ? `<p role="alert">${escapeHtml(detail.reportDiagnostic)}</p>` : ""}
+    ${list(detail.reportPending).length ? "<p>正式报告待恢复，请在评估报告页核对并重试。</p>" : ""}
+    ${comparison ? `<details><summary>与前次评估比较 · ${escapeHtml(comparison.label)}${comparison.difference == null ? "" : " · 当前指数变化 " + comparison.difference}</summary>
+       <p>${escapeHtml(comparison.reason || "仅显示可核对的同口径差异。")}</p>
+       ${list(comparison.rows).map((row) => `<p>${escapeHtml(row.name)} · ${row.eligible ? "当前指数变化 " + row.difference + "，前次目标 " + row.previousTarget + "，本次目标 " + row.target : escapeHtml(row.reason)}</p>`).join("")}</details>` : ""}
+    </section>`;
+  }
+
+  function renderLegacyAssessment(detail) {
+    const { project, continuation, continuationError, checkingOriginal } = detail;
+    const action = (id, label, primary = false) =>
+      `<button type="button" class="maturity-v1-button ${primary ? "is-primary" : "is-secondary"}" data-maturity-action="${id}" ${checkingOriginal ? "disabled" : ""}>${escapeHtml(label)}</button>`;
+    const navigation = action("exit-legacy", "返回项目列表") + action("download-legacy", "导出原记录");
+    let body = "";
+    if (continuation) {
+      const entries = new Map(list(detail.scoreEntries).map((row) => [row.scoreItemId, row]));
+      const showLevels = (values) => DIMENSIONS.map(([key, name]) => name + " " + (values?.[key] || "未填")).join(" · ");
+      const rows = list(continuation.rows).map((row) => {
+        const entry = entries.get(row.id) || {};
+        const notes = [entry.note, entry.naReason, entry.evidenceSummary, ...Object.values(entry.dimensionNotes || {}),
+          ...Object.values(entry.targetDimensionNotes || {})].filter(Boolean).join(" · ");
+        return `<details><summary>第 ${row.ordinal} 项 · ${escapeHtml(row.path)} · ${!row.applicable ? "不适用" : row.complete ? "已完成" : "待核对"}</summary>
+          <p>判据 ${escapeHtml(row.criterion)} · 权重 ${escapeHtml(row.weight)}</p>
+          <p>当前　${escapeHtml(showLevels(entry.elements))}</p><p>目标　${escapeHtml(showLevels(entry.targetElements))}</p>
+          ${notes ? `<p>已填说明与证据　${escapeHtml(notes)}</p>` : ""}</details>`;
+      }).join("");
+      const next = continuation.nextItem;
+      body = `<h3 tabindex="-1" data-legacy-result>结构差异 ${continuation.differences} 项 · 已完成 ${continuation.completed} / ${continuation.total} · 实际写入 0</h3>
+        <p>已核对原修订 ${continuation.originalRevision} 的路径、映射、作用域、权重、判据和算法。可逐项展开查看已填内容。</p>
+        <div class="maturity-v43-differences" tabindex="0" aria-label="原评估逐项核对">${rows}</div>
+        <p>确认后从本次修订起绑定原版本，保留原分、说明和历史。未完成或不合法的评分仍需处理。</p>
+        <div class="maturity-v1-toolbar">${action("cancel-legacy", "取消")}
+          ${action("confirm-legacy", (project.status === "template_configuring" ? "校验并保存，" : "确认并") +
+            (next ? "继续第 " + next.ordinal + " 项" : "进入评分检查"), true)}</div>`;
+    } else {
+      body = `<p>此项目尚无可核对的评估绑定。将使用原录入时的快照与当前保存的记录逐项比对，保留已有输入。</p>
+        <div class="maturity-v1-toolbar">${action("check-legacy", checkingOriginal ? "正在核对…" : "核对原版本并续评", true)}</div>`;
+    }
+    return `<section class="maturity-v1-page maturity-v43-resume" aria-label="核对原版本并续评"><article>
+      <header><h2>${escapeHtml(project.name)}</h2><div class="maturity-v1-toolbar">${navigation}</div></header>
+      <p>${escapeHtml(project.organization)} · ${escapeHtml(project.templateName)} · 修订 ${project.revision} · 只读</p>
+      ${renderFeedback()}${continuationError || project.snapshotMissing ? `<p role="alert">${escapeHtml(continuationError || "原快照缺失，请先找回原始依据。")}</p>` : ""}
+      ${body}</article></section>`;
+  }
+
+  function reportBelongsToProject(project, report) {
+    const ids = [report?.reportModel?.project?.id, report?.persistence?.projectId].filter(Boolean);
+    const version = report?.reportModel?.resultVersion?.templateSnapshotId;
+    return ids.length > 0 && ids.every((id) => id === project.id)
+      && (!version || !project.templateSnapshotId || version === project.templateSnapshotId);
+  }
+
+  function originalReportSelector(detail) {
+    const receipt = detail.report?.persistence;
+    const history = list(detail.project.changeHistory).slice().reverse().find((row) => row.reportArtifactId || row.reportId);
+    if (detail.report?.id || receipt?.artifactId) return { reportId: detail.report.id || receipt.reportId, artifactId: receipt?.artifactId };
+    return { reportId: history?.reportId, artifactId: history?.reportArtifactId };
+  }
+
+  function originalReportActions(detail) {
+    const local = reportBelongsToProject(detail.project, detail.report) && reportExportReady(detail.report);
+    const selector = originalReportSelector(detail);
+    if (!local && !selector.artifactId && !selector.reportId) return "";
+    return `<div class="maturity-v1-toolbar">${[["html", "HTML"], ["markdown", "Markdown"]].map(([format, label]) =>
+      `<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="original-report" data-format="${format}">${local ? "导出" : "找回并导出"}原报告 ${label}</button>`).join("")}</div>`;
+  }
+
+  async function downloadOriginalReport(detail, format) {
+    if (isolated() || !["html", "markdown"].includes(format)) return;
+    const selector = originalReportSelector(detail);
+    let report = detail.report;
+    try {
+      if (!reportExportReady(report) && (selector.reportId || selector.artifactId)) {
+        report = unwrap(await window.sapdDataClient?.getMaturityReportArtifact?.({ projectId: detail.project.id, ...selector }));
+      }
+      if (activeDetail() !== detail) return;
+      if (!reportExportReady(report) || !reportBelongsToProject(detail.project, report)
+          || (selector.reportId && report.id !== selector.reportId)
+          || (selector.artifactId && report.persistence?.artifactId !== selector.artifactId)) {
+        throw new Error("无法核对原报告，请找回该项目的原始文件。");
+      }
+      const extension = format === "html" ? ".html" : ".md";
+      downloadBlob(report[format], safeFileName(detail.project.name) + "-原报告" + extension,
+        format === "html" ? "text/html;charset=utf-8" : "text/markdown;charset=utf-8");
+    } catch (error) {
+      if (activeDetail() === detail) showToast(error.message, "error");
+    }
+  }
+
+  function renderOriginalRecord(detail) {
+    const { project, result } = detail;
+    const summary = result?.summary;
+    const levels = (values) => DIMENSIONS.map(([key, label]) => label + " " + (values?.[key] || "未填")).join(" · ");
+    const rows = list(detail.scoreEntries).map((entry, i) => {
+      const notes = [entry.note, entry.naReason, entry.evidenceSummary, entry.evidenceReference, entry.targetReason,
+        ...Object.values(entry.dimensionNotes || {}), ...Object.values(entry.targetDimensionNotes || {})].filter(Boolean);
+      return `<details><summary>第 ${i + 1} 项${entry.isApplicable === false ? " · 不适用" : ""}</summary>
+        <p>现状　${escapeHtml(levels(entry.elements))}</p><p>目标　${escapeHtml(entry.targetElements ? levels(entry.targetElements) : entry.targetLevel || "未填")}</p>
+        ${notes.length ? `<p>已填说明与证据　${escapeHtml(notes.join(" · "))}</p>` : ""}</details>`;
+    }).join("");
+    return `<section class="maturity-v1-page maturity-v43-resume" aria-label="原评估记录"><article>
+      <header><h2>${escapeHtml(project.name)}</h2><div class="maturity-v1-toolbar">
+        <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="exit-legacy">返回项目列表</button>
+        <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="download-legacy">导出原记录</button></div></header>
+      ${renderFeedback()}<p role="alert">原评估快照不完整，仅可查看和导出已有记录。请找回原快照后再继续。</p>
+      <p>${escapeHtml([project.organization, project.industry, project.companySize, project.templateName, PROJECT_STATUS_NAMES[project.status]].filter(Boolean).join(" · "))} · 只读</p>
+      <p>负责人　${escapeHtml(project.owner || "未填写")}　评估人员　${escapeHtml(list(project.assessors).join("、") || "未填写")}</p>
+      ${summary ? `<p>原记录现状　${escapeHtml(summary.currentLevel || "—")}　指数 ${escapeHtml(summary.currentIndex ?? "—")}　目标 ${escapeHtml(summary.targetLevel || "—")}</p>` : ""}
+      ${originalReportActions(detail)}<h3>原评分记录 · ${list(detail.scoreEntries).length} 项</h3>
+      ${rows ? `<div class="maturity-v43-differences" tabindex="0" aria-label="逐项查看原评分">${rows}</div>` : ""}
+    </article></section>`;
+  }
+
+  async function inspectOriginal(detail, exportRecord = false) {
+    if (detail.checkingOriginal) return;
+    detail.checkingOriginal = true;
+    detail.continuationError = "";
+    render();
+    try {
+      const response = await command(detail, exportRecord ? "original_record" : "resume");
+      if (!model.root || activeDetail() !== detail) return;
+      if (exportRecord) {
+        downloadBlob(JSON.stringify(response.record, null, 2), safeFileName(detail.project.name) + "-原记录.json", "application/json");
+      } else {
+        detail.continuation = { ...response, requestId: uid("resume") };
+      }
+    } catch (error) {
+      detail.continuationError = error.message;
+    } finally {
+      detail.checkingOriginal = false;
+      if (model.root && activeDetail() === detail) {
+        render();
+        model.root.querySelector(exportRecord ? '[data-maturity-action="download-legacy"]' :
+          detail.continuation ? "[data-legacy-result]" : '[data-maturity-action="check-legacy"]')?.focus();
+      }
+    }
+  }
+
+  function legacyAction(action, detail) {
+    if (model.submitting || detail.checkingOriginal) return true;
+    if (action === "exit-legacy") {
+      delete detail.continuation;
+      model.navigate?.("/workbench/maturity");
+    } else if (action === "download-legacy") {
+      inspectOriginal(detail, true);
+    } else if (action === "check-legacy") {
+      inspectOriginal(detail);
+    } else if (action === "cancel-legacy") {
+      delete detail.continuation;
+      render();
+      model.root.querySelector('[data-maturity-action="check-legacy"]')?.focus();
+    } else if (action === "confirm-legacy" && detail.continuation) {
+      const { preview, requestId, nextItem } = detail.continuation;
+      submit(detail, "resume", { confirmed: true, preview, requestId }, nextItem ? "scoring" : "review");
+    }
+    return true;
+  }
+
+  function lifecycleAction(action, target, detail) {
+    if (detail?.project.resumePending) return legacyAction(action, detail);
+    const d = model.details[target.dataset.projectId];
+    if (action === "use-template") {
+      const record = templateLibraryRecords().find((item) => item.template.id === target.dataset.templateId);
+      if (record) openCreateWizard(null, record.template);
+    } else if (action === "trial") {
+      createIsolated("trial", { seed: detail.project.id });
+    } else if (action === "leave-trial" && detail.project.temporaryTrial) {
+      if (window.confirm("退出后将丢弃本次试用副本，示例原件不变。确认退出？")) {
+        flushWrites(detail).then(() => command(detail, "delete", { confirmed: true })).then(() => {
+          delete model.details[detail.project.id];
+          model.navigate?.("/workbench/maturity");
+        }).catch((error) => showToast(error.message, "error"));
+      }
+    } else if (action === "retry-save" && detail?.saveError) {
+      writes.delete(detail);
+      delete detail.saveError;
+      model.toast = "";
+      saveIsolated(detail);
+      render();
+    } else if (action === "replace-empty" && canScore(detail) && !detail.project.hasInput) {
+      const id = model.root.querySelector("[data-replace-source]")?.value;
+      const next = templateLibraryRecords().find(({ template }) => template.id === id);
+      const source = sourceFor(id);
+      if (!next || !source) showToast("请选择当前有效模板。", "error");
+      else if (window.confirm("更换为「" + next.template.name + "」？评估点 " + detail.template.scoreItems.length
+        + " → " + next.template.scoreItems.length + "。原空白范围留存为历史修订。"))
+        submit(detail, "replace", { source, confirmed: true }, "scoring");
+    } else if (action === "reassess" || action === "resume-wizard") {
+      const p = detail.project;
+      const source = detail.template.type === "base" ? model.workspace.standardSource : sourceFor(detail.template.id);
+      const previous = action === "resume-wizard" ? model.suspendedWizard : null;
+      model.createDraft = previous?.draft || { ...emptyCreateDraft(), ...projectInfoDraft(p),
+        name: p.name + " · 复评", plannedStartDate: "", plannedEndDate: "", previousProjectId: p.id, previousRevision: p.revision };
+      Object.assign(model.createDraft, { templateType: source ? detail.template.type : "", source, templateLibraryId: source?.id || "", intent: "direct" });
+      model.createDraftProjectId = previous?.projectId || "";
+      model.createStep = previous ? 2 : 1;
+      model.createErrors = {};
+      model.createOpen = true;
+      model.suspendedWizard = null;
+      model.navigate?.("/workbench/maturity");
+    } else if (action === "archive") {
+      if (window.confirm("归档后原件只读，不能再解锁、修改资料或更新报告。确认归档？"))
+        submit(detail, "archive", { confirmed: true }, "overview");
+    } else if (action === "retire" || action === "restore") {
+      const reason = window.prompt(action === "restore" ? "原版保持停用。请填写修订恢复说明。" : "停用后不可用于新项目。请填写原因。");
+      if (reason?.trim()) command(d, action, { reason }).then(() => loadWorkspace({ force: true })).catch((error) => showToast(error.message, "error"));
+    } else if (action === "history") {
+      readReport(detail, "html", target.dataset.artifactId);
+    } else if (action === "export-draft") {
+      publishReport(detail, "draft", target.dataset.format);
+    } else if (action === "discard-issues") {
+      if (window.confirm("放弃失败行的导入，保留这些评估点原值。真实缺项仍需补齐。")) submit(detail, "discard_issues");
+    } else return false;
+    return true;
+  }
+
+  function saveReportFile(report, format) {
+    const type = format === "markdown" ? "text/markdown" : "text/html";
+    downloadBlob(report[format], safeFileName(report.fileNames[format]), type + ";charset=utf-8");
+  }
+
+  async function readReport(detail, format, artifactId = detail?.currentReport?.artifactId) {
+    if (!artifactId) return showToast("找不到原报告，请核对历史文件。", "error");
+    try {
+      const report = await command(detail, "history", { artifactId });
+      if (activeDetail() === detail) saveReportFile(report, format);
+    } catch (error) { if (activeDetail() === detail) showToast(error.message, "error"); }
+  }
+
+  async function publishReport(detail, operation, format = "html") {
+    if (model.reportGenerating || immutable(detail) || detail.project.temporaryTrial) return;
+    model.reportGenerating = true;
+    const route = normalizedRoute();
+    try {
+      await flushWrites(detail);
+      if (activeDetail() !== detail || route !== normalizedRoute()) return;
+      if (operation === "draft") {
+        const receipt = await command(detail, "report", { operation });
+        if (activeDetail() === detail && receipt.formal === false) saveReportFile(receipt, format);
+        return;
+      }
+      const revision = detail.project.revision;
+      const preview = await command(detail, "report", { operation: "preview" });
+      if (activeDetail() !== detail || revision !== detail.project.revision || model.activeTab !== "report") return;
+      const sections = reportNarrativeSections().map(({ key, label }) => label + " · " + preview.narrative[key]).join("\n\n");
+      if (!window.confirm("确认生成第 " + preview.edition + " 版正式报告？\n" + detail.project.organization + " · " + detail.project.name + "\n\n" + sections)) return;
+      const receipt = await command(detail, "report", { operation: "formal", preview: preview.preview });
+      if (replaceDetail(detail, receipt.detail) && activeDetail() === detail) showToast("已生成第 " + preview.edition + " 版正式报告", "success");
+    } catch (error) { if (activeDetail() === detail) showToast(error.message, "error"); }
+    finally { model.reportGenerating = false; if (activeDetail() === detail) render(); }
   }
 
   function renderOverviewTab(detail) {
@@ -2292,8 +2936,7 @@
     const projectHistoryPage = Math.max(0, Math.min(projectHistoryPageCount - 1, Number(model.projectHistoryPage || 0)));
     const visibleProjectHistory = projectHistory.slice(projectHistoryPage * projectHistoryPageSize, (projectHistoryPage + 1) * projectHistoryPageSize);
     const assessmentLocked = detail.project.readOnly && LOCKED_ASSESSMENT_STATUSES.has(detail.project.status);
-    const reportDownloadAvailable = progress.completionRate >= 100
-      && (assessmentLocked || reportPreviouslyGenerated(detail));
+    const reportDownloadAvailable = assessmentLocked && reportMatchesCurrentAssessment(detail, detail.report) && reportExportReady(detail.report) && !detail.reportNarrativeDirty;
     const priorityRows = progress.priorityCapabilities.map((row) => `<button type="button" data-maturity-action="continue-overview-capability" data-capability-id="${escapeHtml(row.id)}"><span><b>${escapeHtml(row.code || "自定义")}</b>${escapeHtml(row.name)}</span><strong>${Number(row.completionRate || 0).toFixed(0)}%</strong></button>`).join("");
     return `
       <div class="maturity-v1-overview-grid">
@@ -2308,6 +2951,8 @@
             <div><dt>最近更新</dt><dd>${escapeHtml(project.updatedAt || "-")}</dd></div>
             <div><dt>评估对象</dt><dd>企业组织</dd></div>
           </dl>
+          ${renderLifecycle(detail)}
+          ${!isolated() && assessmentLocked && detail.reportNarrativeDirty ? originalReportActions(detail) : ""}
           <section class="maturity-v32-project-history" aria-label="项目历史修改记录"><header><strong>历史修改记录</strong><span>共 ${projectHistory.length} 条</span></header><ol>${visibleProjectHistory.map((item) => `<li><div><strong>${escapeHtml(item.label || item.action || "项目变更")}</strong><span>${escapeHtml(item.description || "项目状态已更新")}</span></div><time>${escapeHtml(item.changedAt || "-")}</time></li>`).join("")}</ol><footer><span>第 ${projectHistoryPage + 1} / ${projectHistoryPageCount} 页 · 每页 3 条</span><div><button type="button" data-maturity-action="step-project-history" data-history-step="-1" aria-label="历史记录上一页" ${projectHistoryPage <= 0 ? "disabled" : ""}>‹</button><button type="button" data-maturity-action="step-project-history" data-history-step="1" aria-label="历史记录下一页" ${projectHistoryPage >= projectHistoryPageCount - 1 ? "disabled" : ""}>›</button></div></footer></section>
           <div class="maturity-v10-project-stage"><header><strong>当前进度阶段</strong><span>${escapeHtml(PROJECT_STATUS_NAMES[project.status] || project.status)}</span></header><ol class="maturity-v1-workflow">${workflow.map(([id, label], index) => `<li class="${index < currentStep ? "is-done" : index === currentStep ? "is-active" : ""}"><i>${index + 1}</i><span>${escapeHtml(label)}</span>${index === 5 && reportDownloadAvailable ? `<button class="maturity-v33-report-download-entry" type="button" data-maturity-action="request-overview-report-download">下载评估报告</button>` : ""}</li>`).join("")}</ol></div>
         </section>
@@ -2324,7 +2969,7 @@
           ${assessmentLocked ? `<button class="maturity-v1-button is-primary is-full maturity-v9-overview-continue" type="button" data-maturity-action="request-score-unlock">修改评估分数</button>` : `<button class="maturity-v1-button is-primary is-full maturity-v9-overview-continue" type="button" data-maturity-tab="scoring">${progress.completionRate >= 100 ? "查看并调整评分" : "继续评分"}</button>`}
           <div class="maturity-v29-score-file-actions" aria-label="评分文件交换">
             <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="export-score-exchange">下载评分表</button>
-            <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import" ${assessmentLocked ? "disabled" : ""}>上传评分文件</button>
+            <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import" ${!canScore(detail) ? "disabled" : ""}>上传评分文件</button>
             <input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-score-file />
             ${assessmentLocked ? `<small>解锁评分后可上传 XLSX</small>` : detail.scoreImportNotice?.message ? `<small class="is-${escapeHtml(detail.scoreImportNotice.tone || "success")}" role="status">${escapeHtml(detail.scoreImportNotice.message)}</small>` : `<small>读取适用性、四维评分和目标等级</small>`}
           </div>
@@ -2340,7 +2985,10 @@
     const template = detail.template;
     const stats = templateStats(template);
     const isCustom = template?.type === "custom";
-    if (isCustom) return renderCustomTemplateEditor(detail);
+    if (isCustom && !detail.project.readOnly && detail.project.status === "template_configuring") return renderCustomTemplateEditor(detail);
+    if (isCustom) return `<section class="maturity-v1-section"><div class="maturity-v1-panel-heading"><h3>${escapeHtml(template.name)} · 只读快照</h3><span>${stats.capabilities} 个能力 · ${stats.focuses} 个关注点 · ${stats.scoreItems} 个评估点</span></div>
+      <div class="maturity-v1-toolbar"><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="clone-custom-template">创建独立副本</button>
+      ${model.suspendedWizard && detail.project.templateWorkspace ? '<button type="button" class="maturity-v1-button is-primary" data-maturity-action="resume-wizard">返回原建项并选用此版</button>' : ""}</div></section>${renderBaseTemplateDirectory(template)}`;
     return `
       <section class="maturity-v1-section maturity-v1-template-summary">
         <div class="maturity-v1-panel-heading">
@@ -3755,7 +4403,7 @@
 
   function selectedCapability(detail) {
     const capabilities = includedCapabilities(detail.template);
-    const selected = capabilities.find((item) => item.id === model.selectedCapabilityId) || capabilities[0] || null;
+    const selected = capabilities.find((item) => item.id === model.selectedCapabilityId) || null;
     if (selected && model.selectedCapabilityId !== selected.id) model.selectedCapabilityId = selected.id;
     return selected;
   }
@@ -4106,12 +4754,12 @@
   // that side is dirty, use its pending value for the boundary instead of
   // combining it with a child value that the save will replace.
   function capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension) {
-    if (capabilityL2LevelDraftDirty(detail, capability?.id, "current")) return text(draft?.current?.[dimension]);
+    if (capabilityL2BatchDirtyState(detail, capability?.id).currentDimensions.has(dimension)) return text(draft?.current?.[dimension]);
     return capabilityCurrentMaximumLevelForDimension(detail, items, dimension);
   }
 
   function capabilityL2EffectiveTargetMinimumLevel(detail, capability, items, draft, dimension) {
-    if (capabilityL2LevelDraftDirty(detail, capability?.id, "target")) return text(draft?.target?.[dimension]);
+    if (capabilityL2BatchDirtyState(detail, capability?.id).targetDimensions.has(dimension)) return text(draft?.target?.[dimension]);
     return capabilityExistingTargetMinimumLevelForDimension(detail, items, dimension);
   }
 
@@ -4120,11 +4768,8 @@
     const key = capabilityL2BatchDraftKey(detail, capability.id);
     model.capabilityL2BatchDrafts ||= {};
     const existing = model.capabilityL2BatchDrafts[key] || {};
-    const currentLevelDirty = capabilityL2LevelDraftDirty(detail, capability.id, "current");
-    const targetLevelDirty = capabilityL2LevelDraftDirty(detail, capability.id, "target");
+    const edited = capabilityL2BatchDirtyState(detail, capability.id);
     const allowed = batchAllowedLevels(detail, items).filter((level) => allowedLevelsForItem(capability).includes(level));
-    const fallbackAllowed = allowed.length ? allowed : allowedLevelsForItem(capability);
-    const fallback = fallbackAllowed[0] || "L1";
     const draft = {
       current: { ...(existing.current || {}) },
       target: { ...(existing.target || {}) },
@@ -4138,31 +4783,9 @@
       const existingTargetValue = capabilityExistingBatchSideValue(detail, items, "target", dimension);
       const aggregateCurrentValue = capabilityAggregateDimensionLevel(detail, capability.id, "current", dimension);
       const aggregateTargetValue = capabilityAggregateDimensionLevel(detail, capability.id, "target", dimension);
-      const current = draft.currentCleared
-        ? ""
-        : currentLevelDirty
-          ? (fallbackAllowed.includes(draft.current[dimension]) ? draft.current[dimension] : fallback)
-          : LEVELS.includes(existingCurrentValue)
-            ? existingCurrentValue
-            : aggregateCurrentValue !== null
-              ? (fallbackAllowed.includes(aggregateCurrentValue) ? aggregateCurrentValue : "")
-              : existingCurrentValue == null ? fallback : "";
-      const existingCurrent = currentLevelDirty
-        ? current
-        : capabilityCurrentMaximumLevelForDimension(detail, items, dimension);
-      const targetFloorIndex = LEVELS.indexOf(existingCurrent);
-      const targetFloor = LEVELS[targetFloorIndex] || current || fallback;
-      const target = draft.targetCleared
-        ? ""
-        : targetLevelDirty
-          ? (fallbackAllowed.includes(draft.target[dimension]) ? draft.target[dimension] : (fallbackAllowed.find((level) => LEVELS.indexOf(level) >= targetFloorIndex) || targetFloor))
-          : LEVELS.includes(existingTargetValue)
-            ? existingTargetValue
-            : aggregateTargetValue !== null
-              ? (fallbackAllowed.includes(aggregateTargetValue) ? aggregateTargetValue : "")
-              : existingTargetValue == null ? (fallbackAllowed.find((level) => LEVELS.indexOf(level) >= targetFloorIndex) || targetFloor) : "";
-      draft.current[dimension] = current;
-      draft.target[dimension] = target;
+      const display = (stored, aggregate) => LEVELS.includes(stored) ? stored : allowed.includes(aggregate) ? aggregate : "";
+      if (!edited.currentDimensions.has(dimension)) draft.current[dimension] = draft.currentCleared ? "" : display(existingCurrentValue, aggregateCurrentValue);
+      if (!edited.targetDimensions.has(dimension)) draft.target[dimension] = draft.targetCleared ? "" : display(existingTargetValue, aggregateTargetValue);
       if (!Object.prototype.hasOwnProperty.call(draft.currentNotes, dimension)) draft.currentNotes[dimension] = capabilityExistingBatchDimensionNote(detail, items, "current", dimension);
       if (!Object.prototype.hasOwnProperty.call(draft.targetNotes, dimension)) draft.targetNotes[dimension] = capabilityExistingBatchDimensionNote(detail, items, "target", dimension);
     });
@@ -4185,11 +4808,8 @@
     };
     const currentLevelDimensions = dimensionSet("currentDimensions", "current");
     const targetLevelDimensions = dimensionSet("targetDimensions", "target");
-    // An L2 current/target selection represents the complete four-dimension
-    // side. Once any level in that side is edited, save the full visible set;
-    // notes-only edits remain dimension-scoped and do not invent scores.
-    const currentDimensions = currentLevelDimensions.size ? new Set(DIMENSIONS.map(([dimension]) => dimension)) : new Set();
-    const targetDimensions = targetLevelDimensions.size ? new Set(DIMENSIONS.map(([dimension]) => dimension)) : new Set();
+    const currentDimensions = currentLevelDimensions;
+    const targetDimensions = targetLevelDimensions;
     const currentNoteDimensions = dimensionSet("currentNoteDimensions", "currentNotes");
     const targetNoteDimensions = dimensionSet("targetNoteDimensions", "targetNotes");
     return {
@@ -4227,6 +4847,7 @@
   }
 
   function setCapabilityL2BatchDraft(detail, capabilityId, kind, dimension, value) {
+    if (!canScore(detail)) return;
     if (!detail?.project?.id || !capabilityId || !["current", "target", "currentNotes", "targetNotes"].includes(kind) || !DIMENSIONS.some(([key]) => key === dimension)) return;
     const key = capabilityL2BatchDraftKey(detail, capabilityId);
     model.capabilityL2BatchDrafts ||= {};
@@ -4244,6 +4865,8 @@
     };
     model.capabilityL2BatchDrafts[key][kind][dimension] = text(value);
     model.capabilityL2BatchDraftDirty[key][kind] = true;
+    model.capabilityL2BatchDraftDirty[key].revision ??= detail.project.revision;
+    model.capabilityL2BatchDraftDirty[key].binding ??= detail.project.binding;
     const mapKey = {
       current: "currentDimensions",
       target: "targetDimensions",
@@ -4585,7 +5208,7 @@
     return `
       <section class="maturity-v1-section maturity-v2-scoring-workspace">
         <div class="maturity-v2-scoring-toolbar">
-          <div><span>四维评分</span><h3>${Number(summary.completionRate || 0).toFixed(0)}% 已完成</h3><small>${summary.scoredItemCount || 0} / ${summary.applicableItemCount || allScoreItems.length} 个适用评估点 · ${detail.localSaveState === "error" ? "保存失败" : model.calculating ? "已保存，正在试算" : detail.resultStale ? "已保存，等待汇总" : "已保存并完成汇总"}</small></div>
+          <div><span>四维评分</span><h3>${Number(summary.completionRate || 0).toFixed(0)}% 已完成</h3><small>${summary.scoredItemCount || 0} / ${summary.applicableItemCount ?? allScoreItems.length} 个适用评估点 · ${isolatedSaveMessage(detail) || (detail.localSaveState === "error" ? "保存失败" : model.calculating ? "已保存，正在试算" : detail.resultStale ? "已保存，等待汇总" : "已保存并完成汇总")}</small></div>
           <label><span>跳转到能力 L2</span><select data-maturity-capability-jump><option value="">选择能力</option>${capabilities.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.code || "自定义")} ${escapeHtml(item.name)}</option>`).join("")}</select></label>
           <label class="maturity-v2-score-search"><span>搜索评估点</span><input type="search" value="${escapeHtml(model.scoringSearch)}" placeholder="关注点、服务或作用域" autocomplete="off" data-maturity-score-search /></label>
           <label><span>状态</span><select data-maturity-score-filter="status"><option value="all">全部状态</option><option value="unscored"${model.scoringStatus === "unscored" ? " selected" : ""}>未完成</option><option value="complete"${model.scoringStatus === "complete" ? " selected" : ""}>已完成</option><option value="na"${model.scoringStatus === "na" ? " selected" : ""}>不适用</option></select></label>
@@ -4603,19 +5226,19 @@
     const categoryById = new Map(categories.map((item) => [item.id, item]));
     const capabilities = byTemplateOrder(active.capabilities);
     const preferredCapabilityId = model.selectedCapabilityId || detail.scoringLocation?.capabilityId;
-    const capability = capabilities.find((item) => item.id === preferredCapabilityId) || capabilities[0] || null;
+    const capability = capabilities.find((item) => item.id === preferredCapabilityId) || null;
     const l1 = capability ? categoryById.get(capability.categoryId) || null : null;
     const l0 = l1?.parentId ? categoryById.get(l1.parentId) || null : null;
     const focuses = capability
       ? byTemplateOrder(active.focuses.filter((item) => item.capabilityId === capability.id))
       : [];
     const preferredFocusId = model.selectedFocusId || detail.scoringLocation?.focusId;
-    const focus = focuses.find((item) => item.id === preferredFocusId) || focuses[0] || null;
+    const focus = focuses.find((item) => item.id === preferredFocusId) || null;
     const scoreItems = focus
       ? byTemplateOrder(active.scoreItems.filter((item) => item.focusId === focus.id))
       : [];
     const preferredScoreItemId = model.selectedScoreItemId || detail.scoringLocation?.scoreItemId;
-    const scoreItem = scoreItems.find((item) => item.id === preferredScoreItemId) || scoreItems[0] || null;
+    const scoreItem = scoreItems.find((item) => item.id === preferredScoreItemId) || null;
     const storedViewLevel = text(model.selectedScoreViewLevel || detail.scoringLocation?.viewLevel).toUpperCase();
     const storedViewId = text(model.selectedScoreViewId || detail.scoringLocation?.viewId);
     const validView = storedViewLevel === "L0"
@@ -4627,6 +5250,18 @@
           : storedViewLevel === "FOCUS"
             ? active.focuses.some((item) => item.id === storedViewId)
             : false;
+    const location = detail.scoringLocation || {};
+    const stale = Boolean((location.binding && location.binding !== (detail.project.binding || detail.project.templateSnapshotId))
+      || (preferredCapabilityId && !capability) || (preferredFocusId && !focus)
+      || (preferredScoreItemId && !scoreItem) || (storedViewId && !validView)
+      || (storedViewLevel === "FOCUS" && storedViewId && storedViewId !== focus?.id)
+      || (storedViewLevel === "L2" && storedViewId !== capability?.id)
+      || (storedViewLevel === "L1" && storedViewId !== l1?.id) || (storedViewLevel === "L0" && storedViewId !== l0?.id)
+      || (location.scopeCode != null && location.scoreItemId === scoreItem?.id && text(location.scopeCode) !== text(scoreItem?.scopeCode)));
+    if (stale || !capability || ((!scoreItem || !focus) && (!storedViewLevel || storedViewLevel === "FOCUS"))) {
+      return { active, categories, categoryById, capabilities, capability, l1, l0, focuses, focus, scoreItems,
+        scoreItem: null, viewLevel: "", viewId: "", needsSelection: true, stale };
+    }
     const viewLevel = validView ? storedViewLevel : "FOCUS";
     const viewId = validView ? storedViewId : focus?.id || "";
     model.selectedCapabilityId = capability?.id || "";
@@ -4687,12 +5322,12 @@
       viewLevel: normalizedLevel,
       viewId: objectId,
     };
-    if (persist) persistDetail(detail);
+    if (persist) rememberPosition(detail);
   }
 
   function setScoringCapability(detail, capabilityId) {
     const active = activeTemplateData(detail.template);
-    const capability = active.capabilities.find((item) => item.id === capabilityId) || active.capabilities[0];
+    const capability = active.capabilities.find((item) => item.id === capabilityId);
     if (capability) setScoringHierarchy(detail, "L2", capability.id);
   }
 
@@ -4710,7 +5345,7 @@
     expandHierarchyPathToCapability(detail, focus.capabilityId);
     hierarchyExpansion(detail).add(hierarchyKey("FOCUS", focus.id));
     detail.scoringLocation = { capabilityId: focus.capabilityId, focusId: focus.id, scoreItemId: model.selectedScoreItemId, viewLevel: "FOCUS", viewId: focus.id };
-    persistDetail(detail);
+    rememberPosition(detail);
   }
 
   function setScoringItem(detail, scoreItemId) {
@@ -4727,7 +5362,7 @@
     expandHierarchyPathToCapability(detail, focus.capabilityId);
     hierarchyExpansion(detail).add(hierarchyKey("FOCUS", focus.id));
     detail.scoringLocation = { capabilityId: focus.capabilityId, focusId: focus.id, scoreItemId: scoreItem.id, viewLevel: "FOCUS", viewId: focus.id };
-    persistDetail(detail);
+    rememberPosition(detail);
   }
 
   function compactChineseName(value) {
@@ -4961,8 +5596,11 @@
     const capabilityAllowedLevels = allowedLevelsForItem(capability);
     const batchAllowed = batchAllowedLevels(detail, items);
     const allowedLevels = (batchAllowed.length ? batchAllowed : capabilityAllowedLevels).filter((level) => capabilityAllowedLevels.includes(level));
-    const completeRubric = rubricIsComplete(capability);
-    const rubricFor = (dimension, level) => rubricRows(capability, dimension).find((entry) => entry.level === level) || null;
+    const policy = detail.batchPolicy?.[capability.id];
+    if (policy?.allowed === false) return `<p role="status">${escapeHtml(policy.reason)}</p>`;
+    const basis = policy?.itemId ? items.find((item) => item.id === policy.itemId) : capability;
+    const completeRubric = Boolean(basis && rubricIsComplete(basis));
+    const rubricFor = (dimension, level) => rubricRows(basis, dimension).find((entry) => entry.level === level) || null;
     const draft = capabilityL2BatchDraft(detail, capability, items);
     const sideLocks = capabilityL2SideLockState(detail, items);
     const validation = model.l2ValidationError?.capabilityId === capability.id && model.l2ValidationError?.projectId === text(detail.project?.id)
@@ -4976,10 +5614,10 @@
       const note = locked
         ? "已锁定：下级存在单独调整；勾选“统一设置”后可整体修改"
         : uniform
-          ? "统一设置中：选择任一维度等级将同步四维"
+          ? isolated() ? "逐维选择，保存前核对受影响的下级" : "统一设置中：选择任一维度等级将同步四维"
           : `${modeLabel}可按维度分别设置`;
       return {
-        main: `<div class="maturity-v34-l2-side-header is-${kind} ${locked ? "is-locked" : ""}"><strong>${label}</strong><div class="maturity-v34-l2-side-actions"><label title="选择后，点击任一等级会同步该侧四个维度"><input type="checkbox" data-maturity-l2-uniform-mode data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${uniform ? "checked" : ""} ${detail.project.readOnly ? "disabled" : ""} /><span>统一设置</span></label><button class="maturity-v1-button is-secondary is-danger maturity-v34-l2-clear-button" type="button" data-maturity-l2-clear-side data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${canClear && !detail.project.readOnly ? "" : "disabled"} title="清空当前 L2 与适用下级的该侧评分">清空已选</button></div></div>`,
+        main: `<div class="maturity-v34-l2-side-header is-${kind} ${locked ? "is-locked" : ""}"><strong>${label}</strong><div class="maturity-v34-l2-side-actions"><label title="${isolated() ? "逐维核对并统一适用下级" : "选择后，点击任一等级会同步该侧四个维度"}"><input type="checkbox" data-maturity-l2-uniform-mode data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${uniform ? "checked" : ""} ${detail.project.readOnly ? "disabled" : ""} /><span>统一设置</span></label><button class="maturity-v1-button is-secondary is-danger maturity-v34-l2-clear-button" type="button" data-maturity-l2-clear-side data-capability-id="${escapeHtml(capability.id)}" data-score-mode="${kind}" ${canClear && !detail.project.readOnly ? "" : "disabled"} title="清空当前 L2 与适用下级的该侧评分">清空已选</button></div></div>`,
         note: `<small class="maturity-v34-l2-side-note is-${kind} ${locked ? "is-locked" : ""}">${note}</small>`,
       };
     };
@@ -4988,8 +5626,8 @@
     const validationMarkup = validation
       ? `<section class="maturity-v34-l2-validation" role="alert" aria-live="assertive"><strong>当前 L2 评分存在冲突</strong><span>${escapeHtml(validation.message)}</span>${validation.conflict ? `<small>冲突维度：${escapeHtml(validation.conflict.dimensionLabel || "当前维度")} · 现状 ${escapeHtml(validation.conflict.currentLevel || "未设置")} · 目标 ${escapeHtml(validation.conflict.targetLevel || "未设置")}</small>` : ""}</section>`
       : "";
-    const uniformTarget = capabilityL2UniformMode(detail, capability.id, "target");
-    const uniformCurrent = capabilityL2UniformMode(detail, capability.id, "current");
+    const uniformTarget = !isolated() && capabilityL2UniformMode(detail, capability.id, "target");
+    const uniformCurrent = !isolated() && capabilityL2UniformMode(detail, capability.id, "current");
     const effectiveCurrentIndexes = DIMENSIONS
       .map(([dimension]) => LEVELS.indexOf(capabilityL2EffectiveCurrentMaximumLevel(detail, capability, items, draft, dimension)))
       .filter((index) => index >= 0);
@@ -5033,7 +5671,7 @@
               ? "下级存在单独调整，当前侧已锁定；勾选统一设置后可修改"
               : "";
         const disabled = detail.project.readOnly || !completeRubric || outsideRange || belowCurrent || aboveTarget || locked;
-        return `<button class="${active ? "is-active" : selectedLevel && index < selectedIndex ? "is-before" : ""}${outsideRange ? " is-out-of-range" : ""}" type="button" role="radio" aria-checked="${active}" tabindex="${active ? "0" : "-1"}" data-maturity-score-level data-maturity-l2-dimension-level data-score-mode="${kind}" data-capability-id="${escapeHtml(capability.id)}" data-element="${escapeHtml(dimension)}" data-score-level="${escapeHtml(level)}" ${boundaryHint ? `title="${escapeHtml(boundaryHint)}" aria-label="${escapeHtml(`${level}，${boundaryHint}`)}"` : `aria-label="${escapeHtml(`${level} ${rubric?.levelName || LEVEL_NAMES[level] || ""}`)}"`} ${disabled ? "disabled" : ""}><strong>${escapeHtml(level)}</strong></button>`;
+        return `<button class="${active ? "is-active" : selectedLevel && index < selectedIndex ? "is-before" : ""}${outsideRange ? " is-out-of-range" : ""}" type="button" role="radio" aria-checked="${active}" tabindex="${active || (!selectedLevel && level === allowedLevels[0]) ? "0" : "-1"}" data-maturity-score-level data-maturity-l2-dimension-level data-score-mode="${kind}" data-capability-id="${escapeHtml(capability.id)}" data-element="${escapeHtml(dimension)}" data-score-level="${escapeHtml(level)}" ${boundaryHint ? `title="${escapeHtml(boundaryHint)}" aria-label="${escapeHtml(`${level}，${boundaryHint}`)}"` : `aria-label="${escapeHtml(`${level} ${rubric?.levelName || LEVEL_NAMES[level] || ""}`)}"`} ${disabled ? "disabled" : ""}><strong>${escapeHtml(level)}</strong></button>`;
       }).join("")}</div>`;
       const feedback = `<output class="maturity-v15-score-feedback ${selectedRubric ? "has-value" : "is-empty"}" aria-live="polite"><strong>${escapeHtml(selectedLevel ? `${selectedLevel} ${selectedRubric?.levelName || LEVEL_NAMES[selectedLevel]}` : locked ? "已锁定" : "请选择等级")}</strong><span>${escapeHtml(selectedRubric?.criteria || (locked ? "下级已有单独调整；如需整体修改，请先勾选统一设置。" : `选择 ${escapeHtml(allowedLevelLabel(capability))} 后，在本行显示${stateLabel}等级定义。`))}</span></output>`;
       const noteValue = text(draft[isTarget ? "targetNotes" : "currentNotes"]?.[dimension]);
@@ -5042,13 +5680,13 @@
       return `<article class="maturity-v33-score-lane is-${kind} ${locked ? "is-locked" : ""}" data-maturity-l2-dimension-state="${kind}"><span>${laneStateLabel}</span>${matrix}${feedback}${note}</article>`;
     };
     const rows = DIMENSIONS.map(([dimension, label]) => `<section data-maturity-dimension-row="${escapeHtml(dimension)}"><strong>${escapeHtml(label)}</strong><div class="maturity-v33-score-state-grid">${renderLane(dimension, label, "current")}${renderLane(dimension, label, "target")}</div></section>`).join("");
-    return `<section class="maturity-v34-l2-score-basis" data-maturity-l2-score-basis aria-label="L2 四维现状与目标设置">${validationMarkup}<div class="maturity-v34-l2-dimension-grid maturity-v15-dimension-grid maturity-v33-dimension-grid"><header><strong>评估维度</strong>${currentHeader.main}${targetHeader.main}${currentHeader.note}${targetHeader.note}</header>${rows}</div></section>`;
+    return `<section class="maturity-v34-l2-score-basis" data-maturity-l2-score-basis aria-label="L2 四维现状与目标设置">${policy?.version ? `<small>${policy.source === "CAPABILITY_V1_6" ? "能力专用判据" : "通用判据"} · ${escapeHtml(policy.version)} · ${escapeHtml(policy.levels.join("、"))}</small>` : ""}${validationMarkup}<div class="maturity-v34-l2-dimension-grid maturity-v15-dimension-grid maturity-v33-dimension-grid"><header><strong>评估维度</strong>${currentHeader.main}${targetHeader.main}${currentHeader.note}${targetHeader.note}</header>${rows}</div></section>`;
   }
 
   function renderL2ScoreFooter(detail, capability) {
     if (!detail?.project?.id || !capability?.id) return "";
     const pendingDraft = capabilityL2BatchDraftPending(detail, capability.id);
-    const saveState = detail.localSaveState === "error"
+    const saveState = isolatedSaveMessage(detail) || (detail.localSaveState === "error"
       ? "保存失败，请重试"
       : pendingDraft
         ? "未应用到下级"
@@ -5056,7 +5694,7 @@
           ? "正在保存并试算"
           : detail.resultStale
             ? "已保存，等待汇总"
-            : "已保存";
+            : "已保存");
     return `<footer class="maturity-v3-score-footer maturity-v34-l2-score-footer" data-maturity-l2-score-footer><span>不适用项不会进入评分、聚合或完成率分母。</span><small aria-live="polite">${saveState}</small><button class="maturity-v1-button is-primary" type="button" data-maturity-action="next-l2-capability" data-capability-id="${escapeHtml(capability.id)}">保存并转到下一项</button></footer>`;
   }
 
@@ -5142,8 +5780,14 @@
   function renderScoringTab(detail) {
     const selection = scoringSelection(detail);
     const { active, capability, focus, scoreItems, scoreItem, viewLevel } = selection;
-    if (!capability) return `<div class="maturity-v1-empty">当前模板没有可评分能力。</div>`;
     const directoryUi = scoreDirectoryUi(detail);
+    if (selection.needsSelection) {
+      const directory = renderScoreDirectory(detail, selection, new Map(list(detail.template.services).map((i) => [i.id, i])), { ...directoryUi, collapsed: false });
+      return `<section class="maturity-v3-scoring-workspace" data-maturity-v3-scoring><div class="maturity-v4-scoring-shell">
+        ${directory}<div></div><div class="maturity-v1-empty" role="alert">${selection.stale ? "原评分项已变化，请重新选择。" : "请从目录选择评估项。"}
+        ${escapeHtml([capability?.name, focus?.name].filter(Boolean).join(" / "))}</div></div></section>`;
+    }
+    if (!capability) return `<div class="maturity-v1-empty">当前模板没有可评分能力。</div>`;
     const serviceById = new Map(list(detail.template.services).map((item) => [item.id, item]));
     const capabilityResult = list(detail.result?.capabilityResults).find((item) => item.id === capability.id);
     const summary = summaryOf(detail);
@@ -5173,7 +5817,7 @@
       return `<div class="maturity-v5-service-tab-item ${activeItem ? "is-active" : ""}"><button class="maintenance-section-tab maturity-v4-service-tab ${activeItem ? "active is-active" : ""}" type="button" role="tab" aria-selected="${activeItem}" aria-label="${escapeHtml(`${state.label} ${itemLabel}`)}" title="${escapeHtml(`${state.label} · ${itemLabel}`)}" data-maturity-action="select-score-item" data-score-item-id="${escapeHtml(item.id)}"><span class="maturity-v4-service-tab-dot is-${escapeHtml(state.key)}" aria-hidden="true"></span><strong>${escapeHtml(itemLabel)}</strong></button><label class="maturity-v5-service-tab-applicability" title="${escapeHtml(`${itemLabel}是否适用`)}"><input type="checkbox" data-score-applicability data-score-item-id="${escapeHtml(item.id)}" ${applicable ? "checked" : ""} ${detail.project.readOnly ? "disabled" : ""} aria-label="${escapeHtml(`${itemLabel}是否适用`)}" /><span aria-hidden="true">✓</span></label></div>`;
     }).join("");
     return `<section class="maturity-v3-scoring-workspace" data-maturity-v3-scoring>
-      <div class="maturity-v3-page-status" aria-label="评分进度与保存状态"><strong>${summary.scoredItemCount || 0} / ${summary.applicableItemCount || active.scoreItems.length}</strong><span>个适用评估点 · ${Number(summary.completionRate || 0).toFixed(0)}% 已完成</span><i>·</i><span class="${detail.localSaveState === "error" ? "is-error" : "is-saved"}">${detail.localSaveState === "error" ? "保存失败" : model.calculating ? "已保存，正在试算" : stale ? "已保存，等待汇总" : "已自动保存"}</span></div>
+      <div class="maturity-v3-page-status" aria-label="评分进度与保存状态"><strong>${summary.scoredItemCount || 0} / ${summary.applicableItemCount || active.scoreItems.length}</strong><span>个适用评估点 · ${Number(summary.completionRate || 0).toFixed(0)}% 已完成</span><i>·</i><span data-maturity-save-state class="${detail.localSaveState === "error" ? "is-error" : isolatedSaveMessage(detail) ? "" : "is-saved"}">${isolatedSaveMessage(detail) || (detail.localSaveState === "error" ? "保存失败" : model.calculating ? "已保存，正在试算" : stale ? "已保存，等待汇总" : "已自动保存")}</span></div>
       <div class="maturity-v4-scoring-shell ${directoryUi.collapsed ? "is-directory-collapsed" : ""}" style="--maturity-score-directory-width:${clampScoreDirectoryWidth(directoryUi.width)}px">
         <button class="maturity-v1-button is-secondary maturity-v4-directory-expand-tab" type="button" data-maturity-action="toggle-score-directory" aria-expanded="false" title="展开评分目录" ${directoryUi.collapsed ? "" : "hidden"}>目录</button>
         ${renderScoreDirectory(detail, selection, serviceById, directoryUi)}
@@ -5367,7 +6011,7 @@
         </div>
         <aside class="maturity-v12-score-side" aria-label="当前评分概览">${renderScoreOverview(detail, item, entry)}</aside>
       </div>
-      <footer class="maturity-v3-score-footer"><span>不适用项不会进入评分、聚合或完成率分母。</span><small aria-live="polite">${detail.localSaveState === "error" ? "保存失败，请重试" : model.calculating ? "正在保存并试算" : detail.resultStale ? "已保存，等待汇总" : "已保存"}</small><button class="maturity-v1-button is-primary" type="button" data-maturity-action="next-score-item" data-score-item-id="${escapeHtml(item.id)}">保存并转到下一项</button></footer>
+      <footer class="maturity-v3-score-footer"><span>不适用项不会进入评分、聚合或完成率分母。</span><small aria-live="polite">${isolatedSaveMessage(detail) || (detail.localSaveState === "error" ? "保存失败，请重试" : model.calculating ? "正在保存并试算" : detail.resultStale ? "已保存，等待汇总" : "已保存")}</small><button class="maturity-v1-button is-primary" type="button" data-maturity-action="next-score-item" data-score-item-id="${escapeHtml(item.id)}">保存并转到下一项</button></footer>
     </div>`;
   }
 
@@ -5523,7 +6167,7 @@
     const summary = summaryOf(detail);
     const targetConflictCount = Math.max(targetConflicts.length, Number(summary.targetBelowCurrentCount || 0));
     const blockingCount = incomplete.length + targetConflictCount + scoreImportIssues.length;
-    const canComplete = blockingCount === 0 && !detail.project.readOnly;
+    const canComplete = blockingCount === 0 && completed.length > 0 && canScore(detail) && !detail.resultStale;
     const reviewGroups = [
       { key: "target-conflict", title: "目标冲突", description: "目标等级低于当前评分计算等级，必须修改", rows: targetConflicts, statusLabel: "目标冲突", open: targetConflicts.length > 0 },
       { key: "incomplete", title: "未完成", description: "四维评分或目标等级尚未完整", rows: incomplete, statusLabel: "未完成", open: incomplete.length > 0 },
@@ -5536,14 +6180,14 @@
           <div class="maturity-v1-panel-heading"><div><span>提交条件</span><h3>评分完整性检查</h3></div><span>${Number(summary.completionRate || 0).toFixed(0)}% 完成</span></div>
           <div class="maturity-v1-review-summary maturity-v19-review-summary"><div class="is-good"><span>已完成</span><strong>${completed.length}</strong><small>不在下方问题清单显示</small></div><button class="${unscored.length ? "is-warn" : "is-good"}" type="button" data-maturity-action="adjust-first-blocker" ${unscored.length ? "" : "disabled"}><span>未完成</span><strong>${unscored.length}</strong><small>${unscored.length ? "返回首个待调整项" : "全部完成"}</small></button><div class="is-muted"><span>不适用</span><strong>${notApplicable.length}</strong><small>下方保留原因核对</small></div><div class="is-muted"><span>无证据（信息）</span><strong>${noEvidence.length}</strong><small>可选材料，不阻塞</small></div></div>
           <div class="maturity-v1-review-actions">
-            <span>完成评估会锁定当前完整结果，并开放正式评估报告。</span>
+            <span>${!completed.length && !unscored.length ? "没有适用评估点，请核对范围。" : "完成后锁定当前结果，补齐四段正文后方可生成正式报告。"}</span>
             <button class="maturity-v1-button is-primary" type="button" data-maturity-action="complete-assessment" ${canComplete ? "" : "disabled"}>完成评估</button>
           </div>
           ${detail.project.readOnly ? `<div class="maturity-v1-validation is-valid"><strong>当前评估结果已锁定</strong><span>如需调整，请在项目概览选择“修改评估分数”并确认解锁。</span></div>` : blockingCount ? `<div class="maturity-v1-validation is-invalid"><strong>暂不能完成项目</strong><span>${scoreImportIssues.length ? `上传评分文件还有 ${scoreImportIssues.length} 个问题；` : ""}${targetConflictCount ? `还有 ${targetConflictCount} 个目标等级冲突；` : ""}${incomplete.length} 个适用评估点仍未形成完整有效评分。</span></div>` : `<div class="maturity-v1-validation is-valid"><strong>评分完整性通过</strong><span>不适用说明、评估说明和证据材料均为可选，不阻塞完成评估。</span></div>`}
         </section>
         <section class="maturity-v1-section">
           <div class="maturity-v1-panel-heading"><div><span>评分检查</span><h3>按问题类型核对</h3></div><span>已完成项已隐藏</span></div>
-          ${scoreImportIssues.length ? `<section class="maturity-v29-import-issues" aria-label="评分文件校验问题"><header><div><span>文件校验</span><strong>上传评分文件有 ${scoreImportIssues.length} 个阻塞项</strong></div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import">重新上传</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-score-file /></header><ul>${scoreImportIssues.slice(0, 12).map((issue) => `<li><b>${issue.row ? `第 ${issue.row} 行` : "文件"}</b><span>${escapeHtml(issue.message || issue.code || "评分文件校验失败")}</span></li>`).join("")}</ul>${scoreImportIssues.length > 12 ? `<small>另有 ${scoreImportIssues.length - 12} 个问题，请修正后重新上传。</small>` : ""}</section>` : ""}
+          ${scoreImportIssues.length ? `<section class="maturity-v29-import-issues" aria-label="评分文件校验问题"><header><div><span>文件校验</span><strong>上传评分文件有 ${scoreImportIssues.length} 个阻塞项</strong></div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import">重新上传</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="discard-issues">放弃错误行</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-score-file /></header><ul>${scoreImportIssues.slice(0, 12).map((issue) => `<li><b>${issue.row ? `第 ${issue.row} 行` : "文件"}</b><span>${escapeHtml(issue.message || issue.code || "评分文件校验失败")}</span></li>`).join("")}</ul>${scoreImportIssues.length > 12 ? `<small>另有 ${scoreImportIssues.length - 12} 个问题，请修正后重新上传。</small>` : ""}</section>` : ""}
           <div class="maturity-v23-review-groups">${reviewGroups.map((group) => renderReviewQueueGroup(detail, group)).join("")}</div>
         </section>
       </div>
@@ -5592,14 +6236,14 @@
   }
 
   function reportRadarData(detail) {
-    if (!reportExportReady(detail?.report)) return null;
+    if (detail?.reportNarrativeDirty || !reportExportReady(detail?.report)) return null;
     const section = list(detail.report?.reportModel?.sections).find((item) => item?.id === "radars");
     return section?.data && typeof section.data === "object" ? section.data : null;
   }
 
   function reportSurfaceDetail(detail) {
     const snapshot = detail?.report?.reportModel?.resultSnapshot;
-    return reportExportReady(detail?.report) && snapshot?.ok ? { ...detail, result: snapshot } : detail;
+    return !detail?.reportNarrativeDirty && reportExportReady(detail?.report) && snapshot?.ok ? { ...detail, result: snapshot } : detail;
   }
 
   function reportCapabilityRadarGroups(detail) {
@@ -6302,10 +6946,16 @@
 
   function renderImprovementRoadmap(detail, { open = true } = {}) {
     const rows = improvementRoadmapRows(detail);
+    if (isolated()) {
+      const current = new Set(rows.map((item) => item.capabilityId));
+      for (const item of list(detail.improvementRoadmap)) {
+        if (!current.has(item.capabilityId)) rows.push({ ...item, rank: "历史" });
+      }
+    }
     if (!rows.length) return renderCollapsibleResultSection({ className: "maturity-v35-improvement-roadmap", eyebrow: "行动规划", title: "改进路线图", meta: "0 项", body: `<div class="maturity-v1-empty-inline">当前没有可转化为行动计划的成熟度差距。</div>`, open });
     const editDisabled = model.reportGenerating ? " disabled" : "";
     const body = `<div class="maturity-v1-table-wrap maturity-v35-roadmap-scroll"><table class="maturity-v1-table maturity-v35-roadmap-table"><thead><tr><th>优先级</th><th>L2 能力</th><th>当前 / 目标</th><th>改进行动</th><th>负责人</th><th>资源投入</th><th>依赖事项</th><th>状态</th></tr></thead><tbody>${rows.map((row) => `<tr data-maturity-roadmap-row="${escapeHtml(row.capabilityId)}"><td><b class="maturity-v35-roadmap-rank">${row.rank}</b>${renderPriorityBadge(row.priority)}<small>${row.priorityScore == null ? "—" : Number(row.priorityScore).toFixed(1)}</small></td><td><span class="maturity-v1-code">${escapeHtml(row.capabilityCode)}</span><strong>${escapeHtml(row.capabilityName)}</strong><small>差距 ${row.gapIndex == null ? "—" : Number(row.gapIndex).toFixed(2)}</small></td><td><strong>${escapeHtml(row.currentLevel || "—")} → ${escapeHtml(row.targetLevel || "—")}</strong></td><td><textarea rows="3" data-maturity-roadmap-field="action" data-capability-id="${escapeHtml(row.capabilityId)}" placeholder="填写可执行的改进行动"${editDisabled}>${escapeHtml(row.action)}</textarea></td><td><input type="text" value="${escapeHtml(row.owner)}" data-maturity-roadmap-field="owner" data-capability-id="${escapeHtml(row.capabilityId)}" placeholder="责任部门 / 人"${editDisabled} /></td><td><input type="text" value="${escapeHtml(row.resources)}" data-maturity-roadmap-field="resources" data-capability-id="${escapeHtml(row.capabilityId)}" placeholder="预算、人力等"${editDisabled} /></td><td><textarea rows="2" data-maturity-roadmap-field="dependencies" data-capability-id="${escapeHtml(row.capabilityId)}" placeholder="前置条件或协同事项"${editDisabled}>${escapeHtml(row.dependencies)}</textarea></td><td><select data-maturity-roadmap-field="status" data-capability-id="${escapeHtml(row.capabilityId)}"${editDisabled}>${ROADMAP_STATUSES.map((status) => `<option value="${status}"${row.status === status ? " selected" : ""}>${status}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>`;
-    return renderCollapsibleResultSection({ className: "maturity-v35-improvement-roadmap", eyebrow: "行动规划", title: "改进路线图", meta: `${rows.length} 项 · 自动保存并同步到报告`, body, open });
+    return renderCollapsibleResultSection({ className: "maturity-v35-improvement-roadmap", eyebrow: "行动规划", title: "改进路线图", meta: `${rows.length} 项 · 自动保存，当前前十项同步到报告`, body, open });
   }
 
   function renderCapabilityHeatTable(detail) {
@@ -6584,7 +7234,7 @@
     const progress = reportV2Progress(detail);
     const facts = reportV2Facts(detail);
     return `<div class="maturity-v38-report-v2" data-maturity-report-v2>
-      <section class="maturity-v38-authoring-summary"><header><div><span>评估报告 V2</span><h2>报告编制工作台</h2><p>系统提供评分事实，评估人员依次完成解释、研判、行动、摘要与管理决议。</p></div><div><strong><b data-report-v2-filled>${progress.filled}</b> / <span data-report-v2-total>${progress.total}</span></strong><small>必填人工结论</small></div></header><i role="progressbar" aria-label="人工结论完成度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress.percent.toFixed(0)}"><b data-report-v2-progress style="width:${progress.percent}%"></b></i><div class="maturity-v38-facts"><article><span>当前成熟度</span><strong>${escapeHtml(facts.summary.currentLevel || "—")} / ${facts.currentIndex}</strong></article><article><span>目标成熟度</span><strong>${escapeHtml(facts.summary.targetLevel || "—")} / ${facts.targetIndex}</strong></article><article><span>低于目标 L2</span><strong>${facts.belowTarget.length} / ${facts.capabilityRows.length || "—"}</strong></article><article><span>证据覆盖</span><strong>${facts.evidenceCoverage}</strong></article><article><span>行动准备</span><strong>${facts.roadmap.length - facts.pendingRoadmapCount} / ${facts.roadmap.length || "—"}</strong></article></div></section>
+      <section class="maturity-v38-authoring-summary"><header><div><span>评估报告 V2</span><h2>报告编制工作台</h2><p>研判稿单独保存。以下文字不会代填客户报告，也不进入 HTML 或 Markdown 导出。</p></div><div><strong><b data-report-v2-filled>${progress.filled}</b> / <span data-report-v2-total>${progress.total}</span></strong><small>必填人工结论</small></div></header><i role="progressbar" aria-label="人工结论完成度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress.percent.toFixed(0)}"><b data-report-v2-progress style="width:${progress.percent}%"></b></i><div class="maturity-v38-facts"><article><span>当前成熟度</span><strong>${escapeHtml(facts.summary.currentLevel || "—")} / ${facts.currentIndex}</strong></article><article><span>目标成熟度</span><strong>${escapeHtml(facts.summary.targetLevel || "—")} / ${facts.targetIndex}</strong></article><article><span>低于目标 L2</span><strong>${facts.belowTarget.length} / ${facts.capabilityRows.length || "—"}</strong></article><article><span>证据覆盖</span><strong>${facts.evidenceCoverage}</strong></article><article><span>行动准备</span><strong>${facts.roadmap.length - facts.pendingRoadmapCount} / ${facts.roadmap.length || "—"}</strong></article></div></section>
       <div class="maturity-v38-authoring-layout">${renderReportV2StageNavigation(detail, progress)}${renderReportV2Authoring(detail, progress, facts)}</div>
       ${renderReportV2FormalPreview(detail, progress)}
     </div>`;
@@ -6674,7 +7324,10 @@
 
   function restoreRenderPosition(state) {
     if (!state) return;
+    const root = model.root;
+    const route = normalizedRoute();
     const restore = () => {
+      if (root !== model.root || normalizedRoute() !== route) return;
       state.owners.forEach(({ node, top, left }) => {
         node.scrollTop = top;
         node.scrollLeft = left;
@@ -6715,6 +7368,7 @@
   }
 
   function syncMaturityShellHeader(detail) {
+    if (!model.root) return;
     const slot = document.getElementById("maturityShellHeaderActions");
     if (!slot) return;
     const pageTitle = document.querySelector("#appPageTitle");
@@ -6729,7 +7383,7 @@
     }
     const scoringStatus = detail && model.activeTab === "scoring" ? model.root.querySelector(".maturity-v3-page-status") || slot.querySelector(".maturity-v3-page-status") : null;
     slot.replaceChildren();
-    if (!detail) {
+    if (!detail || detail.project.resumePending || detail.project.snapshotMissing) {
       slot.hidden = true;
       return;
     } else if (detail.project.templateWorkspace) {
@@ -6744,7 +7398,7 @@
       slot.innerHTML = `<span class="maturity-v38-shell-state"><span class="maturity-v1-status ${progress.filled === progress.total ? "is-good" : "is-active"}">${progress.filled} / ${progress.total} 已填写</span></span><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="scroll-report-v2-preview">查看正式报告预览</button>`;
     } else if (model.activeTab === "report") {
       const report = detail.report;
-      const exportReady = reportExportReady(report);
+      const exportReady = reportExportReady(report) && !detail.reportNarrativeDirty;
       const updateMode = reportPreviouslyGenerated(detail);
       const reportState = detail.reportNarrativeDirty ? "汇报内容待更新" : exportReady ? "结果与报告已同步" : updateMode ? "评估报告需要更新" : "尚未生成评估报告";
       const generateLabel = model.reportGenerating ? updateMode ? "更新中..." : "生成中..." : updateMode ? "更新评估报告" : "生成评估报告";
@@ -6752,8 +7406,20 @@
       slot.innerHTML = `<span class="maturity-v37-shell-report-state"><span class="maturity-v1-status ${detail.reportNarrativeDirty || (updateMode && !exportReady) ? "is-warn" : exportReady ? "is-good" : "is-active"}">${escapeHtml(reportState)}</span></span><button class="maturity-v1-button is-primary" type="button" data-maturity-action="generate-report" data-report-operation="${updateMode ? "update" : "create"}" aria-label="${escapeHtml(actionHint)}" title="${escapeHtml(actionHint)}" ${model.reportGenerating ? "disabled" : ""}>${escapeHtml(generateLabel)}</button><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="html" ${exportReady ? "" : "disabled"}>导出 HTML</button><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="markdown" ${exportReady ? "" : "disabled"}>导出 Markdown</button>`;
     } else {
       const [primaryLabel, primaryTab] = projectPrimaryAction(detail.project);
-      slot.innerHTML = `<span class="maturity-v5-shell-project-state"><span class="maturity-v1-status ${statusTone(detail.project.status)}">${escapeHtml(PROJECT_STATUS_NAMES[detail.project.status] || detail.project.status)}</span>${detail.project.status === "scoring" ? `<span class="maturity-v2-save-state" aria-live="polite">${model.calculating ? "正在保存并试算..." : detail.dirty ? "已保存草稿，等待试算" : "已自动保存"}</span>` : ""}</span><button class="maturity-v1-button is-primary" type="button" data-maturity-tab="${primaryTab}">${escapeHtml(primaryLabel)}</button>`;
+      slot.innerHTML = `<span class="maturity-v5-shell-project-state"><span class="maturity-v1-status ${statusTone(detail.project.status)}">${escapeHtml(PROJECT_STATUS_NAMES[detail.project.status] || detail.project.status)}</span>${detail.project.status === "scoring" ? `<span class="maturity-v2-save-state" aria-live="polite">${isolatedSaveMessage(detail) || (model.calculating ? "正在保存并试算..." : detail.dirty ? "已保存草稿，等待试算" : "已自动保存")}</span>` : ""}</span><button class="maturity-v1-button is-primary" type="button" data-maturity-tab="${primaryTab}">${escapeHtml(primaryLabel)}</button>`;
     }
+    if (isolated() && model.activeTab === "report") {
+      const generate = slot.querySelector('[data-maturity-action="generate-report"]');
+      if (generate) {
+        if (immutable(detail) || detail.project.temporaryTrial) generate.remove();
+        else {
+          generate.textContent = model.reportGenerating ? "处理中…" : "预览并确认正式版";
+          generate.insertAdjacentHTML("beforebegin", '<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="html">导出草稿 HTML</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="markdown">草稿 MD</button>');
+        }
+      }
+    }
+    if (isolated() && model.activeTab === "scoring" && fixedOriginal(detail))
+      slot.insertAdjacentHTML("beforeend", '<button class="maturity-v1-button is-primary" type="button" data-maturity-action="trial">创建临时试用副本</button>');
     slot.hidden = false;
     if (!slot.dataset.maturityBound) {
       slot.addEventListener("click", handleClick);
@@ -6773,6 +7439,7 @@
 
   function render() {
     if (!model.root) return;
+    closeDepartedDialog();
     clearDeleteModalInertBoundary();
     const previousScrollTop = model.root.scrollTop;
     const renderContext = `${model.route}|${model.activeTab}`;
@@ -6786,12 +7453,37 @@
       return;
     }
     const detail = activeDetail();
+    if (isolated() && detail?.project.resumePending) {
+      model.root.innerHTML = renderLegacyAssessment(detail);
+      syncMaturityShellHeader(detail);
+      return;
+    }
+    if (detail?.project.snapshotMissing) {
+      model.root.innerHTML = originalRecords.has(detail) ? renderOriginalRecord(detail)
+        : '<div class="maturity-v1-empty" role="alert">原评估依据缺失，记录已保留。请找回原快照。</div>';
+      syncMaturityShellHeader(detail);
+      return;
+    }
+    if (detail?.project.status === "draft") {
+      if (!model.createOpen) { openCreateWizard(detail); return; }
+      model.root.innerHTML = renderCreateWizard();
+      return;
+    }
+    if (detail?.project.status === "template_configuring" && !["overview", "template"].includes(model.activeTab)) model.activeTab = "template";
     if (detail) rememberProjectTab(model.activeTab, detail.project.id);
     model.root.innerHTML = detail ? renderProject(detail) : renderProjectList();
+    if (!detail && activeProjectId()) model.root.insertAdjacentHTML("afterbegin", '<p role="alert">原项目已失效，请重新选择。</p>');
+    if (detail && immutable(detail)) {
+      model.root.querySelectorAll('[data-maturity-action="request-score-unlock"], [data-maturity-action="edit-project-info"], [data-maturity-action="edit-report-section"], [data-maturity-action="trigger-score-import"], [data-maturity-roadmap-field], [data-maturity-report-v2-field]').forEach((el) => { el.disabled = true; });
+      model.root.querySelectorAll("[data-maturity-report-v2-preview-field]").forEach((el) => el.setAttribute("contenteditable", "false"));
+    }
     const deleteLayer = model.root.querySelector("[data-maturity-delete-layer], [data-maturity-template-delete-layer]");
     if (deleteLayer) applyDeleteModalInertBoundary(deleteLayer);
     bindTemplateMindmapInputSurface();
+    const renderedRoot = model.root;
+    const stillMounted = () => model.root === renderedRoot && detail === activeDetail();
     window.requestAnimationFrame(() => {
+      if (!stillMounted()) return;
       syncMaturityShellHeader(detail);
       syncFixedScoreContextPosition();
       if (detail) drawMaturityRadar(detail);
@@ -6800,14 +7492,14 @@
         if (positionTemplateMindmapViewport(detail, rootSelection)) model.templateMindmapPendingCenter = false;
       }
     });
-    window.setTimeout(() => syncMaturityShellHeader(detail), 0);
+    window.setTimeout(() => { if (stillMounted()) syncMaturityShellHeader(detail); }, 0);
     model.lastRenderContext = renderContext;
     restoreRenderPosition(preservedPosition);
     if (!detail && model.createOpen) {
       model.root.scrollTop = previousScrollTop;
       window.setTimeout(() => {
         const modal = model.root?.querySelector(".maturity-v2-create-workspace");
-        if (!modal?.contains(document.activeElement)) (modal.querySelector("input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)") || modal)?.focus?.();
+        if (modal && stillMounted() && !modal.contains(document.activeElement)) (modal.querySelector("input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)") || modal)?.focus?.();
       }, 0);
     }
   }
@@ -6832,7 +7524,7 @@
         const detail = activeDetail();
         if (detail && FORMAL_RESULT_TAB_IDS.has(model.activeTab) && !formalAssessmentReady(detail)) model.activeTab = "review";
         render();
-        scheduleHydratedWorkspaceRefresh(workspace);
+        if (!isolated()) scheduleHydratedWorkspaceRefresh(workspace);
         return workspace;
       } catch (error) {
         model.loading = false;
@@ -6866,6 +7558,8 @@
   async function refreshHydratedAssessments() {
     const candidates = Object.values(model.details).filter((detail) => (
       detail?.project?.id
+      && !LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)
+      && !immutable(detail)
       && detail.locallyStored
       && !detail.project.templateWorkspace
       && detail.project.status !== "template_configuring"
@@ -6882,12 +7576,6 @@
         const result = await requestMaturityCalculation(detail);
         if (!requestIsCurrent()) return;
         applyCalculatedResult(detail, result);
-        if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status) && !formalAssessmentReady(detail)) {
-          detail.project.status = "score_review";
-          detail.project.readOnly = false;
-          detail.report = null;
-          detail.reportNarrativeDirty = true;
-        }
         persistDetail(detail);
       } catch (error) {
         if (!requestIsCurrent()) return;
@@ -7077,11 +7765,16 @@
     const targetRate = model.root.querySelector(".maturity-v2-target-rate");
     if (targetRate) targetRate.innerHTML = `<span>目标达成率</span><strong>${pointResult?.targetAchievementRate == null ? "待计算" : `${Number(pointResult.targetAchievementRate).toFixed(1)}%`}</strong><small>当前指数 ÷ 目标指数，上限 100%</small>`;
     const saveState = model.root.querySelector(".maturity-v3-score-footer > small");
-    if (saveState) saveState.textContent = detail.localSaveState === "error" ? "保存失败，请重试" : "已保存";
+    if (saveState) saveState.textContent = isolatedSaveMessage(detail) || (detail.localSaveState === "error" ? "保存失败，请重试" : "已保存");
     syncMaturityShellHeader(detail);
   }
 
   async function calculateDetail(detail = activeDetail(), { silent = false } = {}) {
+    if (detail?.project.snapshotMissing) return null;
+    if (isolated()) {
+      try { await flushWrites(detail); return detail?.result; }
+      catch (error) { showToast(error.message, "error"); return null; }
+    }
     if (!detail) return null;
     if (model.calculating) return model.calculationPromise;
     model.calculating = true;
@@ -7124,6 +7817,7 @@
   }
 
   function scheduleCalculation(detail = activeDetail()) {
+    if (isolated()) return;
     window.clearTimeout(model.calculationTimer);
     model.calculationTimer = window.setTimeout(() => {
       if (model.calculating) {
@@ -7154,6 +7848,8 @@
       if (!text(model.createDraft[field]).trim()) errors[field] = message;
       return errors;
     }, {});
+    if (model.createDraft.plannedStartDate && model.createDraft.plannedEndDate && model.createDraft.plannedStartDate > model.createDraft.plannedEndDate)
+      model.createErrors.plannedEndDate = "结束日期不能早于开始日期";
     return Object.keys(model.createErrors).length === 0;
   }
 
@@ -7177,13 +7873,16 @@
           assessors: list(project.assessors).join("、"),
           note: project.note || "",
           templateType: project.templateType || "",
-          templateLibraryId: project.templateLibraryId || "",
+          templateLibraryId: project.templateLibraryId || "", source: project.selectedSource, intent: project.intent,
+          previousProjectId: project.previousProjectId, previousRevision: project.previousRevision,
         }
       : emptyCreateDraft();
     if (!detail && libraryTemplate?.id) {
       model.createStep = 1;
       model.createDraft.templateType = libraryTemplate.type === "base" ? "base" : "custom";
       model.createDraft.templateLibraryId = libraryTemplate.id;
+      model.createDraft.source = sourceFor(libraryTemplate.id);
+      model.createDraft.intent = "direct";
     }
     render();
   }
@@ -7256,8 +7955,9 @@
     return Object.keys(model.projectInfoErrors).length === 0;
   }
 
-  function saveProjectInfo(detail) {
-    if (!detail?.project || model.projectInfoEditId !== detail.project.id) return;
+  async function saveProjectInfo(detail) {
+    if (!detail?.project || immutable(detail) || model.projectInfoEditId !== detail.project.id
+        || model.savingProjectInfo === model.projectInfoDraft) return;
     if (!readProjectInfoEditor()) {
       render();
       window.setTimeout(() => model.root?.querySelector('[aria-invalid="true"]')?.focus(), 0);
@@ -7287,40 +7987,91 @@
       showToast("项目信息没有变化", "info");
       return;
     }
-    const previousDetail = clone(detail);
-    Object.keys(fieldLabels).forEach((field) => { detail.project[field] = clone(nextValues[field]); });
-    if (detail.project.templateType === "custom" && !detail.project.templateWorkspace) {
-      detail.template.name = standardProjectTemplateName(detail.project.name);
-      detail.project.templateName = detail.template.name;
+    if (isolated()) {
+      const changed = changedFields.map((field) => fieldLabels[field]).join("、");
+      if (!window.confirm("将更新" + changed + "。请确认仍为同一评估对象。既有报告将保留在历史中。")) return;
+      return submit(detail, "save", { project: nextValues, sameOrganization: true });
     }
-    detail.project.customerContextSnapshot = {
-      ...(detail.project.customerContextSnapshot || {}),
+    const locked = LOCKED_ASSESSMENT_STATUSES.has(detail.project.status);
+    const candidate = clone(detail);
+    const project = candidate.project;
+    Object.assign(project, nextValues);
+    if (!locked && project.templateType === "custom" && !project.templateWorkspace) {
+      candidate.template.name = standardProjectTemplateName(project.name);
+      project.templateName = candidate.template.name;
+    }
+    project.customerContextSnapshot = {
+      ...(project.customerContextSnapshot || {}),
       organization: draft.organization,
       industry: draft.industry,
       companySize: draft.companySize,
       customerCharacteristics: draft.customerCharacteristics,
       constraints: draft.constraints,
     };
-    appendProjectHistory(detail, "PROJECT_INFO_UPDATED", "更新项目信息", `已修改：${changedFields.map((field) => fieldLabels[field]).join("、")}`);
-    model.projectHistoryPage = 0;
-    if (!touchDetail(detail, { invalidateResult: true, invalidateReport: true })) {
-      Object.keys(detail).forEach((key) => delete detail[key]);
-      Object.assign(detail, previousDetail, { localSaveState: "error" });
+    appendProjectHistory(candidate, "PROJECT_INFO_UPDATED", "更新项目信息", `已修改：${changedFields.map((field) => fieldLabels[field]).join("、")}`);
+    if (locked) {
+      // The local store may be the only copy of the locked assessment. Do
+      // not publish an intermediate record while validating the correction.
+      const route = model.route;
+      const root = model.root;
+      const original = detail.result?.calculationRun;
+      const revision = detail.calculationRevision;
+      const isCurrent = () => model.route === route && model.root === root && model.projectInfoDraft === draft
+        && model.details[project.id] === detail && model.projectInfoEditId === project.id;
+      model.savingProjectInfo = draft;
       render();
-      showToast("项目信息未保存，请检查本地存储空间后重试", "error");
+      try {
+        if (!original?.inputHash || !project.templateSnapshotId || project.templateSnapshotId !== candidate.template?.snapshotId
+            || !list(candidate.template.scoreItems).length || !formalAssessmentReady(detail)) {
+          throw new Error("原评估快照不完整，请先找回原始依据。");
+        }
+        const stored = localProjectVersions.get(project.id);
+        if (!projectStorageMatches(safeStore(), project.id, stored)) throw new Error(localStoreFailureMessage("项目信息"));
+        const result = await requestMaturityCalculation(candidate);
+        if (!isCurrent()) return false;
+        const run = result.calculationRun;
+        if (revision !== detail.calculationRevision || project.status !== detail.project.status
+            || original !== detail.result?.calculationRun || stored !== localProjectVersions.get(project.id)
+            || !projectStorageMatches(safeStore(), project.id, stored)) throw new Error("项目已变化，请重新载入并核对。");
+        if (!run?.resultHash || run.inputHash !== original.inputHash || run.templateSnapshotId !== project.templateSnapshotId
+            || !formalAssessmentReady({ ...candidate, result })) throw new Error("无法核实原评估的版本和评分输入。");
+        applyCalculatedResult(candidate, result);
+        candidate.calculationRevision = Number(revision || 0) + 1;
+        project.updatedAt = nowLabel();
+        if (candidate.report || reportPreviouslyGenerated(candidate)) candidate.reportNarrativeDirty = true;
+      } catch (error) {
+        if (isCurrent()) {
+          model.savingProjectInfo = null;
+          showToast("项目信息未保存，原记录已保留。" + error.message, "error");
+        }
+        return false;
+      } finally {
+        if (model.savingProjectInfo === draft) model.savingProjectInfo = null;
+      }
+    }
+    const saved = locked ? persistDetail(candidate) : touchDetail(candidate, { invalidateResult: true, invalidateReport: true });
+    if (!saved) {
+      detail.localSaveState = "error";
+      showToast(localStoreFailureMessage("项目信息"), "error");
       return false;
     }
+    Object.assign(detail, candidate);
+    model.projectHistoryPage = 0;
     model.projectInfoEditId = "";
     model.projectInfoDraft = {};
     model.projectInfoErrors = {};
-    render();
-    showToast("项目信息已保存，评估结果正在同步更新", "success");
-    scheduleCalculation(detail);
+    showToast(locked ? (detail.reportNarrativeDirty ? "项目信息已保存，原报告已保留，请更新报告。" : "项目信息已保存，评分仍已锁定。")
+      : "项目信息已保存，评估结果正在同步更新", "success");
+    if (!locked) scheduleCalculation(detail);
     return true;
   }
 
   function saveCreateDraft() {
     const draft = model.createDraft;
+    if (isolated()) return createIsolated("draft", {
+      project: { ...draft, draftStep: model.createStep }, source: draft.source, intent: draft.intent,
+      previousProjectId: draft.previousProjectId, previousRevision: draft.previousRevision,
+    });
     const projectId = model.createDraftProjectId || uid("demo-project");
     const previousDetail = model.details[projectId] || null;
     const existing = previousDetail || {};
@@ -7385,6 +8136,9 @@
       showToast("基础模板尚未加载，暂时无法新增模板", "error");
       return;
     }
+    if (isolated()) return createIsolated("workspace", {
+      source: sourceFor(baseTemplate.id), project: { name: nextStandaloneTemplateName(sourceTemplate?.name) },
+    });
     const workspaceId = uid("template-workspace");
     const copied = Boolean(sourceTemplate);
     const templateName = nextStandaloneTemplateName(copied ? (sourceRecord ? displayTemplateLibraryName(sourceRecord) : baseTemplate.name) : "");
@@ -7487,8 +8241,22 @@
       render();
       return;
     }
+    if (isolated()) {
+      if (!draft.source || draft.source.id !== draft.templateLibraryId) {
+        model.createErrors = { templateType: "所选来源已失效，请重新选择模板。" };
+        model.createStep = 2;
+        return render();
+      }
+      return createIsolated("create", { project: draft, intent: draft.intent, source: draft.source,
+        previousProjectId: draft.previousProjectId, previousRevision: draft.previousRevision });
+    }
     const projectId = model.createDraftProjectId || uid("demo-project");
     const libraryTemplate = templateLibraryRecords().find((item) => item.template.id === draft.templateLibraryId)?.template;
+    if (!libraryTemplate && draft.templateType === "custom") {
+      model.createErrors = { templateType: "原来源已失效，请重新选择。" };
+      model.createStep = 2;
+      return render();
+    }
     const baseTemplate = clone(libraryTemplate || model.workspace.template);
     const isCustom = draft.templateType === "custom";
     const template = isCustom
@@ -7596,6 +8364,10 @@
   }
 
   function cloneAsCustom(detail) {
+    if (isolated()) return createStandaloneTemplateWorkspace(detail.template);
+    if (immutable(detail) || detail.project.readOnly || detail.project.hasInput || detail.report || detail.scoreEntries.some(entryIsStarted)) {
+      return showToast("已有输入或锁定结果，请从模板管理另建副本。", "info");
+    }
     detail.template = refreshCustomTemplateRubrics({
       ...clone(detail.template),
       id: uid("custom-template"),
@@ -8638,6 +9410,12 @@
     if (!selected) return;
     model.templateContextMenu = null;
     if (selected.type === "TEMPLATE") return;
+    if (isolated() && selected.type === "L2") {
+      const children = detail.template.focuses.filter((item) => item.capabilityId === selected.id);
+      const points = detail.template.scoreItems.filter((item) => item.capabilityId === selected.id);
+      if (!window.confirm("本次从候选范围移除 1 个 L2、" + children.length + " 个关注点、" + points.length
+          + " 个评估点。原模板和已有评分不变。确认移除？")) return;
+    }
     if (selected.type === "DRAFT") {
       detail.template.looseNodes = list(detail.template.looseNodes).filter((item) => item.id !== selected.id);
       model.selectedTemplateNodeType = "";
@@ -8720,6 +9498,10 @@
       : standardProjectTemplateName(detail.project.name);
     detail.project.templateName = detail.template.name;
     if (detail.project.templateWorkspace) detail.project.name = detail.template.name;
+    if (isolated()) {
+      if (detail.project.status !== "template_configuring") return;
+      return submit(detail, "activate", { template: clone(detail.template) }, detail.project.templateWorkspace ? "template" : "scoring");
+    }
     const validationContext = {
       projectId: text(detail.project.id),
       calculationRevision: Number(detail.calculationRevision || 0),
@@ -8795,14 +9577,42 @@
     return exportTemplateRecord(detail.template, detail);
   }
 
+  async function previewTemplateExchange(exchange) {
+    const inspect = async (confirmAllScopes) =>
+      unwrap(await window.sapdDataClient?.importMaturityTemplateExchange?.(exchange, { confirmAllScopes }));
+    let imported = await inspect(false);
+    let confirmAllScopes = false;
+    const errors = list(imported?.rowErrors);
+    const unresolved = errors.filter((issue) => issue.code === "legacy_scope");
+    if (unresolved.length && unresolved.length === errors.length) {
+      const rows = unresolved.map((issue) => issue.row).join("、");
+      confirmAllScopes = window.confirm("旧表第 " + rows + " 行没有记录作用域。确定将这些映射全部新建为 ALL？"
+        + "此操作无法还原原有作用域。取消后可在新版表中逐行补齐。");
+      if (!confirmAllScopes) return null;
+      imported = await inspect(true);
+    }
+    if (!imported?.ok) {
+      const problem = list(imported?.rowErrors).find((issue) => issue.code !== "legacy_scope") || errors[0];
+      throw new Error((problem?.row ? "第 " + problem.row + " 行 · " : "") + (problem?.message || "导入模板校验未通过"));
+    }
+    return { imported, confirmAllScopes };
+  }
+
   async function importTemplateToLibrary(file) {
     try {
       const exchange = await workbookExchange(file);
-      const response = await window.sapdDataClient?.importMaturityTemplateExchange?.(exchange);
-      const imported = unwrap(response);
-      if (!imported?.ok) throw new Error(list(imported?.rowErrors)[0]?.message || "导入模板校验未通过");
+      const preview = await previewTemplateExchange(exchange);
+      if (!preview) return;
+      const { imported, confirmAllScopes } = preview;
+      const duplicates = templateLibraryRecords().filter(({ template }) =>
+        template.name === imported.template.name || template.snapshotId === imported.template.snapshotId);
+      const conflicts = duplicates.length ? "已有同名或同结构版本 " + duplicates.length + " 个，将另存且不覆盖。\n" : "";
+      if (!window.confirm(conflicts + "新增独立模板草稿「" + imported.template.name + "」 · " + imported.template.stats.scoreItems
+          + " 个评估点 · " + imported.template.scopes.length + " 个作用域。将使用通用判据和默认权重，不带入评分或原标识。")) return;
+      if (isolated()) return createIsolated("template_import", { exchange, confirmAllScopes });
       const store = safeStore();
-      store.templateLibrary = list(store.templateLibrary).filter((item) => (item?.template || item)?.id !== imported.template.id);
+      imported.template.id = uid("imported-template");
+      store.templateLibrary = list(store.templateLibrary);
       const hydratedTemplate = hydrateStandardTemplateDefinitions({ ...imported.template, name: standardCustomTemplateName(imported.template?.name), type: "custom" }, model.workspace?.template);
       store.templateLibrary.push({ template: compactTemplateForLocalStorage(hydratedTemplate), importedAt: nowLabel(), sourceTemplateType: imported.sourceTemplateType || "custom", librarySourceType: "XLSX_IMPORT" });
       store.templateImportBatches = list(store.templateImportBatches);
@@ -8816,6 +9626,13 @@
   }
 
   async function importTemplate(detail, file) {
+    if (detail.project.status !== "template_configuring" || detail.project.binding || detail.project.hasInput
+        || detail.project.readOnly || immutable(detail) || detail.result || list(detail.scoreEntries).some((entry) =>
+          entry.isApplicable === false || entry.note || entry.naReason || entry.evidenceSummary || entry.targetLevel ||
+          [entry.elements, entry.targetElements, entry.dimensionNotes, entry.targetDimensionNotes].some((values) => Object.values(values || {}).some(Boolean)))) {
+      showToast("已有评估依据或录入内容，请另建空白项目调整模板。", "error");
+      return;
+    }
     const importContext = {
       projectId: text(detail?.project?.id),
       calculationRevision: Number(detail?.calculationRevision || 0),
@@ -8828,22 +9645,27 @@
         || Number(detail.calculationRevision || 0) !== importContext.calculationRevision
         || text(detail.template?.snapshotId) !== importContext.templateSnapshotId
       ) throw new Error("导入期间项目已被修改，本次模板结果未应用，请重新选择文件");
-      const response = await window.sapdDataClient?.importMaturityTemplateExchange?.(exchange);
+      const preview = await previewTemplateExchange(exchange);
+      if (!preview) return;
       if (
         model.details[importContext.projectId] !== detail
         || Number(detail.calculationRevision || 0) !== importContext.calculationRevision
         || text(detail.template?.snapshotId) !== importContext.templateSnapshotId
       ) throw new Error("导入期间项目已被修改，本次模板结果未应用，请重新选择文件");
-      const imported = unwrap(response);
-      if (!imported?.ok) throw new Error(list(imported?.rowErrors)[0]?.message || "导入模板校验未通过");
+      const { imported } = preview;
+      if (activeDetail() !== detail || !window.confirm("替换当前候选范围 · 评估点 " + detail.template.scoreItems.length
+          + " → " + imported.template.scoreItems.length + " · " + imported.template.scopes.length
+          + " 个作用域。将使用通用判据和默认权重，校验保存后才可评分。")) return;
+      const candidate = { ...imported.template, id: detail.template.id, name: detail.template.name, type: "custom", status: "draft" };
+      if (isolated()) return submit(detail, "candidate", { template: candidate }, "template");
       const importedDetail = clone(detail);
-      importedDetail.template = hydrateStandardTemplateDefinitions({ ...imported.template, name: standardProjectTemplateName(detail.project.name), type: "custom", status: "validated" }, model.workspace?.template);
+      importedDetail.template = candidate;
       importedDetail.project.templateId = importedDetail.template.id || uid("custom-template");
       importedDetail.project.templateName = importedDetail.template.name;
       importedDetail.project.templateType = "custom";
       importedDetail.project.templateSnapshotId = importedDetail.template.snapshotId;
-      importedDetail.project.status = "scoring";
-      importedDetail.scoreEntries = createBlankEntries(importedDetail.template);
+      importedDetail.project.status = "template_configuring";
+      importedDetail.scoreEntries = [];
       importedDetail.validation = imported.validation;
       importedDetail.exchangeBatches = list(importedDetail.exchangeBatches);
       importedDetail.exchangeBatches.push({ ...imported.batch, rowErrors: list(imported.rowErrors) });
@@ -8854,7 +9676,7 @@
       Object.keys(detail).forEach((key) => delete detail[key]);
       Object.assign(detail, importedDetail);
       render();
-      showToast("自定义模板结构已导入并通过后端校验", "success");
+      showToast("候选结构已导入，请核对并校验保存。", "success");
     } catch (error) {
       showToast(error?.message || "模板导入失败", "error");
     }
@@ -8862,6 +9684,12 @@
 
   async function exportScoreExchange(detail) {
     try {
+      if (isolated()) {
+        await flushWrites(detail);
+        const data = await command(detail, "score_export");
+        if (activeDetail() === detail) downloadBlob(workbookBlob(data.package), data.fileName, XLSX_MIME);
+        return;
+      }
       const response = await window.sapdDataClient?.exportMaturityScoreExchange?.({ project: detail.project, template: detail.template, scoreEntries: detail.scoreEntries });
       const exported = unwrap(response);
       if (!exported?.ok) throw new Error(list(exported?.validation?.errors)[0]?.message || "评分文件导出失败");
@@ -8876,61 +9704,189 @@
     }
   }
 
-  async function importScoreExchange(detail, file) {
-    const importContext = {
-      projectId: text(detail?.project?.id),
-      calculationRevision: Number(detail?.calculationRevision || 0),
-      templateSnapshotId: text(detail?.template?.snapshotId),
+  function scoreChangeText(before, after) {
+    const result = [];
+    const delta = (label, lhs, rhs) => {
+      if (lhs !== rhs) result.push(label + " " + (lhs || "空") + " → " + (rhs || "空"));
     };
-    try {
-      const exchange = await workbookExchange(file);
-      if (
-        model.details[importContext.projectId] !== detail
-        || Number(detail.calculationRevision || 0) !== importContext.calculationRevision
-        || text(detail.template?.snapshotId) !== importContext.templateSnapshotId
-      ) throw new Error("导入期间评分已被修改，本次文件结果未应用，请重新选择文件");
-      const response = await window.sapdDataClient?.importMaturityScoreExchange?.({ project: detail.project, template: detail.template, scoreEntries: detail.scoreEntries, exchange });
-      if (
-        model.details[importContext.projectId] !== detail
-        || Number(detail.calculationRevision || 0) !== importContext.calculationRevision
-        || text(detail.template?.snapshotId) !== importContext.templateSnapshotId
-      ) throw new Error("导入期间评分已被修改，本次文件结果未应用，请重新选择文件");
-      const imported = unwrap(response);
-      const importedDetail = clone(detail);
-      importedDetail.exchangeBatches = list(importedDetail.exchangeBatches);
-      if (imported?.batch) importedDetail.exchangeBatches.push({ ...imported.batch, rowErrors: list(imported.rowErrors) });
-      importedDetail.scoreImportIssues = list(imported?.rowErrors);
-      if (!imported?.ok && !list(imported?.scoreEntries).length) {
-        importedDetail.scoreImportNotice = { tone: "error", message: list(imported?.rowErrors)[0]?.message || "评分文件导入失败" };
-        if (persistDetail(importedDetail)) Object.assign(detail, importedDetail);
-        else detail.localSaveState = "error";
-        render();
-        showToast(list(imported?.rowErrors)[0]?.message || "评分文件导入失败", "error");
-        return;
-      }
-      importedDetail.scoreEntries = normalizeScoreEntries(list(imported.scoreEntries));
-      const successes = Number(imported.batch?.successCount || 0);
-      const failures = Number(imported.batch?.failureCount || 0);
-      const templateLabel = importedDetail.template?.type === "base" ? "标准模板" : "自定义模板";
-      const successMessage = failures ? `${templateLabel}评分文件已导入 ${successes} 个评估点，${failures} 行需要修正` : `${templateLabel}评分文件上传成功，已导入 ${successes} 个评估点`;
-      importedDetail.scoreImportNotice = { tone: failures ? "info" : "success", message: successMessage };
-      appendProjectHistory(
-        importedDetail,
-        "SCORE_FILE_IMPORTED",
-        failures ? "上传评分文件（部分成功）" : "上传评分文件",
-        `${file?.name || "评分文件"} · 成功导入 ${successes} 个评估点${failures ? `，${failures} 行需要修正` : ""}`,
-      );
-      if (!touchDetail(importedDetail, { invalidateResult: true, invalidateReport: true })) {
-        detail.localSaveState = "error";
-        throw new Error("评分导入结果未保存，请检查本地存储空间后重试");
-      }
-      Object.keys(detail).forEach((key) => delete detail[key]);
-      Object.assign(detail, importedDetail);
-      await calculateDetail(detail, { silent: true });
-      showToast(successMessage, failures ? "info" : "success");
-    } catch (error) {
-      showToast(error?.message || "评分文件导入失败", "error");
+    delta("适用性", before.isApplicable ? "适用" : "不适用", after.isApplicable ? "适用" : "不适用");
+    for (const [key, label] of DIMENSIONS) {
+      delta("当前" + label, before.elements[key], after.elements[key]);
+      delta("当前" + label + "说明", before.dimensionNotes[key], after.dimensionNotes[key]);
+      delta("目标" + label, before.targetElements[key], after.targetElements[key]);
+      delta("目标" + label + "说明", before.targetDimensionNotes[key], after.targetDimensionNotes[key]);
     }
+    delta("备注", before.note, after.note);
+    delta("不适用原因", before.naReason, after.naReason);
+    return result.join("，");
+  }
+
+  // The shell and the workbench may repaint the same route while a file is being
+  // checked. Keep the native modal outside either replaceable subtree.
+  function mountMaturityDialog(dialog, detail) {
+    model.exchangeDialog?.dialog.close();
+    const session = { dialog, detail, route: normalizedRoute(), tab: model.activeTab };
+    model.exchangeDialog = session;
+    (document.body || model.root).append(dialog);
+    dialog.addEventListener("close", () => {
+      if (model.exchangeDialog === session) model.exchangeDialog = null;
+      dialog.remove();
+    }, { once: true });
+  }
+
+  function closeDepartedDialog() {
+    const session = model.exchangeDialog;
+    if (session && (!model.root || session.route !== normalizedRoute() || session.tab !== model.activeTab ||
+        activeDetail() !== session.detail)) session.dialog.close();
+  }
+
+  function scoreImportButton(previous) {
+    if (previous?.isConnected) return previous;
+    const selector = '[data-maturity-action="trigger-score-import"]';
+    return model.root?.querySelector(selector) || document.querySelector("#maturityShellHeaderActions " + selector);
+  }
+
+  async function scorePreview(detail, file) {
+    if (!canScore(detail)) return;
+    const returnFocus = model.importTrigger;
+    const route = normalizedRoute();
+    const dialog = document.createElement("dialog");
+    dialog.className = "maturity-v43-exchange";
+    dialog.setAttribute("aria-labelledby", "maturityExchangeTitle");
+    dialog.innerHTML = `<header><h3 id="maturityExchangeTitle">核对评分文件</h3>
+      <button type="button" class="maturity-v1-button is-secondary" data-cancel>取消</button></header>
+      <p>${escapeHtml(file.name)} → ${escapeHtml(detail.project.name)} · ${escapeHtml(detail.template.name)}</p>
+      <div class="maturity-v43-filter"><label><input type="checkbox" data-partial />仅导入已填写的行</label>
+        <label>有歧义的其他说明 <select data-notes><option value="keep">维持原字段</option>
+          <option value="replace">替换为非空文件文字</option><option value="clear">清空目标字段</option>
+        </select></label><button type="button" class="maturity-v1-button is-secondary" data-switch>切换文件</button></div>
+      <p role="status" aria-live="polite"></p><div class="maturity-v43-differences" tabindex="0"></div>
+      <footer><label><input type="checkbox" data-verify />来源未核实，我已核对目标项目和差异</label>
+      <button type="button" class="maturity-v1-button is-primary" data-commit disabled>确认导入有效变更</button></footer>`;
+    mountMaturityDialog(dialog, detail);
+    const get = (selector) => dialog.querySelector(selector);
+    const commit = get("[data-commit]");
+    const verify = get("[data-verify]");
+    const status = get('[role="status"]');
+    const table = get(".maturity-v43-differences");
+    let turn = 0, preview, exchange, revision, requestId, writing = false;
+    const existing = () => model.root && dialog.isConnected && dialog.open !== false && normalizedRoute() === route && activeDetail() === detail;
+    const currentRevision = () => [detail.project.revision, detail.calculationRevision, detail.project.binding].join("/");
+    const options = () => ({ exchange, partial: get("[data-partial]").checked, notePolicy: get("[data-notes]").value });
+    const update = () => { commit.disabled = writing || !preview?.ok || !preview?.batch?.changedCount
+        || (!preview.batch.sourceVerified && !verify.checked); };
+    const cancel = () => { if (!writing) dialog.close(); };
+    dialog.addEventListener("close", () => {
+      if (model.root && !model.exchangeDialog && activeDetail() === detail && normalizedRoute() === route)
+        scoreImportButton(returnFocus)?.focus();
+    }, { once: true });
+    dialog.addEventListener("cancel", (event) => { if (writing) event.preventDefault(); });
+    get("[data-cancel]").onclick = cancel;
+    get("[data-switch]").onclick = () => {
+      if (writing) return;
+      cancel();
+      scoreImportButton(returnFocus)?.click();
+    };
+    dialog.showModal();
+    async function refresh() {
+      const token = ++turn;
+      preview = null;
+      requestId = uid("score-upload");
+      verify.checked = false;
+      update();
+      status.textContent = "正在核对文件，尚未写入。";
+      table.textContent = "";
+      try {
+        await flushWrites(detail);
+        revision = currentRevision();
+        exchange ||= await workbookExchange(file);
+        if (!existing() || turn !== token) return;
+        let receipt;
+        try {
+          receipt = isolated() ? await command(detail, "score_import", options())
+            : unwrap(await window.sapdDataClient.importMaturityScoreExchange({ project: detail.project, template: detail.template,
+              scoreEntries: detail.scoreEntries, ...options() }));
+        } catch (error) {
+          if (!error.receipt?.batch) throw error;
+          receipt = error.receipt;
+        }
+        if (!existing() || turn !== token) return;
+        if (revision !== currentRevision()) throw new Error("项目已变化，请重新预览。");
+        preview = receipt;
+        const batch = preview.batch || {};
+        verify.parentElement.hidden = Boolean(batch.sourceVerified);
+        status.textContent = `有效 ${batch.successCount || 0} · 变化 ${batch.changedCount || 0} · 错误 ${batch.failureCount || 0} · 跳过 ${batch.skippedCount || 0} · 实际写入 0`
+          + (batch.sourceVerified ? " · 已核对导出登记" : " · 来源未核实");
+        if (batch.fileTemplateName && batch.fileTemplateName !== batch.templateName)
+          status.textContent += " · 旧名 " + batch.fileTemplateName + " → " + batch.templateName;
+        table.innerHTML = list(preview.rowErrors).map((error) => `<p role="alert">第 ${Number(error.row || 0)} 行 · ${escapeHtml(error.message)}</p>`).join("")
+          + list(preview.noteChecks).map((note) => `<p>第 ${note.row} 行 · 核对${note.field === "naReason" ? "不适用原因" : "备注"} · 原备注 ${escapeHtml(note.note || "空")}，原原因 ${escapeHtml(note.naReason || "空")}，文件 ${escapeHtml(note.fileText || "空")}</p>`).join("")
+          + list(preview.changes).map((change) => `<article><strong>第 ${change.row} 行 · ${escapeHtml(change.path)}${change.manual ? " · 含手动调整" : ""}</strong><p>${escapeHtml(scoreChangeText(change.before, change.after))}</p></article>`).join("");
+        if (!table.textContent) table.textContent = "没有可提交的变更。原评分和原有问题保持不变。";
+        update();
+      } catch (error) {
+        if (existing() && turn === token) status.textContent = error.message || "文件核对失败，未写入。";
+      }
+    }
+    get("[data-partial]").onchange = refresh;
+    get("[data-notes]").onchange = refresh;
+    verify.onchange = update;
+    commit.onclick = async () => {
+      if (commit.disabled || writing || !existing()) return;
+      writing = true;
+      dialog.querySelectorAll("input, select, button").forEach((el) => el.disabled = true);
+      try {
+        await flushWrites(detail);
+        if (!existing() || revision !== currentRevision()) throw new Error("项目已变化，请取消后重新预览。");
+        if (isolated()) {
+          const response = await command(detail, "score_import", { ...options(), requestId, confirm: true,
+            confirmSource: verify.checked, preview: preview.preview });
+          if (!existing() || !replaceDetail(detail, response.detail)) return;
+        } else {
+          await applyLegacyImport(detail, file, preview);
+        }
+        const failures = Number(preview.batch.failureCount || 0);
+        const written = Number(preview.batch.changedCount || 0);
+        const message = "实际写入 " + written + " 个评估点" + (failures ? "，待修正 " + failures + " 行" : "");
+        detail.scoreImportNotice = { tone: failures ? "info" : "success", message };
+        dialog.close();
+        render();
+        showToast(message, failures ? "info" : "success");
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        writing = false;
+        dialog.querySelectorAll("input, select, button").forEach((el) => el.disabled = false);
+        update();
+      }
+    };
+    await refresh();
+  }
+
+  async function importScoreExchange(detail, file) {
+    if (!canScore(detail)) return;
+    await scorePreview(detail, file);
+  }
+
+  async function applyLegacyImport(detail, file, imported) {
+    if (!imported?.ok || !imported.batch?.changedCount) throw new Error("没有可导入的变更。");
+    const importedDetail = clone(detail);
+    importedDetail.exchangeBatches = list(importedDetail.exchangeBatches);
+    importedDetail.exchangeBatches.push({ ...imported.batch, written: imported.batch.changedCount, rowErrors: list(imported.rowErrors) });
+    importedDetail.scoreImportIssues = list(imported.rowErrors);
+    importedDetail.scoreEntries = normalizeScoreEntries(list(imported.scoreEntries));
+    const successes = Number(imported.batch.changedCount);
+    const failures = Number(imported.batch.failureCount);
+    const message = failures ? `实际写入 ${successes} 个评估点，待修正 ${failures} 行` : `评分文件上传成功，实际写入 ${successes} 个评估点`;
+    importedDetail.scoreImportNotice = { tone: failures ? "info" : "success", message };
+    appendProjectHistory(importedDetail, "SCORE_FILE_IMPORTED", "上传评分文件", file.name + " · " + message);
+    if (!touchDetail(importedDetail, { invalidateResult: true, invalidateReport: true })) {
+      detail.localSaveState = "error";
+      throw new Error("评分导入结果未保存，请检查本地存储空间后重试");
+    }
+    Object.keys(detail).forEach((key) => delete detail[key]);
+    Object.assign(detail, importedDetail);
+    await calculateDetail(detail, { silent: true });
   }
 
   const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -8977,6 +9933,8 @@
   }
 
   async function generateReport(detail) {
+    if (immutable(detail)) return;
+    if (isolated()) return publishReport(detail, "formal");
     if (!detail || model.reportGenerating) return;
     // A persisted result can predate the current seed/template payload. Build
     // the report from the live project, template and score entries when the
@@ -9092,6 +10050,8 @@
   }
 
   async function downloadReport(detail, format) {
+    if (isolated()) return readReport(detail, format);
+    if (detail?.reportNarrativeDirty) return showToast("报告待更新，请重新生成后再导出。", "info");
     const report = detail?.report;
     if (!report) return;
     if (!reportExportReady(report)) {
@@ -9133,21 +10093,25 @@
     const format = model.reportDownloadFormat === "markdown" ? "markdown" : "html";
     model.reportDownloadProjectId = "";
     render();
-    if (!reportExportReady(detail.report)) await generateReport(detail);
+    if (!reportExportReady(detail.report) || !reportMatchesCurrentAssessment(detail, detail.report) || detail.reportNarrativeDirty) {
+      model.activeTab = "report";
+      render();
+      return showToast(detail.reportDiagnostic || "没有可下载的当前正式版，请核对报告和文字。", "info");
+    }
     if (!reportExportReady(detail.report)) return;
     await downloadReport(detail, format);
   }
 
   function updateScoreEntry(detail, itemId, changes, { rerender = true } = {}) {
-    if (!detail || detail.project.readOnly) return;
-    if (["score_review", "completed"].includes(detail.project.status)) detail.project.status = "scoring";
+    if (!canScore(detail)) return;
+    if (detail.project.status === "score_review") detail.project.status = "scoring";
     const entry = scoreEntry(detail, itemId);
-    detail.scoreImportIssues = list(detail.scoreImportIssues).filter((issue) => text(issue?.itemInstanceId) !== text(itemId));
+    if (!isolated()) detail.scoreImportIssues = list(detail.scoreImportIssues).filter((issue) => text(issue?.itemInstanceId) !== text(itemId));
     Object.assign(entry, changes);
-    if (Object.prototype.hasOwnProperty.call(changes, "elements") || Object.prototype.hasOwnProperty.call(changes, "reviewElements")) {
+    if (Object.prototype.hasOwnProperty.call(changes, "elements") || Object.prototype.hasOwnProperty.call(changes, "dimensionNotes") || Object.prototype.hasOwnProperty.call(changes, "reviewElements")) {
       entry.l2CurrentIndividuallyAdjusted = true;
     }
-    if (Object.prototype.hasOwnProperty.call(changes, "targetElements") || Object.prototype.hasOwnProperty.call(changes, "targetLevel") || Object.prototype.hasOwnProperty.call(changes, "targetReason") || Object.prototype.hasOwnProperty.call(changes, "targetConfirmed")) {
+    if (Object.prototype.hasOwnProperty.call(changes, "targetElements") || Object.prototype.hasOwnProperty.call(changes, "targetDimensionNotes") || Object.prototype.hasOwnProperty.call(changes, "targetLevel") || Object.prototype.hasOwnProperty.call(changes, "targetReason") || Object.prototype.hasOwnProperty.call(changes, "targetConfirmed")) {
       entry.l2TargetIndividuallyAdjusted = true;
     }
     const scored = entryIsComplete(entry);
@@ -9215,6 +10179,12 @@
   }
 
   async function saveAndAdvanceScoreItem(detail, itemId) {
+    if (detail.project.readOnly) {
+      const items = activeTemplateData(detail.template).scoreItems;
+      const index = items.findIndex((item) => item.id === itemId);
+      if (index >= 0 && items[index + 1]) setScoringItem(detail, items[index + 1].id);
+      return render();
+    }
     window.clearTimeout(model.calculationTimer);
     flushScoreInspector(detail, itemId);
     if (model.calculating && model.calculationPromise) await model.calculationPromise;
@@ -9227,7 +10197,7 @@
     const selection = scoringSelection(detail);
     const scoreItems = selection.focuses.flatMap((candidate) => byTemplateOrder(selection.active.scoreItems.filter((item) => item.focusId === candidate.id)));
     const currentIndex = scoreItems.findIndex((item) => item.id === itemId);
-    const nextItem = scoreItems[currentIndex + 1] || scoreItems[0];
+    const nextItem = currentIndex >= 0 ? scoreItems[currentIndex + 1] : null;
     if (nextItem && scoringNavigationBlocked(detail, nextItem.id)) return;
     if (nextItem) setScoringItem(detail, nextItem.id);
     render();
@@ -9294,7 +10264,7 @@
         entry.elements = { ...(entry.elements || {}) };
         currentDimensions.forEach((dimension) => { entry.elements[dimension] = draft.current[dimension]; });
         entry.reviewElements = {};
-        entry.l2CurrentIndividuallyAdjusted = false;
+        if (currentDimensions.length === DIMENSIONS.length || !isolated()) entry.l2CurrentIndividuallyAdjusted = false;
       }
       if (currentNoteDimensions.length) {
         entry.dimensionNotes = { ...(entry.dimensionNotes || {}) };
@@ -9307,7 +10277,7 @@
       if (targetDimensions.length) {
         entry.targetElements = { ...(entry.targetElements || {}) };
         targetDimensions.forEach((dimension) => { entry.targetElements[dimension] = draft.target[dimension]; });
-        entry.l2TargetIndividuallyAdjusted = false;
+        if (targetDimensions.length === DIMENSIONS.length || !isolated()) entry.l2TargetIndividuallyAdjusted = false;
       }
       if (targetNoteDimensions.length) {
         entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}) };
@@ -9362,6 +10332,47 @@
     return ordered;
   }
 
+  async function saveIsolatedBatch(detail, selection, draft, dirty, advance = true) {
+    if (model.submitting || !canScore(detail)) return false;
+    const capability = selection.capability;
+    const items = capabilityScoreItems(detail, capability.id);
+    const key = capabilityL2BatchDraftKey(detail, capability.id);
+    const pending = model.capabilityL2BatchDraftDirty[key];
+    const validation = validateL2BatchDraftForSave(detail, capability, items, draft, dirty);
+    const policy = detail.batchPolicy?.[capability.id];
+    if (!policy?.allowed) { showToast(policy?.reason || "当前没有适用下级。", "error"); return false; }
+    if (!validation.ok) { showToast(validation.message, "error"); return false; }
+    const applicable = items.filter((item) => scoreEntry(detail, item.id).isApplicable !== false);
+    const locks = capabilityL2SideLockState(detail, items);
+    const edited = ["current", "target"].filter((side) => dirty[side]);
+    if (edited.some((side) => locks[side] && !capabilityL2UniformMode(detail, capability.id, side))) {
+      showToast("下级存在单独调整，请先核对并选择统一设置。", "error"); return false;
+    }
+    const preview = edited.map((side) => (side === "current" ? "当前" : "目标") + " · " +
+      [...dirty[side + "Dimensions"]].map((key) => DIMENSIONS.find(([id]) => id === key)[1] + " " + draft[side][key]).join("、") +
+      "，修改说明 " + dirty[side + "NoteDimensions"].size + " 项" + (locks[side] ? "，将覆盖已手调的对应维度" : "")).join("\n");
+    if (!window.confirm("将更新 " + applicable.length + " 个适用评估点，未选择的维度保留。\n" + preview)) return false;
+    try {
+      await flushWrites(detail);
+      if (detail.project.revision !== pending.revision || detail.project.binding !== pending.binding || activeDetail() !== detail)
+        throw new Error("评分或版本已变化，原草稿保留，请重新核对。");
+      const candidate = { ...detail, scoreEntries: clone(detail.scoreEntries) };
+      applyL2BatchDraftToChildren(candidate, capability.id, items, draft, dirty);
+      const ok = await submit(detail, "save", { scoreEntries: candidate.scoreEntries });
+      if (!ok) return false;
+      clearCapabilityL2BatchDraftDirty(detail, capability.id);
+      delete model.capabilityL2BatchDrafts[key];
+      delete model.capabilityL2UniformModes?.[key];
+      if (advance) {
+        const order = scoreDirectoryCapabilityOrder(detail, selection);
+        const next = order[order.findIndex((row) => row.id === capability.id) + 1];
+        if (next) setScoringHierarchy(detail, "L2", next.id);
+      }
+      render();
+      return true;
+    } catch (error) { showToast(error.message, "error"); return false; }
+  }
+
   function saveAndAdvanceL2Capability(detail, capabilityId) {
     if (!detail?.project?.id) return;
     const selection = scoringSelection(detail);
@@ -9374,6 +10385,13 @@
     const draft = capabilityL2BatchDraft(detail, capability, items);
     const dirty = capabilityL2BatchDirtyState(detail, capabilityId);
     const hasDraftChanges = dirty.current || dirty.target;
+    if (detail.project.readOnly || (isolated() && !hasDraftChanges)) {
+      const order = scoreDirectoryCapabilityOrder(detail, selection);
+      const next = order[order.findIndex((row) => row.id === capabilityId) + 1];
+      if (next) setScoringHierarchy(detail, "L2", next.id);
+      return render();
+    }
+    if (isolated() && hasDraftChanges) return saveIsolatedBatch(detail, selection, draft, dirty);
     const validation = validateL2BatchDraftForSave(detail, capability, items, draft, dirty);
     if (!validation.ok) {
       setL2ValidationError(detail, capability, validation.conflict, validation.message);
@@ -9424,7 +10442,7 @@
   }
 
   function commitL2DimensionDraft(detail, button) {
-    if (!detail || detail.project.readOnly || button.disabled) return;
+    if (!canScore(detail) || button.disabled || model.submitting) return;
     const selection = scoringSelection(detail);
     const capabilityId = text(button.dataset.capabilityId);
     const dimension = text(button.dataset.element);
@@ -9438,8 +10456,9 @@
     const items = capabilityScoreItems(detail, capabilityId);
     const draft = capabilityL2BatchDraft(detail, capability, items);
     const sideLocks = capabilityL2SideLockState(detail, items);
-    const uniform = capabilityL2UniformMode(detail, capabilityId, mode);
-    if (sideLocks[mode] && !uniform) {
+    const unlock = capabilityL2UniformMode(detail, capabilityId, mode);
+    const uniform = unlock && !isolated();
+    if (sideLocks[mode] && !unlock) {
       const sideLabel = mode === "target" ? "目标状态" : "当前状态";
       const lockMessage = `${text(capability.code || "当前 L2")} ${text(capability.name || "能力")} · ${sideLabel}已锁定：下级存在单独调整。请勾选“统一设置”后再整体修改。`;
       setL2ValidationError(detail, capability, null, lockMessage);
@@ -9493,7 +10512,7 @@
   }
 
   function commitScoreLevel(detail, button) {
-    if (!detail || detail.project.readOnly || button.disabled) return;
+    if (!canScore(detail) || button.disabled || model.submitting) return;
     if (button.dataset.maturityL2DimensionLevel !== undefined) {
       commitL2DimensionDraft(detail, button);
       return;
@@ -9540,7 +10559,7 @@
   }
 
   function updateFocusEntries(detail, focusId, updater, { scope = "FOCUS_BATCH" } = {}) {
-    if (!detail || detail.project.readOnly) return;
+    if (!canScore(detail)) return;
     if (["score_review", "completed"].includes(detail.project.status)) detail.project.status = "scoring";
     const scoreItems = list(detail.template?.scoreItems).filter((item) => item.focusId === focusId);
     scoreItems.forEach((item) => {
@@ -9559,7 +10578,7 @@
   }
 
   function updateCapabilityEntries(detail, capabilityId, updater, { scope = "CAPABILITY_BATCH" } = {}) {
-    if (!detail || detail.project.readOnly) return;
+    if (!canScore(detail)) return;
     if (["score_review", "completed"].includes(detail.project.status)) detail.project.status = "scoring";
     const updatesApplicability = scope === "CAPABILITY_APPLICABILITY";
     let changed = false;
@@ -9614,8 +10633,35 @@
     }
     const items = capabilityScoreItems(detail, capabilityId);
     const hasValues = capabilityL2SideHasValue(detail, capabilityId, items, kind);
+    if (isolated() && hasValues && !window.confirm("仅清空本侧 " + items.filter((i) => scoreEntry(detail, i.id).isApplicable !== false).length + " 个适用下级的评分和维度说明。保留另一侧、证据、备注及不适用记录。")) return;
     if (!hasValues) {
       showToast(`当前 L2 没有可清空的${kind === "target" ? "目标状态" : "当前评分"}`, "info");
+      return;
+    }
+    if (isolated()) {
+      if (model.submitting || !canScore(detail)) return;
+      const cloneEntries = clone(detail.scoreEntries);
+      const selectedIds = new Set(items.map((item) => item.id));
+      for (const entry of cloneEntries) {
+        if (!selectedIds.has(entry.scoreItemId) || entry.isApplicable === false) continue;
+        if (kind === "current") {
+          Object.assign(entry, { elements: {}, reviewElements: {}, dimensionNotes: {}, l2CurrentIndividuallyAdjusted: false });
+        } else {
+          Object.assign(entry, { targetElements: {}, targetDimensionNotes: {}, targetLevel: "", targetReason: "",
+            targetConfirmed: false, l2TargetIndividuallyAdjusted: false });
+        }
+      }
+      const pending = model.capabilityL2BatchDraftDirty?.[capabilityL2BatchDraftKey(detail, capabilityId)];
+      if (pending && pending.revision !== detail.project.revision)
+        return showToast("草稿版本已变化，请先核对后再清空。", "error");
+      submit(detail, "save", { scoreEntries: cloneEntries }).then((saved) => {
+        if (!saved) return;
+        clearCapabilityL2DraftSide(detail, capabilityId, kind);
+        if (pending) pending.revision = detail.project.revision;
+        setCapabilityL2UniformMode(detail, capabilityId, kind, false);
+        clearL2ValidationError(capabilityId);
+        if (activeDetail() === detail) render();
+      });
       return;
     }
     // Clearing one side updates the shared entry timestamp/scope. Promote the
@@ -9650,6 +10696,7 @@
       } else {
         entry.elements = {};
         entry.reviewElements = {};
+        entry.dimensionNotes = {};
         entry.l2CurrentIndividuallyAdjusted = false;
       }
     }, { scope });
@@ -9657,6 +10704,8 @@
   }
 
   async function completeAssessment(detail) {
+    if (!canScore(detail)) return;
+    if (isolated()) return submit(detail, "complete", {}, "results");
     if (model.calculating) {
       showToast("后端正在校验评分，请稍候再完成评估", "info");
       return;
@@ -9689,7 +10738,7 @@
       const completedEntries = clone(detail.scoreEntries);
       completedEntries.forEach((entry) => {
         if (entry.isApplicable === false) return;
-        entry.reviewElements = DIMENSIONS.reduce((values, [key]) => ({ ...values, [key]: entry.reviewElements?.[key] || entry.elements?.[key] }), {});
+        entry.reviewElements = DIMENSIONS.reduce((values, [key]) => ({ ...values, [key]: entry.elements?.[key] }), {});
         entry.targetConfirmed = true;
         entry.status = "confirmed";
       });
@@ -9725,11 +10774,14 @@
   }
 
   function unlockAssessmentForEditing(detail) {
+    if (immutable(detail)) return;
+    if (isolated()) return submit(detail, "unlock", { confirmed: true }, "scoring");
     if (!detail?.project || !LOCKED_ASSESSMENT_STATUSES.has(detail.project.status) || !detail.project.readOnly) return;
     const previousDetail = clone(detail);
     appendProjectHistory(detail, "ASSESSMENT_UNLOCKED", "解锁评分修改", "保留现有评分，项目回到评分检查阶段；原正式评估报告失效。");
     detail.project.status = "score_review";
     detail.project.readOnly = false;
+    detail.scoreEntries.forEach((row) => { row.reviewElements = {}; row.targetConfirmed = false; });
     detail.resultStale = false;
     if (!touchDetail(detail, { invalidateReport: true })) {
       Object.keys(detail).forEach((key) => delete detail[key]);
@@ -9801,6 +10853,38 @@
     scheduleScoringLanding(detail, item.id, { firstMissing });
   }
 
+  function handlePendingBatch(detail, resume) {
+    if (!isolated() || !canScore(detail) || model.activeTab !== "scoring" || !model.root) return false;
+    const selection = scoringSelection(detail);
+    if (selection.viewLevel !== "L2" || !capabilityL2BatchDraftPending(detail, selection.viewId)) return false;
+    const dialog = document.createElement("dialog");
+    dialog.className = "maturity-v43-exchange";
+    dialog.setAttribute("aria-label", "处理未提交的评分");
+    dialog.innerHTML = `<h3>当前能力有未提交的评分</h3><p>保存前可核对下级评估点和维度，放弃仅清除此能力未提交的设置。</p>
+      <footer><button type="button" class="maturity-v1-button is-secondary" data-stay autofocus>留在原处</button>
+      <button type="button" class="maturity-v1-button is-secondary" data-drop>放弃草稿</button>
+      <button type="button" class="maturity-v1-button is-primary" data-apply>保存后继续</button></footer>`;
+    mountMaturityDialog(dialog, detail);
+    dialog.querySelector("[data-stay]").onclick = () => dialog.close();
+    dialog.querySelector("[data-drop]").onclick = () => {
+      dialog.close();
+      const key = capabilityL2BatchDraftKey(detail, selection.viewId);
+      clearCapabilityL2BatchDraftDirty(detail, selection.viewId);
+      delete model.capabilityL2BatchDrafts[key];
+      delete model.capabilityL2UniformModes[key];
+      if (activeDetail() === detail) resume();
+    };
+    dialog.querySelector("[data-apply]").onclick = async () => {
+      dialog.close();
+      const cap = selection.capability;
+      const draft = capabilityL2BatchDraft(detail, cap, capabilityScoreItems(detail, cap.id));
+      const saved = await saveIsolatedBatch(detail, selection, draft, capabilityL2BatchDirtyState(detail, cap.id), false);
+      if (saved && activeDetail() === detail && model.activeTab === "scoring") resume();
+    };
+    dialog.showModal();
+    return true;
+  }
+
   function handleClick(event) {
     if (model.suppressTemplateClick && event.target.closest?.("[data-template-node-type][data-template-node-id]")) {
       event.preventDefault();
@@ -9809,6 +10893,10 @@
     }
     const actionTarget = event.target.closest("[data-maturity-action]");
     const tabTarget = event.target.closest("[data-maturity-tab]");
+    const leavesBatch = tabTarget || ["select-capability", "select-score-l0", "select-score-l1", "select-focus",
+      "select-score-item", "open-project-object-result", "trigger-score-import", "complete-assessment",
+      "open-review-tab", "export-score-exchange"].includes(actionTarget?.dataset.maturityAction);
+    if (leavesBatch && handlePendingBatch(activeDetail(), () => handleClick(event))) return;
     if (tabTarget) {
       const nextTab = tabTarget.dataset.maturityTab || "overview";
       const detail = activeDetail();
@@ -9849,6 +10937,15 @@
     if (!actionTarget) return;
     const action = actionTarget.dataset.maturityAction;
     const detail = activeDetail();
+    if (action === "original-report" && detail) return downloadOriginalReport(detail, actionTarget.dataset.format);
+    if (originalRecords.has(detail)) {
+      if (action === "exit-legacy") model.navigate?.("/workbench/maturity");
+      if (action === "download-legacy") downloadBlob(JSON.stringify(originalRecords.get(detail), null, 2),
+        safeFileName(detail.project.name) + "-原记录.json", "application/json");
+      if (action === "dismiss-feedback") { model.toast = ""; render(); }
+      return;
+    }
+    if (isolated() && lifecycleAction(action, actionTarget, detail)) return;
     if (action === "select-template-node" && detail) {
       const selectedFromOutline = Boolean(actionTarget.closest(".maturity-v41-floating-panel.is-outline"));
       model.selectedTemplateNodeType = actionTarget.dataset.templateNodeType || "";
@@ -9947,7 +11044,7 @@
       render();
       return;
     }
-    if (action === "edit-project-info" && detail) { openProjectInfoEditor(detail); return; }
+    if (action === "edit-project-info" && detail) { if (!immutable(detail)) openProjectInfoEditor(detail); return; }
     if (action === "cancel-project-info-edit") { closeProjectInfoEditor(); return; }
     if (action === "save-project-info" && detail) { saveProjectInfo(detail); return; }
     if (action === "toggle-score-directory" && detail) {
@@ -9972,6 +11069,7 @@
     if (action === "request-project-delete") {
       const candidate = model.details[actionTarget.dataset.projectId || ""];
       if (!candidate?.project || candidate.project.templateWorkspace) return;
+      if (immutable(candidate)) return showToast("归档项目与固定示例只读，不能删除。", "info");
       rememberDeleteReturnFocus(actionTarget);
       model.projectDeleteCandidateId = candidate.project.id;
       model.projectDeleteStep = 1;
@@ -9992,6 +11090,7 @@
     }
     if (action === "confirm-project-delete") {
       const candidate = model.details[model.projectDeleteCandidateId];
+      if (isolated() && model.projectDeleteStep >= 2) return removeIsolated(candidate);
       if (model.projectDeleteStep >= 2 && candidate && deleteProjectFromLocalWorkspace(candidate)) {
         restoreDeleteReturnFocus("#maturityNewProjectButton");
       }
@@ -10029,6 +11128,7 @@
     }
     if (action === "confirm-template-delete") {
       const record = templateLibraryRecords().find((item) => item.template.id === model.templateDeleteCandidateId);
+      if (isolated() && model.templateDeleteStep >= 2) return removeIsolated(model.details[record?.editDetailId]);
       if (model.templateDeleteStep >= 2 && record && deleteTemplateFromLocalWorkspace(record)) {
         restoreDeleteReturnFocus('[data-maturity-action="new-template"]');
       }
@@ -10048,6 +11148,8 @@
     if (action === "clear-list-filters") { model.listSearch = ""; model.listTemplateType = "all"; model.listOwner = "all"; model.listIndustry = "all"; model.projectListPage = 1; render(); }
     if (action === "toggle-project-preview") { model.expandedProjectId = model.expandedProjectId === actionTarget.dataset.projectId ? "" : actionTarget.dataset.projectId; render(); }
     if (action === "open-project-tab") {
+      const targetDetail = model.details[actionTarget.dataset.projectId];
+      if (targetDetail?.project.status === "draft") return openCreateWizard(targetDetail);
       model.activeTab = actionTarget.dataset.projectTab || "overview";
       rememberProjectTab(model.activeTab, actionTarget.dataset.projectId || "");
       model.navigate?.(`/workbench/maturity/${encodeURIComponent(actionTarget.dataset.projectId || "")}`);
@@ -10089,7 +11191,7 @@
     if (action === "create-next") {
       if (model.createStep === 1 && !readCreateStepOne()) {
         render();
-        window.setTimeout(() => model.root.querySelector('[aria-invalid="true"]')?.focus(), 0);
+        window.setTimeout(() => model.root?.querySelector('[aria-invalid="true"]')?.focus(), 0);
         return;
       }
       if (model.createStep === 2 && (!model.createDraft.templateType || (model.createDraft.templateType === "custom" && !model.createDraft.templateLibraryId))) {
@@ -10108,8 +11210,16 @@
     if (action === "choose-template") {
       model.createDraft.templateType = actionTarget.dataset.templateType || "base";
       model.createDraft.templateLibraryId = model.workspace?.template?.id || "";
+      model.createDraft.source = model.workspace?.standardSource;
+      model.createDraft.intent = model.createDraft.templateType === "custom" ? "adjust" : "direct";
       model.createErrors = {};
       render();
+    }
+    if (action === "choose-intent") { model.createDraft.intent = actionTarget.dataset.intent; render(); return; }
+    if (action === "standalone-from-wizard") {
+      if (!window.confirm("本次只保存模板，原建项信息在本页暂存。跨次续办请先保存建项草稿。")) return;
+      model.suspendedWizard = { draft: clone(model.createDraft), projectId: model.createDraftProjectId };
+      return createIsolated("workspace", { project: { name: nextStandaloneTemplateName() }, source: model.createDraft.source });
     }
     if (action === "create-project") createProject();
     if (action === "reset-demo") {
@@ -10151,6 +11261,7 @@
       return;
     }
     if (action === "request-overview-report-download") {
+      if (!reportExportReady(detail.report) || detail.reportNarrativeDirty) { model.activeTab = "report"; render(); return; }
       model.reportDownloadProjectId = detail.project.id;
       model.reportDownloadFormat = "html";
       render();
@@ -10167,6 +11278,7 @@
       return;
     }
     if (action === "request-score-unlock") {
+      if (immutable(detail)) return;
       if (!detail.project.readOnly || !LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)) return;
       model.unlockConfirmProjectId = detail.project.id;
       render();
@@ -10189,6 +11301,10 @@
       model.projectObjectSearchIndex = (Number(model.projectObjectSearchIndex || 0) + delta + rows.length) % rows.length;
       updateProjectObjectSearchUi(detail);
       model.root?.querySelector("[data-maturity-project-search]")?.focus();
+      return;
+    }
+    if (isolated() && action === "clone-custom-template" && !fixedOriginal(detail) && !detail.project.temporaryTrial) {
+      createStandaloneTemplateWorkspace(detail.template);
       return;
     }
     const lockedActions = new Set(["clone-custom-template", "add-category", "remove-category", "add-custom-scope", "add-custom-capability", "add-custom-focus", "add-custom-service", "remove-custom-focus", "move-template-node", "remove-template-node", "copy-template-subtree", "create-loose-node", "begin-template-inline-child", "add-template-child", "add-template-sibling", "commit-template-inline-create", "undo-template-change", "redo-template-change", "validate-template", "trigger-template-import", "trigger-score-import", "complete-assessment"]);
@@ -10661,7 +11777,24 @@
     if (action === "export-template") exportTemplate(detail);
     if (action === "trigger-template-import") model.root.querySelector("[data-maturity-template-file]")?.click();
     if (action === "export-score-exchange") exportScoreExchange(detail);
-    if (action === "trigger-score-import") (model.root.querySelector("[data-maturity-score-file]") || document.querySelector("#maturityShellHeaderActions [data-maturity-score-file]"))?.click();
+    if (action === "trigger-score-import" && canScore(detail)) {
+      model.importTrigger = actionTarget;
+      const input = model.root.querySelector("[data-maturity-score-file]") || document.querySelector("#maturityShellHeaderActions [data-maturity-score-file]");
+      if (input) {
+        input.oncancel = () => {
+          if (model.root && activeDetail() === detail) scoreImportButton(actionTarget)?.focus();
+        };
+        input.click();
+      }
+    }
+    if (action === "discard-issues" && canScore(detail) && window.confirm("放弃未通过的文件行？已有评分仍会按实际缺项检查。")) {
+      if (isolated()) submit(detail, "discard_issues");
+      else {
+        detail.scoreImportIssues = [];
+        persistDetail(detail);
+        render();
+      }
+    }
     if (action === "complete-assessment") completeAssessment(detail);
     if (action === "generate-report") generateReport(detail);
     if (action === "download-report") downloadReport(detail, actionTarget.dataset.format);
@@ -10669,6 +11802,7 @@
 
   function handleChange(event) {
     const detail = activeDetail();
+    if (immutable(detail) && event.target.matches("[data-maturity-l2-uniform-mode],[data-maturity-roadmap-field],[data-maturity-score-file]")) return;
     if (event.target.matches("[data-maturity-report-field], [data-maturity-report-v2-field], [data-maturity-roadmap-field]")) {
       flushScheduledDetailPersistence();
     }
@@ -10722,6 +11856,9 @@
     }
     if (event.target.matches("[data-create-template-library-id]")) {
       model.createDraft.templateLibraryId = event.target.value;
+      model.createDraft.source = sourceFor(event.target.value);
+      const selected = templateLibraryRecords().find((item) => item.template.id === event.target.value);
+      model.createDraft.intent = selected?.template.type === "custom" && selected.template.status === "validated" ? "direct" : "adjust";
       delete model.createErrors.templateType;
       render();
       return;
@@ -10751,6 +11888,7 @@
     }
     if (event.target.matches("[data-maturity-capability-jump]")) {
       const capabilityId = event.target.value;
+      if (capabilityId && handlePendingBatch(detail, () => { setScoringCapability(detail, capabilityId); render(); })) return;
       if (capabilityId && scoringNavigationBlocked(detail, "")) { render(); return; }
       if (capabilityId) setScoringCapability(detail, capabilityId);
       render();
@@ -10790,10 +11928,14 @@
         return;
       }
       const capability = selection.capability;
+      if (isolated() && capabilityL2BatchDraftPending(detail, capabilityId)) {
+        showToast("请先保存或放弃当前能力的草稿，再调整适用性。", "info");
+        return;
+      }
       const isApplicable = event.target.checked;
       updateCapabilityEntries(detail, capabilityId, (entry) => {
         entry.isApplicable = isApplicable;
-        entry.naReason = isApplicable ? "" : entry.naReason || `${capability.code || "当前"} ${capability.name || "能力"}整体标记为不适用。`;
+        entry.naReason = isApplicable ? entry.naReason : entry.naReason || `${capability.code || "当前"} ${capability.name || "能力"}整体标记为不适用。`;
       }, { scope: "CAPABILITY_APPLICABILITY" });
       return;
     }
@@ -10803,7 +11945,7 @@
       const isApplicable = event.target.checked;
       updateFocusEntries(detail, focusId, (entry) => {
         entry.isApplicable = isApplicable;
-        entry.naReason = isApplicable ? "" : entry.naReason || `${focus.code || "当前"} ${focus.name || "关注点"}整体标记为不适用。`;
+        entry.naReason = isApplicable ? entry.naReason : entry.naReason || `${focus.code || "当前"} ${focus.name || "关注点"}整体标记为不适用。`;
       });
       return;
     }
@@ -10811,7 +11953,7 @@
       const isApplicable = event.target.value !== "false";
       updateFocusEntries(detail, event.target.dataset.focusId, (entry) => {
         entry.isApplicable = isApplicable;
-        if (isApplicable) entry.naReason = "";
+        if (!isApplicable) entry.naReason ||= "";
       });
       return;
     }
@@ -10855,7 +11997,7 @@
     }
     if (event.target.matches("[data-score-applicability]")) {
       const isApplicable = event.target.type === "checkbox" ? event.target.checked : event.target.value !== "false";
-      updateScoreEntry(detail, event.target.dataset.scoreItemId, { isApplicable, naReason: isApplicable ? "" : scoreEntry(detail, event.target.dataset.scoreItemId).naReason || "" });
+      updateScoreEntry(detail, event.target.dataset.scoreItemId, { isApplicable, naReason: scoreEntry(detail, event.target.dataset.scoreItemId).naReason || "" });
       return;
     }
     if (event.target.matches("[data-score-dimension]")) {
@@ -10882,24 +12024,29 @@
       updateScoreEntry(detail, event.target.dataset.scoreItemId, { [event.target.dataset.scoreField]: event.target.value });
       return;
     }
+    // A text field's change can run between pointerdown and click on the
+    // next control. Commit the value without replacing that control.
     if (event.target.matches("[data-score-text]")) {
-      updateScoreEntry(detail, event.target.dataset.scoreItemId, { [event.target.dataset.scoreText]: event.target.value });
+      updateScoreEntry(detail, event.target.dataset.scoreItemId, { [event.target.dataset.scoreText]: event.target.value }, { rerender: false });
       return;
     }
     if (event.target.matches("[data-score-dimension-note]")) {
       const entry = scoreEntry(detail, event.target.dataset.scoreItemId);
-      updateScoreEntry(detail, event.target.dataset.scoreItemId, { dimensionNotes: { ...(entry.dimensionNotes || {}), [event.target.dataset.scoreDimensionNote]: event.target.value } });
+      updateScoreEntry(detail, event.target.dataset.scoreItemId, { dimensionNotes: { ...(entry.dimensionNotes || {}), [event.target.dataset.scoreDimensionNote]: event.target.value } }, { rerender: false });
       return;
     }
     if (event.target.matches("[data-score-target-dimension-note]")) {
       const entry = scoreEntry(detail, event.target.dataset.scoreItemId);
       entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}), [event.target.dataset.scoreTargetDimensionNote]: event.target.value };
       syncLegacyTargetProjection(entry);
-      updateScoreEntry(detail, event.target.dataset.scoreItemId, { targetDimensionNotes: entry.targetDimensionNotes, targetReason: entry.targetReason });
+      updateScoreEntry(detail, event.target.dataset.scoreItemId, { targetDimensionNotes: entry.targetDimensionNotes, targetReason: entry.targetReason }, { rerender: false });
       return;
     }
     if (event.target.matches("[data-maturity-template-file]") && event.target.files?.[0]) importTemplate(detail, event.target.files[0]);
-    if (event.target.matches("[data-maturity-score-file]") && event.target.files?.[0]) importScoreExchange(detail, event.target.files[0]);
+    if (event.target.matches("[data-maturity-score-file]") && event.target.files?.[0]) {
+      importScoreExchange(detail, event.target.files[0]);
+      event.target.value = "";
+    }
   }
 
   function syncReportV2ProgressDom(detail) {
@@ -10954,8 +12101,10 @@
   }
 
   function handleInput(event) {
+    if (immutable(activeDetail()) && event.target.matches("[data-maturity-report-field],[data-maturity-report-v2-field],[data-maturity-report-v2-preview-field],[data-maturity-roadmap-field],[data-maturity-l2-dimension-note]")) return;
     if (event.target.matches("[data-maturity-l2-dimension-note]")) {
       const detail = activeDetail();
+      if (!canScore(detail)) return;
       const capabilityId = text(event.target.dataset.capabilityId || detail?.scoringLocation?.viewId || model.selectedScoreViewId);
       const kind = event.target.dataset.maturityL2DimensionNote === "target" ? "targetNotes" : "currentNotes";
       setCapabilityL2BatchDraft(detail, capabilityId, kind, event.target.dataset.element, event.target.value);
@@ -11024,7 +12173,7 @@
       model.listSearch = event.target.value;
       model.projectListPage = 1;
       render();
-      window.setTimeout(() => { const input = model.root.querySelector("[data-maturity-list-search]"); input?.focus(); input?.setSelectionRange?.(model.listSearch.length, model.listSearch.length); }, 0);
+      window.setTimeout(() => { const input = model.root?.querySelector("[data-maturity-list-search]"); input?.focus(); input?.setSelectionRange?.(model.listSearch.length, model.listSearch.length); }, 0);
       return;
     }
     if (event.target.matches("[data-maturity-project-search]")) {
@@ -11037,7 +12186,7 @@
       model.scoringSearch = event.target.value;
       model.selectedScoreItemId = "";
       render();
-      window.setTimeout(() => { const input = model.root.querySelector("[data-maturity-score-search]"); input?.focus(); input?.setSelectionRange?.(model.scoringSearch.length, model.scoringSearch.length); }, 0);
+      window.setTimeout(() => { const input = model.root?.querySelector("[data-maturity-score-search]"); input?.focus(); input?.setSelectionRange?.(model.scoringSearch.length, model.scoringSearch.length); }, 0);
       return;
     }
     if (event.target.matches("[data-score-text]")) {
@@ -12019,6 +13168,7 @@
     unbindRoot();
     model.root = null;
     model.boundRoot = null;
+    if (model.exchangeDialog) window.setTimeout(closeDepartedDialog, 0);
   }
 
   components.MaturityAssessmentWorkbench = {
@@ -12035,6 +13185,13 @@
       if (model.toast && model.toastRoute && model.toastRoute !== nextRoute) {
         model.toast = "";
         model.toastRoute = "";
+      }
+      if (nextRoute !== model.route) {
+        flushScheduledDetailPersistence();
+        model.selectedCapabilityId = model.selectedFocusId = model.selectedScoreItemId = "";
+        model.selectedScoreViewLevel = model.selectedScoreViewId = "";
+        model.reportEditingSection = "";
+        model.importPreview = null;
       }
       model.root = root;
       model.route = nextRoute;

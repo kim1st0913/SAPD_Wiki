@@ -3,12 +3,12 @@
   const utils = components.utils;
 
   function formatNumber(value) {
-    return (Number(value) || 0).toLocaleString("zh-CN");
+    return value != null && Number.isFinite(Number(value)) ? Number(value).toLocaleString("zh-CN") : "待核";
   }
 
   function formatValue(value, unit = "") {
     if (typeof value === "number") return `${formatNumber(value)}${unit && unit !== "个" ? unit : ""}`;
-    const display = utils.text(value) || "0";
+    const display = utils.text(value) || "待核";
     return `${display}${unit && !display.includes(unit) ? unit : ""}`;
   }
 
@@ -28,12 +28,12 @@
     const capabilityMap = summary.capabilityMap || {};
     const catalog = summary.knowledgeSummary?.catalog || {};
     return [
-      { id: "capabilities", label: "安全能力", value: capabilityMap.capabilities || 0, unit: "项", hint: "L2 能力", route: "/knowledge/capabilities", tone: "blue" },
-      { id: "focuses", label: "能力关注点", value: capabilityMap.focuses || summary.totalFocuses || 0, unit: "个", hint: "关注点", route: "/capability-mapping", tone: "indigo" },
-      { id: "services", label: "安全技术服务", value: counts.services || 0, unit: "项", hint: "服务字典", route: "/knowledge/technical-services", tone: "teal" },
-      { id: "technical", label: "安全技术模块 / 措施", value: `${formatNumber(counts.modules)} / ${formatNumber(counts.measures)}`, unit: "", hint: "模块 / 措施", route: "/knowledge/technical", tone: "cyan" },
-      { id: "standards", label: "标准控制项", value: summary.standardControls?.standardsIndex || 0, unit: "条", hint: "标准索引", route: "/standards", tone: "amber" },
-      { id: "environment-master", label: "环境主数据", value: catalog.environment_master_records || 0, unit: "项", hint: "环境 / 子类 / 对象", route: "/knowledge/environment-objects", tone: "indigo" },
+      { id: "capabilities", label: "安全能力", value: capabilityMap.capabilities, unit: "项", hint: "L2 能力", route: "/knowledge/capabilities", tone: "blue" },
+      { id: "focuses", label: "能力关注点", value: capabilityMap.focuses ?? summary.totalFocuses, unit: "个", hint: "关注点", route: "/capability-mapping", tone: "indigo" },
+      { id: "services", label: "安全技术服务", value: counts.services, unit: "项", hint: "服务字典", route: "/knowledge/technical-services", tone: "teal" },
+      { id: "technical", label: "模块 / 措施", value: `${formatNumber(counts.modules)} / ${formatNumber(counts.measures)}`, unit: "", hint: "模块 / 措施", route: "/knowledge/technical", tone: "cyan" },
+      { id: "standards", label: "标准索引", value: summary.standardControls?.standardsIndex, unit: "行", hint: "包含层级和重复记录", route: "/standards", tone: "amber" },
+      { id: "environment-master", label: "环境主数据", value: catalog.environment_master_records, unit: "项", hint: "环境 / 子类 / 对象", route: "/knowledge/environment-objects", tone: "indigo" },
     ];
   }
 
@@ -43,20 +43,20 @@
     const catalog = summary.knowledgeSummary?.catalog || {};
     return [
       { label: "安全能力", value: capabilityMap.capabilities, route: "/knowledge/capabilities" },
-      { label: "能力作用域", value: catalog.scope_types || counts.scopes, route: "/knowledge/scopes" },
+      { label: "能力作用域", value: catalog.scope_types ?? counts.scopes, route: "/knowledge/scopes" },
       { label: "环境主数据", value: catalog.environment_master_records, route: "/knowledge/environment-objects" },
-      { label: "技术服务", value: catalog.technical_services || counts.services, route: "/knowledge/technical-services" },
-      { label: "技术模块", value: catalog.technical_modules || counts.modules, route: "/knowledge/technical-modules" },
-      { label: "技术措施", value: catalog.technical_measures || counts.measures, route: "/knowledge/technical-measures" },
+      { label: "技术服务", value: catalog.technical_services ?? counts.services, route: "/knowledge/technical-services" },
+      { label: "技术模块", value: catalog.technical_modules ?? counts.modules, route: "/knowledge/technical-modules" },
+      { label: "技术措施", value: catalog.technical_measures ?? counts.measures, route: "/knowledge/technical-measures" },
       { label: "安全工作", value: catalog.security_works || counts["security-works"], route: "/knowledge/work-items" },
-      { label: "安全流程", value: catalog.security_processes || counts.processes, route: "/knowledge/processes" },
+      { label: "安全流程", value: catalog.security_processes ?? counts.processes, route: "/knowledge/processes" },
       {
         label: "应用系统 / 组件",
         displayValue: `${formatNumber(catalog.application_system_types)} / ${formatNumber(catalog.application_components)}`,
         route: "/knowledge/application-systems",
       },
       { label: "安全职能", value: catalog.work_functions, route: "/knowledge/functions" },
-      { label: "岗位 / 职能参考", value: catalog.workforce_references || counts.references, route: "/standards/workforce-reference" },
+      { label: "岗位 / 职能参考", value: catalog.workforce_references ?? counts.references, route: "/standards/workforce-reference" },
       { label: "标准 / 框架", value: catalog.standard_frameworks, route: "/standards" },
     ];
   }
@@ -107,13 +107,13 @@
   function renderKnowledgeStat(item) {
     const content = `<span>${utils.escapeHtml(item.label)}</span><strong>${utils.escapeHtml(formatValue(item.value, item.unit))}</strong><small>${utils.escapeHtml(item.hint)}</small>`;
     if (!item.route) return `<div class="dashboard-knowledge-stat is-static tone-${utils.escapeHtml(item.tone)}" data-dashboard-stat="${utils.escapeHtml(item.id)}">${content}</div>`;
-    return `<button class="dashboard-knowledge-stat is-link tone-${utils.escapeHtml(item.tone)}" type="button" data-app-route="${utils.escapeHtml(item.route)}" data-dashboard-stat="${utils.escapeHtml(item.id)}" aria-label="打开${utils.escapeHtml(item.label)}页面">${content}</button>`;
+    return `<button class="dashboard-knowledge-stat is-link tone-${utils.escapeHtml(item.tone)}" type="button" data-app-route="${utils.escapeHtml(item.route)}" data-dashboard-stat="${utils.escapeHtml(item.id)}" title="${utils.escapeHtml(item.hint)}" aria-label="打开${utils.escapeHtml(item.label)}页面">${content}</button>`;
   }
 
   function renderInsightValue(item) {
     const content = `<strong>${utils.escapeHtml(formatNumber(item.value))}</strong><small>${utils.escapeHtml(item.label)}</small>`;
     if (!item.route) return `<span class="dashboard-insight-value is-static">${content}</span>`;
-    return `<button class="dashboard-insight-value is-link" type="button" data-app-route="${utils.escapeHtml(item.route)}" aria-label="打开${utils.escapeHtml(item.label)}页面">${content}</button>`;
+    return `<button class="dashboard-insight-value is-link" type="button" data-app-route="${utils.escapeHtml(item.route)}" title="${utils.escapeHtml(item.hint)}" aria-label="打开${utils.escapeHtml(item.label)}页面">${content}</button>`;
   }
 
   function renderInsightBand(band) {
@@ -145,140 +145,166 @@
       </button>`;
   }
 
-  function issueStatusTone(status = "") {
-    if (status === "待处理" || status === "待确认") return "is-attention";
-    if (status === "处理中") return "is-active";
-    if (status === "已采纳") return "is-positive";
-    return "is-muted";
+  const esc = utils.escapeHtml;
+  const icon = (name, size) => components.shellIcon?.(name, size) || "";
+  const glyph = (name, size) => components.AppShell?.glyph?.(name, size) || "";
+  const issueRoute = "/workbench/annotations";
+  const projectRoute = "/workbench/maturity";
+
+  function timestamp(value) {
+    const date = new Date(value);
+    if (value == null || value === "" || !Number.isFinite(date.getTime())) return "暂无更新时间";
+    const now = new Date();
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const day = date.toDateString() === now.toDateString() ? "今天"
+      : date.toDateString() === yesterday.toDateString() ? "昨天"
+        : date.toLocaleDateString("zh-CN", { year: date.getFullYear() === now.getFullYear() ? undefined : "numeric", month: "numeric", day: "numeric" });
+    return `${day} ${date.toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", hour12: false})}`;
   }
 
-  function renderOverflowMenu({ label, route, actionLabel }) {
-    return `
-      <details class="dashboard-overflow-menu">
-        <summary aria-label="${utils.escapeHtml(label)}" title="更多"><span aria-hidden="true">•••</span></summary>
-        <div class="dashboard-overflow-popover" role="menu">
-          <button type="button" role="menuitem" data-app-route="${utils.escapeHtml(route)}">${utils.escapeHtml(actionLabel)}</button>
-        </div>
-      </details>`;
+  function empty(title, note = "", retry = "") {
+    return `<div class="dashboard-recent-empty" role="${retry ? "alert" : "status"}"><strong>${esc(title)}</strong>${note ? `<span>${esc(note)}</span>` : ""}${retry}</div>`;
   }
 
-  function renderWorkstreamLead({ tone, label, title, description, primaryLabel, primaryRoute, primaryIssueStatus = "", metric, metricLabel, supporting, menu }) {
-    const issueAttribute = primaryIssueStatus ? ` data-dashboard-issue-status="${utils.escapeHtml(primaryIssueStatus)}"` : "";
-    const metricDisplay = typeof metric === "number" ? formatNumber(metric) : utils.text(metric) || "—";
-    return `
-      <header class="dashboard-workstream-lead tone-${utils.escapeHtml(tone)}">
-        <div class="dashboard-workstream-copy">
-          <span>${utils.escapeHtml(label)}</span>
-          <h4>${utils.escapeHtml(title)}</h4>
-          <p>${utils.escapeHtml(description)}</p>
-        </div>
-        <div class="dashboard-workstream-command">
-          <span class="dashboard-workstream-metric"><strong>${utils.escapeHtml(metricDisplay)}</strong><small>${utils.escapeHtml(metricLabel)}</small></span>
-          <span class="dashboard-workstream-support">${utils.escapeHtml(supporting)}</span>
-          <span class="dashboard-workstream-actions">
-            <button class="dashboard-workstream-primary" type="button" data-app-route="${utils.escapeHtml(primaryRoute)}"${issueAttribute}>${utils.escapeHtml(primaryLabel)}</button>
-            ${renderOverflowMenu(menu)}
-          </span>
-        </div>
-      </header>`;
+  function sectionHead(symbol, title, route, action) {
+    return `<header class="dashboard-section-heading"><h2>${icon(symbol, 23)}${esc(title)}</h2>
+      <button class="dashboard-more" type="button" data-app-route="${route}">${action}${icon("right", 14)}</button>
+    </header>`;
   }
 
-  function renderRecentIssues(recentIssues, dataState, summary) {
-    if (dataState === "loading") return `<div class="dashboard-recent-empty"><strong>正在读取 ISSUE清单</strong><span>从本地用户库加载最近更新。</span></div>`;
-    if (dataState !== "ready") return `<div class="dashboard-recent-empty" role="alert"><strong>Issue 读取失败</strong><button type="button" class="dashboard-workstream-primary" data-user-notes-retry>重新读取</button></div>`;
-    if (!recentIssues.length && summary.unknownCount) return `<div class="dashboard-recent-empty"><strong>有 Issue 状态待核</strong><span>请在完整清单中核对。</span></div>`;
-    if (!recentIssues.length && summary.total) return `<div class="dashboard-recent-empty"><strong>待办已全部处理</strong><span>可打开清单查看历史记录。</span></div>`;
-    if (!recentIssues.length) return `<div class="dashboard-recent-empty"><strong>暂无 ISSUE</strong><span>在业务页面创建 Issue 后，最近记录会显示在这里。</span></div>`;
-    return recentIssues.slice(0, 3).map((issue) => `
-      <button class="dashboard-recent-row dashboard-issue-row" type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${utils.escapeHtml(issue.id)}" aria-label="打开 ISSUE：${utils.escapeHtml(issue.title)}">
-        <span class="dashboard-recent-copy"><strong>${utils.escapeHtml(issue.title)}</strong><small>${utils.escapeHtml(issue.page)} · ${utils.escapeHtml(issue.updated || "暂无更新时间")}</small></span>
-        <span class="dashboard-recent-state ${utils.escapeHtml(issueStatusTone(issue.status))}">${utils.escapeHtml(issue.status)}</span>
-      </button>`).join("");
+  const tones = { "待处理":"gold", "待确认":"purple", "处理中":"blue", "已采纳":"green", "评分中":"blue",
+    "模板配置中":"gold", "评分检查中":"purple", "已完成":"green", "已生成报告":"green" };
+  function issueRow(issue, showStatus = false) {
+    const raw = issue.note?.updated_at || issue.note?.created_at;
+    const time = timestamp(raw ? components.UserAnnotationDrawer.noteInstant(raw) : issue.updated);
+    const context = [issue.page, issue.object].filter(Boolean).join(" · ");
+    const title = issue.body || issue.title;
+    return `<button class="dashboard-recent-row dashboard-issue-row tone-${tones[issue.status] || "slate"}" type="button" data-app-route="${issueRoute}" data-dashboard-issue-id="${esc(issue.id)}" aria-label="打开 Issue，${esc(title)}，${esc(context)}，${esc(time)}">
+      <span class="dashboard-pin"></span><span class="dashboard-recent-copy"><strong>${esc(title)}</strong><small>${esc(context)}</small></span>
+      ${showStatus ? `<span class="dashboard-state">${esc(issue.status)}</span>` : ""}<time>${esc(time)}</time>${icon("right", 14)}
+    </button>`;
   }
 
-  function renderMaturityProjects(maturitySummary) {
-    const projects = utils.list(maturitySummary.projects);
-    if (maturitySummary.dataState === "loading") return `<div class="dashboard-recent-empty"><strong>正在读取成熟度项目</strong><span>从受控项目工作区加载最近结果。</span></div>`;
-    if (maturitySummary.dataState !== "ready") return `<div class="dashboard-recent-empty"><strong>成熟度项目暂不可用</strong><span>进入成熟度评估工作台可查看加载状态。</span></div>`;
-    if (!projects.length) return `<div class="dashboard-recent-empty"><strong>暂无成熟度项目</strong><span>创建评估项目后，最近结果会显示在这里。</span></div>`;
-    return projects.slice(0, 3).map((project) => {
-      const hasResult = project.resultReady && Number.isFinite(Number(project.currentIndex));
-      const resultValue = hasResult ? Number(project.currentIndex).toFixed(2) : "—";
-      const resultLabel = hasResult ? project.currentLevel || "已形成结果" : project.statusLabel || "结果待形成";
-      return `
-        <button class="dashboard-recent-row dashboard-maturity-row" type="button" data-app-route="${utils.escapeHtml(project.route)}" aria-label="打开成熟度项目：${utils.escapeHtml(project.name)}">
-          <span class="dashboard-recent-copy"><strong>${utils.escapeHtml(project.name)}</strong><small>${utils.escapeHtml(project.organization || "企业组织未填写")} · ${utils.escapeHtml(project.updatedAt || "暂无更新时间")}</small></span>
-          <span class="dashboard-maturity-result"><strong>${utils.escapeHtml(resultValue)}</strong><small>${utils.escapeHtml(resultLabel)}</small></span>
-        </button>`;
-    }).join("");
+  function issueStateMessage(summary, dataState) {
+    if (dataState === "loading") return empty("正在读取 ISSUE清单");
+    if (dataState !== "ready") return empty("Issue 读取失败", "", '<button type="button" data-user-notes-retry>重新读取</button>');
+    if (!summary.total) return empty("暂无 ISSUE", "在业务页面记录 Issue 后，可在这里继续办理。");
+    return "";
   }
 
-  function renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary }) {
-    const visibleIssues = utils.list(recentIssues);
-    const visibleProjects = utils.list(maturitySummary.projects);
-    const issueReady = issueDataState === "ready";
-    const activeGroup = issueReady ? issueSummary.activeGroup : null;
-    const firstProject = visibleProjects[0] || {};
-    const maturitySummaryReady = maturitySummary.dataState === "ready";
-    return `
-      <section class="dashboard-workbench-entry dashboard-p2-panel" aria-label="工作台入口">
-        <header class="dashboard-p2-panel-head"><div><span class="dashboard-kicker">ACTION CENTER</span><h3>待办工作</h3></div><span class="dashboard-status">本地用户库</span></header>
-        <div class="dashboard-workbench-streams">
-          <section class="dashboard-workstream" aria-label="ISSUE清单工作区">
-            ${renderWorkstreamLead({
-              tone: "issue",
-              label: "ISSUE清单",
-              title: "处理架构评审问题",
-              description: "状态、优先级、页面定位、处理结果和导出统一管理。",
-              primaryLabel: activeGroup ? "继续处理" : "打开清单",
-              primaryRoute: "/workbench/annotations",
-              primaryIssueStatus: activeGroup?.status,
-              metric: issueReady ? activeGroup?.count || 0 : "—",
-              metricLabel: activeGroup?.label || "待处理",
-              supporting: issueReady ? `${formatNumber(issueSummary.total)} 条全部` : issueDataState === "loading" ? "正在读取" : "读取失败",
-              menu: { label: "ISSUE清单更多", route: "/workbench/annotations", actionLabel: issueReady ? `查看全部 ${formatNumber(issueSummary.total)} 条 ISSUE` : "查看完整清单" },
-            })}
-            <div class="dashboard-workstream-list-head"><strong>最近待办</strong><span>${issueReady ? `${Math.min(3, visibleIssues.length)} 条` : "—"}</span></div>
-            <div class="dashboard-recent-list" role="group" aria-label="最近 3 条 ISSUE">${renderRecentIssues(visibleIssues, issueDataState, issueSummary)}</div>
-          </section>
-          <section class="dashboard-workstream" aria-label="成熟度评估工作区">
-            ${renderWorkstreamLead({
-              tone: "maturity",
-              label: "成熟度评估",
-              title: "继续客户评估项目",
-              description: "项目、模板、评分、复核、结果与报告统一管理。",
-              primaryLabel: firstProject.route ? "继续评估" : "进入工作台",
-              primaryRoute: firstProject.route || "/workbench/maturity",
-              metric: maturitySummaryReady ? maturitySummary.total : "—",
-              metricLabel: "评估项目",
-              supporting: maturitySummaryReady ? `${formatNumber(maturitySummary.resultReadyCount)} 个已有结果` : "进入工作台初始化摘要",
-              menu: { label: "成熟度评估更多", route: "/workbench/maturity", actionLabel: maturitySummaryReady ? `查看全部 ${formatNumber(maturitySummary.total)} 个项目` : "打开成熟度评估" },
-            })}
-            <div class="dashboard-workstream-list-head"><strong>继续评估</strong><span>${maturitySummaryReady ? `${Math.min(3, visibleProjects.length)} 个项目` : "摘要待初始化"}</span></div>
-            <div class="dashboard-recent-list" role="group" aria-label="最近 3 个成熟度项目结果">${renderMaturityProjects(maturitySummary)}</div>
-          </section>
-        </div>
-        <footer class="dashboard-workbench-foot"><span>本地数据</span><span>ISSUE ${utils.escapeHtml(issueReady ? issueSummary.latestIssue?.updated || "暂无更新" : "待读取")} · 评估 ${utils.escapeHtml(firstProject.updatedAt || "暂无更新")}</span></footer>
-      </section>`;
+  function renderRecentIssues(issueSummary, dataState, selected) {
+    const message = issueStateMessage(issueSummary, dataState);
+    if (message) return message;
+    const groups = utils.list(issueSummary.groups);
+    const group = groups.find((item) => item.status === selected) || issueSummary.activeGroup;
+    if (!group) return issueSummary.unknownCount
+      ? empty("有 Issue 状态待核", "请在完整清单中核对。")
+      : empty("待办已全部处理", "可打开清单查看历史记录。");
+    const recentIssues = utils.list(group.recent);
+    return `<div class="dashboard-summary-line dashboard-status-groups" role="group" aria-label="Issue 办理状态">
+      ${groups.map((item) => `<button type="button" aria-pressed="${group.status === item.status}" data-dashboard-group="${item.status}" data-dashboard-issue-status="${item.status}">${esc(item.label)} <b>${formatNumber(item.count)}</b></button>`).join("")}
+      </div>${recentIssues.slice(0, 3).map((issue) => issueRow(issue)).join("") || empty("本组暂无事项", "可切换至其他分组。")}
+      ${group.count > 3 ? `<button class="dashboard-more" type="button" data-app-route="${issueRoute}" data-dashboard-issue-status="${esc(group.status)}">查看本组全部 ${formatNumber(group.count)} 条${icon("right",14)}</button>` : ""}
+    `;
+  }
+
+  function projectRow(project) {
+    const completed = project.progress?.completed;
+    const total = project.progress?.total;
+    const valid = Number.isInteger(completed) && Number.isInteger(total) && total > 0 && completed >= 0 && completed <= total;
+    const count = valid ? `${formatNumber(completed)} / ${formatNumber(total)} 个评估点` : "";
+    const label = project.statusLabel || "状态待核";
+    const title = [project.customerName || project.organization, project.name].filter(Boolean).join(" · ") || "未命名项目";
+    const metrics = [count, timestamp(project.updatedAt)].filter(Boolean).join(" · ");
+    return `<button type="button" class="dashboard-recent-row dashboard-maturity-row tone-${tones[label] || "slate"}" data-app-route="${esc(project.route)}" data-dashboard-project-id="${esc(project.id)}" aria-label="打开成熟度项目，${esc(title)}，${esc(metrics)}，${esc(label)}">
+      <span class="dashboard-completion" aria-hidden="true">${valid && completed
+        ? `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="19"></circle><circle cx="22" cy="22" r="19" pathLength="${total}" stroke-dasharray="${completed} ${total}"></circle></svg><span>${completed}</span>`
+        : icon(label === "模板配置中" ? "template" : "draft", 20)}</span>
+      <span class="dashboard-recent-copy"><strong>${esc(title)}</strong><small>${esc(metrics)}</small></span>
+      <span class="dashboard-state">${esc(label)}</span>${icon("right",14)}
+    </button>`;
+  }
+
+  function renderMaturityProjects(summary, latest = false, workplace = false) {
+    if (summary.dataState === "loading") return empty("正在读取成熟度项目");
+    if (summary.dataState === "local_updates") return `<div class="dashboard-summary-line">本地项目 · 最近更新</div>${summary.recentProjects.slice(0, 3).map(projectRow).join("")}`;
+    if (summary.dataState === "summary_unavailable") return empty("暂时没有项目摘要", "打开评估工作台查看本地项目。", `<button type="button" data-app-route="${projectRoute}">进入工作台</button>`);
+    if (summary.dataState !== "ready") return empty("成熟度项目摘要暂不可用", "", '<button type="button" data-dashboard-project-retry>重新读取</button>');
+    if (!summary.total) return empty("暂无自建项目", "新建评估项目后，最近进展会显示在这里。", `<button type="button" data-app-route="${projectRoute}">查看评估示例</button>`);
+    const projects = utils.list(latest ? summary.recentProjects : summary.recentInProgress);
+    const unknown = summary.unknown ? `<span class="dashboard-pending">状态待核 ${formatNumber(summary.unknown)}</span>` : "";
+    return `<div class="dashboard-summary-line"><span><b>${formatNumber(summary.inProgress)}</b> 进行中</span>
+      <span>共 ${formatNumber(summary.total)} 个项目</span>${unknown}
+      ${workplace ? "" : `<div class="dashboard-order" role="group" aria-label="项目顺序">
+        <button type="button" data-dashboard-order="active" aria-pressed="${!latest}">进行中</button>
+        <button type="button" data-dashboard-order="latest" aria-pressed="${latest}">最近更新</button></div>`}
+      </div>${projects.slice(0, 3).map(projectRow).join("") || empty(latest ? "暂无最近更新" : "暂无进行中的项目", "历史记录可在最近更新中查看。")}`;
+  }
+
+  function renderWorkbench({ issueSummary = {}, issueDataState, maturitySummary, selectedIssueGroup, projectOrder }) {
+    return `<div class="dashboard-workbench-entry dashboard-p2-action-grid">
+      <section class="dashboard-surface dashboard-projects" aria-label="成熟度评估工作区">
+        ${sectionHead("chartFill", "成熟度评估", projectRoute, "全部项目")}${renderMaturityProjects(maturitySummary, projectOrder === "latest")}
+      </section>
+      <section class="dashboard-surface dashboard-issues" aria-label="Issue 办理">
+        ${sectionHead("issueFill", "Issue 办理", issueRoute, "ISSUE清单")}${renderRecentIssues(issueSummary, issueDataState, selectedIssueGroup)}
+      </section>
+    </div>`;
+  }
+
+  function renderWorkplace({ issueSummary, recentIssues, issueDataState, maturitySummary, visits }) {
+    return `<section class="shell-workplace" aria-label="工作台首页">
+      <div class="dashboard-p2-action-grid">
+        <section class="dashboard-surface dashboard-issues">${sectionHead("issueFill", "最近更新", issueRoute, "ISSUE清单")}
+          ${issueStateMessage(issueSummary, issueDataState) || recentIssues.map((row) => issueRow(row, true)).join("")}
+        </section>
+        <section class="dashboard-surface dashboard-projects">${sectionHead("chartFill", maturitySummary.dataState === "ready" ? "进行中的评估" : "成熟度评估", projectRoute, "全部项目")}
+          ${renderMaturityProjects(maturitySummary, false, true)}
+        </section>
+      </div>
+      <section class="dashboard-surface dashboard-visits"><header class="dashboard-section-heading"><h2>${icon("time",22)}最近访问</h2></header>
+        ${visits.map((visit, index) => `<button class="dashboard-recent-row" type="button" data-shell-visit="${index}">
+          ${icon("target", 18)}<span class="dashboard-recent-copy"><strong>${esc(visit.title)}</strong><small>${esc(visit.context)}</small></span>
+          ${icon("right",14)}</button>`).join("") || empty("暂无访问记录", "在本标签页打开知识对象后，可在这里继续核对。")}
+      </section>
+    </section>`;
   }
 
   function renderKnowledge(summary) {
-    const knowledgeReady = summary.knowledgeSummary?.data_state === "ready";
-    return `
-      <section class="dashboard-p2-panel dashboard-knowledge-panel" aria-label="系统数据总览">
-        <header class="dashboard-p2-panel-head"><div><span class="dashboard-kicker">SYSTEM OVERVIEW</span><h3>系统数据总览</h3></div><span class="dashboard-status">${utils.escapeHtml(summary.dataState === "ready" && summary.dictionaryDataState === "ready" && knowledgeReady ? "数据就绪" : "数据加载中")}</span></header>
-        <div class="dashboard-knowledge-stats" role="list" aria-label="知识库基础数量">${knowledgeStats(summary).map(renderKnowledgeStat).join("")}</div>
-        <div class="dashboard-stat-mosaic-secondary" aria-label="全局导航数据">
-          <div class="dashboard-navigation-stats">${secondaryNavigationStats(summary).map(renderNavigationStat).join("")}</div>
-          ${insightBands(summary).map(renderInsightBand).join("")}
-        </div>
-      </section>`;
+    const ready = summary.dataState === "ready" && summary.dictionaryDataState === "ready" && summary.knowledgeSummary?.data_state === "ready";
+    const groupCount = (id) => utils.list(components.AppShell?.manifest?.navigation?.find((item) => item.id === id)?.children)
+      .filter((item) => item.type !== "placeholder-page").length;
+    const domains = [
+      ["/capability-mapping","layers","安全能力映射",ready ? `${formatNumber(summary.capabilityMap?.capabilities)} 项 L2 能力` : "", "查看能力、技术与管理支撑"],
+      ["/environment-mapping","env","环境映射",ready ? `${formatNumber(summary.knowledgeSummary.environment?.information_environments)} 个环境` : "", "按环境分段定位对象"],
+      ["/development-security","dev","安全开发生命周期","LC-AP","核对开发阶段与安全活动"],
+      ["/data-security","db","数据生命周期安全","LC-DT","核对数据场景与分级策略"],
+      ["/guides","book","安全指南",`${groupCount("guides")} 份指南`,"阅读设计方法与建模语言"],
+      ["/knowledge","dict","知识库字典",`${groupCount("knowledge")} 个目录`,"查看定义和适用范围"],
+      ["/standards","shield","安全标准 / 框架",`${groupCount("standards")} 个入口`,"含安全框架与人力资源参考标准"],
+      ["/search","search","全局搜索",/Mac|iPhone|iPad/.test(window.navigator?.platform || "") ? "⌘ K" : "Ctrl K","按名称、编码或关键词检索"],
+    ];
+    return `<section class="dashboard-knowledge-panel dashboard-surface" aria-label="知识目录">
+      <header class="dashboard-section-heading"><h2>${icon("layersFill", 23)}知识目录</h2><small>${icon("db",16)}本地知识库</small></header>
+      <div class="dashboard-domains">${domains.map(([route, symbol, title, hint, detail]) => `
+        <button type="button" class="dashboard-domain" data-app-route="${route}" title="${detail}" aria-describedby="dashboard-help-${symbol}">
+          ${glyph(symbol,25)}<span class="dashboard-recent-copy"><strong>${title}</strong><small>${hint || detail}</small></span>
+          <span id="dashboard-help-${symbol}" class="sapd-visually-hidden">${detail}</span>${icon("right",14)}
+        </button>`).join("")}</div>
+      ${ready ? `<div class="dashboard-knowledge-stats" aria-label="知识库基础数量">${knowledgeStats(summary).map(renderKnowledgeStat).join("")}</div>
+        <details class="dashboard-stat-details"><summary>系统数据总览</summary>
+          <div class="dashboard-stat-mosaic-secondary" aria-label="全局导航数据">
+            <div class="dashboard-navigation-stats">${secondaryNavigationStats(summary).map(renderNavigationStat).join("")}</div>
+            ${insightBands(summary).map(renderInsightBand).join("")}
+          </div>
+        </details>` : `<p role="status">${summary.unavailable ? `知识统计读取失败，可继续浏览目录。<button type="button" data-runtime-state-retry="${esc(summary.unavailable)}">重试</button>` : "正在读取知识统计…"}</p>`}
+    </section>`;
   }
 
   function usageGuideGroups() {
     return {
       operational: {
-        kicker: "QUICK START",
         title: "快速开始",
         status: "3 条业务流",
         rows: [
@@ -323,43 +349,27 @@
       return `<div class="dashboard-usage-guide-item" role="listitem" data-dashboard-guide="${utils.escapeHtml(item.id)}">${content}</div>`;
     }
     return `
-      <button type="button" role="listitem" data-app-route="${utils.escapeHtml(item.route)}" data-dashboard-guide="${utils.escapeHtml(item.id)}" aria-label="${utils.escapeHtml(item.actionLabel)}：${utils.escapeHtml(item.title)}">
+      <button type="button" class="dashboard-usage-guide-item" data-app-route="${utils.escapeHtml(item.route)}" data-dashboard-guide="${utils.escapeHtml(item.id)}" aria-label="${utils.escapeHtml(item.actionLabel)}：${utils.escapeHtml(item.title)}">
         ${content}
         <span class="dashboard-usage-guide-action">${utils.escapeHtml(item.actionLabel)} <span aria-hidden="true">›</span></span>
       </button>`;
   }
 
-  function renderUsageGuide(group, type) {
-    const interactive = type === "operational";
-    return `
-      <section class="dashboard-p2-panel dashboard-usage-guide is-${utils.escapeHtml(type)}" aria-label="${utils.escapeHtml(group.title)}">
-        <header class="dashboard-p2-panel-head">
-          <div><span class="dashboard-kicker">${utils.escapeHtml(group.kicker)}</span><h3>${utils.escapeHtml(group.title)}</h3></div>
-          <span class="dashboard-status">${utils.escapeHtml(group.status)}</span>
-        </header>
-        ${group.intro ? `<p class="dashboard-usage-guide-intro">${utils.escapeHtml(group.intro)}</p>` : ""}
-        <div class="dashboard-usage-guide-list" role="list">
-          ${group.rows.map((item, index) => renderUsageGuideRow(item, index, interactive)).join("")}
-        </div>
-      </section>`;
+  function renderUsageGuide(group) {
+    return `<details class="dashboard-usage-guide">
+      <summary>${esc(group.title)}</summary>
+      <div class="dashboard-usage-guide-list">${group.rows.map((item, index) => renderUsageGuideRow(item, index, true)).join("")}</div>
+    </details>`;
   }
 
   function renderLayout(knowledge, workbench) {
-    const guides = usageGuideGroups();
-    return `
-      <section class="dashboard-p2-layout">
-        ${knowledge}
-        <div class="dashboard-p2-action-grid">
-          ${workbench}
-          ${renderUsageGuide(guides.operational, "operational")}
-        </div>
-      </section>`;
+    return `<section class="dashboard-p2-layout">${workbench}${knowledge}${renderUsageGuide(usageGuideGroups().operational)}</section>`;
   }
 
-  function panels({ summary, issueSummary, recentIssues = [], issueDataState = "loading", maturitySummary = {} }) {
+  function panels({ summary, issueSummary, issueDataState = "loading", maturitySummary = {}, selectedIssueGroup, projectOrder }) {
     return {
       knowledge: renderKnowledge(summary),
-      workbench: renderWorkbench({ issueSummary, recentIssues, issueDataState, maturitySummary }),
+      workbench: renderWorkbench({ issueSummary, issueDataState, maturitySummary, selectedIssueGroup, projectOrder }),
     };
   }
 
@@ -386,5 +396,44 @@
     lastPanels.set(root, next);
   }
 
-  components.P2ProductWorkspace = { render, mount };
+  function captureVisit(state, visits, environmentObjectPathLabels) {
+    const target = state.activeUserTarget;
+    if (!target?.id || !target.title || target.objectType === "page") return;
+    const route = state.activeRoute;
+    const view = state.activeView;
+    const visit = { route, title: target.title, context: target.objectLabel || "" };
+    if (view === "maintenance" && target.id === state.selectedMaintenanceId) {
+      visit.selectedMaintenanceId = target.id;
+      visit.section = state.activeMaintenancePage;
+      if (visit.section === "standards") {
+        if (!state.activeStandardFramework || !state.activeStandardTableId) return;
+        visit.standardFramework = state.activeStandardFramework;
+        visit.standardTableId = state.activeStandardTableId;
+        visit.context = window.sapdComponents.AppShell?.getRouteInfo?.(route)?.item?.label || visit.context;
+      }
+    } else if (view === "capabilities" && target.id === state.selectedCapabilityId) {
+      visit.selectedCapabilityId = target.id;
+      visit.tab = state.activeCapabilityRelationTab;
+    } else if (view === "environment" && state.activeEnvironmentTab === "mapping" && state.selectedEnvironmentId) {
+      if (target.id !== (state.selectedEnvironmentObjectId || state.selectedEnvironmentSegmentId || state.selectedEnvironmentId)) return;
+      visit.selectedEnvironmentId = state.selectedEnvironmentId;
+      visit.selectedEnvironmentSegmentId = state.selectedEnvironmentSegmentId;
+      visit.selectedEnvironmentObjectId = state.selectedEnvironmentObjectId;
+      if (visit.selectedEnvironmentObjectId && !visit.selectedEnvironmentSegmentId) return;
+      visit.context = environmentObjectPathLabels(target.id).join(" / ") || visit.context;
+    } else if (view === "dev-lifecycle" && state.selectedDevProcessId === target.id) {
+      visit.selectedProcessId = target.id;
+    } else if (view === "data-lifecycle" && state.selectedDataProcessId === target.id) {
+      visit.selectedProcessId = target.id;
+    } else if (view === "content" && route.startsWith("/guides/") && target.objectType?.startsWith("security_guide")) {
+      visit.selectedContentId = state.selectedContentId;
+      visit.slide = state.selectedContentSlideIndex;
+      visit.tab = state.activeModelingLanguageTab;
+    } else return;
+    visit.key = JSON.stringify([route, visit.section, visit.standardTableId, visit.selectedEnvironmentId,
+      visit.selectedEnvironmentSegmentId, target.id, visit.slide, visit.tab]);
+    return [visit, ...visits.filter((item) => item.key !== visit.key)].slice(0, 6);
+  }
+
+  components.P2ProductWorkspace = { render, mount, renderWorkplace, captureVisit };
 })();

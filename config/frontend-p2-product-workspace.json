@@ -1,8 +1,15 @@
 {
-  "version": "2026-07-26.p2-system-home-dashboard-v5",
+  "version": "2026-12-21.apple-shell-morandi-043",
   "impact": "shared runtime",
   "routes": [
     "/",
+    "/workbench",
+    "/workbench/annotations",
+    "/workbench/maturity",
+    "/guides",
+    "/knowledge",
+    "/search",
+    "/settings/system",
     "/knowledge/capabilities",
     "/knowledge/scopes",
     "/knowledge/environment-objects",
@@ -19,25 +26,26 @@
     "purpose": "system-home-dashboard",
     "pageHeader": {
       "owner": "AppShell",
-      "eyebrow": "SAPD WIKI",
-      "title": "全局导航",
+      "title": "工作概览",
       "duplicateBodyHeading": "forbidden"
     },
     "sources": ["analytics-summary", "maintenance-index", "/api/v1/dashboard/knowledge-summary", "AppShell manifest"],
     "recentWork": {
       "issueSource": "local user database",
       "issueLimit": 3,
-      "issueOrder": "updated-desc-independent-of-workbench-sort",
-      "maturitySource": "/api/v1/maturity/workspace + controlled local project state",
+      "issueOrder": "filter-by-status-then-updated-desc-independent-of-workbench-sort",
+      "maturitySource": "/api/v1/maturity/summary",
+      "maturityLegacy": "local-updates-only-on-explicit-summary-unavailable",
+      "maturityOrder": ["recentInProgress", "recentProjects"],
       "maturityLimit": 3,
       "maturityResultRule": "show-current-index-only-when-formal-statistics-ready",
-      "overflowMenu": "one-contextual-more-menu-per-section",
+      "openAll": "one-direct-link-per-section",
       "directOpen": "rows-open-explicit-business-object"
     },
     "dashboardComposition": {
       "owner": "independent-work-items-dashboard",
-      "title": "待办工作",
-      "layers": ["issue-workstream-summary", "issue-action-list", "maturity-workstream-summary", "maturity-action-list", "local-update-footer"],
+      "sections": ["成熟度评估", "Issue 办理"],
+      "layers": ["maturity-summary-and-list", "issue-groups-and-list", "knowledge-directory", "statistics", "quick-start"],
       "rule": "action-lists-are-bounded-subsections-not-recent-content-walls",
       "crossStreamSummary": "forbidden",
       "quickContinue": "latest-explicit-business-object",
@@ -46,8 +54,8 @@
     "usageGuide": {
       "owner": "dashboard-usage-guide",
       "placement": {
-        "primary": "beside-work-items",
-        "statistics": "separate-above-actions"
+        "primary": "folded-below-directory",
+        "statistics": "inside-directory"
       },
       "pattern": "single-document-directory",
       "groups": {
@@ -55,14 +63,14 @@
       },
       "routes": ["/settings/ai-integration", "/workbench/annotations", "/workbench/maturity"],
       "rule": "three-operational-topics-have-business-flow-and-specific-action",
-      "columnBalance": "work-items-65-quick-start-35"
+      "columnBalance": "projects-and-issues-equal"
     },
     "knowledgeLayout": {
-      "pattern": "asymmetric-integrated-color-mosaic",
+      "pattern": "eight-domain-links-with-statistics",
       "objectGrain": "one-statistic-per-business-object",
       "crossGrainAggregation": "forbidden",
-      "globalNavigationData": "merged-into-statistics-mosaic",
-      "responsiveFallback": "two-columns-then-one-column"
+      "globalNavigationData": "folded-below-key-counts",
+      "responsiveFallback": "four-then-two-domain-columns"
     },
     "statistics": [
       "capabilities",
@@ -70,7 +78,7 @@
       "security-technical-services",
       "security-technical-modules",
       "security-technical-measures",
-      "standard-controls",
+      "standard-index-rows",
       "information-environments",
       "environment-segment-types",
       "information-objects",

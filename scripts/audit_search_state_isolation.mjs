@@ -25,6 +25,14 @@ const environmentBasemapViewer = read("frontend/capability-browser/components/En
 const standardTable = read("frontend/capability-browser/components/StandardFrameworkTable.js");
 const stylesCss = read("frontend/capability-browser/styles.css");
 
+function hasGlobalSearchField(source) {
+  const fields = source.match(/<input\b[^>]*\sid="searchInput"[^>]*>/g) || [];
+  return fields.length === 1 && ['type="search"', 'aria-label="全局搜索"',
+    'placeholder="搜索能力、服务、标准或指南"', 'data-search-history-kind="global"']
+    .every(attribute => fields[0].includes(attribute));
+}
+const activation = snippet(appJs, "function activateGlobalSearchResult(result)", "\nfunction ");
+
 const searchInputHandler = snippet(appJs, '$("searchInput")?.addEventListener("input"', '$("capabilitySearchInput")?.addEventListener("input"');
 const capabilityInputHandler = snippet(appJs, '$("capabilitySearchInput")?.addEventListener("input"', 'document.addEventListener("input", (event) => {');
 const environmentInputHandler = snippet(appJs, 'if (event.target?.id !== "environmentSearchInput") return;', '$("devLifecycleStageSearch")?.addEventListener');
@@ -46,10 +54,8 @@ const checks = [
     message: "top global search must not write page search state or capability search input.",
   },
   {
-    id: "legacy_global_search_placeholder_is_global",
-    ok:
-      indexHtml.includes('id="searchInput" type="search" placeholder="全局搜索知识、能力、标准、指南"') &&
-      appShell.includes('id="searchInput" type="search" placeholder="全局搜索知识、能力、标准、指南"'),
+    id: "global_search_field_in_boot_and_live_shell",
+    ok: hasGlobalSearchField(indexHtml) && hasGlobalSearchField(appShell),
     message: "global search placeholders must describe global search, not a page filter.",
   },
   {
@@ -314,11 +320,12 @@ const checks = [
   {
     id: "global_search_can_activate_results",
     ok:
-      appJs.includes("function activateGlobalSearchResult(result)") &&
-      appJs.includes("activateRoute(result.route)") &&
-      appJs.includes("selectedCapabilityId") &&
-      appJs.includes("selectedMaintenanceId") &&
-      appJs.includes("selectedProcessId"),
+      activation.includes('activateRoute(result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route)') &&
+      activation.includes("state.selectedCapabilityId = result.selectedCapabilityId") &&
+      activation.includes("state.selectedMaintenanceId = result.selectedMaintenanceId") &&
+      activation.includes("state.selectedDevProcessId = result.selectedProcessId") &&
+      activation.includes("state.selectedDataProcessId = result.selectedProcessId") &&
+      activation.includes("state.selectedContentId = result.selectedContentId"),
     message: "global search results must activate the matching page and selected object when possible.",
   },
   {

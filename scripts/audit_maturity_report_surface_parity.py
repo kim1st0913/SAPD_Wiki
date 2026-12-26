@@ -96,7 +96,8 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
         checks.append(row)
 
     section_ids = set(sections)
-    check("报告模型版本", model.get("schemaVersion") == "sapd-maturity-report-model-v2")
+    version = model.get("schemaVersion")
+    check("报告模型版本", version in {"sapd-maturity-report-model-v2", "sapd-maturity-report-model-v3"})
     check("11 个报告章节", section_ids == REQUIRED_SECTIONS, sorted(REQUIRED_SECTIONS), sorted(section_ids))
     check(
         "结果版本哈希",
@@ -105,7 +106,7 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
     )
     check("JSON 内 HTML 与磁盘 HTML", bool(html) and html == disk_html)
     check("JSON 内 Markdown 与磁盘 Markdown", bool(markdown) and markdown == disk_markdown)
-    check("HTML 报告模型标识", "data-report-model='sapd-maturity-report-model-v2'" in html)
+    check("HTML 报告模型标识", f"data-report-model='{version}'" in html)
     check("HTML 无结果哈希业务展示", "结果哈希" not in html and "报告快照：" not in html)
 
     summary = result.get("summary") or {}
@@ -138,7 +139,7 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
     )
     check("L2 雷达轴 ID/名称/当前/目标", capability_axis_fields, len(radar_capabilities), sum(1 for axis in axes if axis.get("id") in radar_capability_by_id))
     hierarchy_groups = (sections.get("hierarchy_statistics") or {}).get("groups") or []
-    flattened_ids = [capability.get("id") for group in hierarchy_groups for capability in group.get("capabilities") or []]
+    flattened_ids = [capability.get("id") for group in hierarchy_groups for capability in group.get("capabilities") or [] if capability.get("id") in radar_capability_by_id]
     check("L2 雷达顺序与 T/G/M 分组", axis_ids == flattened_ids)
     group_counts = Counter(axis.get("groupCode") for axis in axes)
     check(
@@ -153,7 +154,8 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
     dimension_ok = len(dimension_axes) == 4 and all(
         axis.get("id") in DIMENSIONS
         and same(axis.get("current"), summary.get("dimensionResults", {}).get(axis["id"]))
-        and same(axis.get("target"), summary.get("targetIndex"))
+        and same(axis.get("target"), summary.get("targetDimensionResults", {}).get(axis["id"])
+                 if version == "sapd-maturity-report-model-v3" else summary.get("targetIndex"))
         for axis in dimension_axes
     )
     check("四维雷达 4 轴当前/目标", dimension_ok, 4, len(dimension_axes))
@@ -224,7 +226,7 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
         "projectId": model.get("project", {}).get("id") or summary.get("id"),
         "reportId": payload.get("id"),
         "resultHash": model.get("resultVersion", {}).get("resultHash"),
-        "reportPath": str(report_path.relative_to(ROOT)),
+        "reportPath": str(report_path.relative_to(ROOT) if report_path.is_relative_to(ROOT) else report_path),
         "counts": {
             "capabilities": len(capabilities),
             "dimensions": len(dimension_axes),
@@ -239,6 +241,8 @@ def result_matrix(report_path: Path) -> dict[str, Any]:
 
 
 def latest_report_paths(project_id: str) -> list[Path]:
+    if not REPORT_ROOT.is_dir():
+        return []
     project_dirs = [REPORT_ROOT / project_id] if project_id else sorted(path for path in REPORT_ROOT.iterdir() if path.is_dir())
     paths: list[Path] = []
     for project_dir in project_dirs:
@@ -290,8 +294,9 @@ def source_contract_checks() -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--project-id", default="", help="Audit only one project; default audits every latest local artifact.")
+    parser.add_argument("--report", type=Path, help="Audit an isolated report.json and its sibling files.")
     args = parser.parse_args()
-    paths = latest_report_paths(args.project_id)
+    paths = [args.report] if args.report else latest_report_paths(args.project_id)
     if not paths:
         print(json.dumps({"ok": False, "error": "no persisted maturity report artifacts found"}, ensure_ascii=False, indent=2))
         return 2

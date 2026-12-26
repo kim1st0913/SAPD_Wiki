@@ -40,9 +40,9 @@ requireContract(
 requireContract(
   includesAll(component, [
     'data-maturity-action="manage-template-project"',
-    ">编辑</button>",
+    'managed?.project.readOnly ? "查看快照" : "编辑"',
     'data-maturity-action="open-source-project-template"',
-    ">进入项目优化</button>",
+    ">查看快照</button>",
     'data-maturity-action="copy-template-to-manager"',
     'title="创建副本">创建副本</button>',
     'const [primaryLabel, primaryTab] = projectPrimaryAction(project)',
@@ -52,7 +52,7 @@ requireContract(
 
 requireContract(
   includesAll(component, [
-    "if (isCustom) return renderCustomTemplateEditor(detail)",
+    'if (isCustom && !detail.project.readOnly && detail.project.status === "template_configuring") return renderCustomTemplateEditor(detail)',
     "maturity-v47-template-shell-header",
     "maturity-v47-template-identity",
     "maturity-v47-template-actions",
@@ -591,7 +591,7 @@ requireContract(
     'detail.template.status !== "validated"',
     "publishedFromProjectId",
     "publishedFromProjectName",
-    "项目来源模板只能回到原项目修改",
+    "已生效的项目模板保留原快照",
     "项目：",
   ]),
   "成熟度首页必须支持用同一图谱编辑器新增模板；项目模板校验保存后进入模板管理并显示来源项目。",
@@ -694,7 +694,7 @@ requireContract(
     "function compactTemplateForLocalStorage(template",
     "stored.rubricStorageRef = base.id",
     "function compactMaturityStoreForRetry(store)",
-    "writeStore(compactMaturityStoreForRetry(store))",
+    "writeStore(compactMaturityStoreForRetry(compactStore))",
   ]),
   "模板保存必须压缩可从基础模板恢复的评分依据，并在本地存储容量紧张时压缩历史报告后重试。",
 );
@@ -902,7 +902,7 @@ requireContract(
     "maturity-v55-template-state",
     "function templateLibraryStatus(record)",
     'label: "项目锁定", className: "is-locked"',
-    "项目来源模板仅允许在来源项目内修改",
+    "原项目快照只读，调整范围请先创建独立副本",
     "function renderTemplateProjectOrigin(record)",
     "maturity-v57-template-project-origin",
     "来自项目",
@@ -910,6 +910,9 @@ requireContract(
     'data-maturity-action="export-global-template"',
   ]) && !component.includes("不可删除") && !component.includes("maturity-v54-template-main-actions") && includesAll(styles, [
     ".maturity-v56-template-action-grid.has-1-actions",
+    ".maturity-v56-template-action-grid.has-2-actions",
+    ".maturity-v56-template-action-grid.has-5-actions",
+    ".maturity-v56-template-action-grid.has-6-actions",
     ".maturity-v56-template-action-grid.has-3-actions",
     ".maturity-v56-template-action-grid.has-4-actions",
     "grid-template-columns: repeat(3, minmax(0, 1fr))",
@@ -921,7 +924,7 @@ requireContract(
     "justify-content: flex-start",
     "text-align: left",
   ]),
-  "模板操作必须先按资产类型固定为 1 / 3 / 4 个动作，再使用单槽、三等分或 2×2 等宽网格；标准模板仅显示导出。",
+  "模板操作按来源和状态显示，支持直用、复制、查看或修订，标准模板只可导出或用于建项。",
 );
 
 requireContract(

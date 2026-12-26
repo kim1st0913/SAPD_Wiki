@@ -21,6 +21,7 @@ from sapd_wiki.maturity import (  # noqa: E402
     calculate_maturity_assessment,
     validate_maturity_template,
 )
+from sapd_wiki.maturity_workspace import _resolve_criteria  # noqa: E402
 from sapd_wiki.maturity_v16_rubric import (  # noqa: E402
     CAPABILITY_RANGES,
     CAPABILITY_RUBRICS,
@@ -110,7 +111,27 @@ def main() -> int:
     moved_to_tof = copy.deepcopy(project_details["demo-project-001"])
     moved_to_tof["template"] = copy.deepcopy(template)
     moved_regular_item = next(item for item in moved_to_tof["template"]["scoreItems"] if item["capabilityId"] != tof_capability["id"])
-    moved_regular_item["capabilityId"] = tof_capability["id"]
+    def move_focus(candidate, source_item, destination):
+        # An item cannot move to a different L2 while its focus and siblings stay behind.
+        focus_id = source_item["focusId"]
+        for cap in candidate["capabilities"]:
+            if focus_id in cap["focusIds"]:
+                cap["focusIds"].remove(focus_id)
+            if cap["id"] == destination["id"]:
+                cap["focusIds"].append(focus_id)
+        next(f for f in candidate["focuses"] if f["id"] == focus_id)["capabilityId"] = destination["id"]
+        for point in candidate["scoreItems"]:
+            if point["focusId"] == focus_id:
+                point["capabilityId"] = destination["id"]
+        candidate.update(type="custom", status="validated")
+        _resolve_criteria(candidate, template)
+        require(source_item["rubricSourceType"] == "CUSTOM_GENERIC_FALLBACK", "moved focus must use generic criteria")
+
+    broken = copy.deepcopy(template)
+    broken["scoreItems"][0]["capabilityId"] = tof_capability["id"]
+    require(any(e["code"] == "score_item_parent_invalid" for e in validate_maturity_template(broken)["errors"]),
+            "misaligned point owner must be rejected")
+    move_focus(moved_to_tof["template"], moved_regular_item, tof_capability)
     moved_regular_entry = next(entry for entry in moved_to_tof["scoreEntries"] if entry["scoreItemId"] == moved_regular_item["id"])
     moved_regular_entry["elements"] = {key: "L2" for key in ELEMENT_KEYS}
     moved_regular_entry["targetElements"] = {key: "L3" for key in ELEMENT_KEYS}
@@ -123,7 +144,7 @@ def main() -> int:
     moved_to_regular["template"] = copy.deepcopy(template)
     moved_tof_item = next(item for item in moved_to_regular["template"]["scoreItems"] if item["capabilityId"] == tof_capability["id"])
     regular_capability = next(item for item in moved_to_regular["template"]["capabilities"] if item["id"] != tof_capability["id"])
-    moved_tof_item["capabilityId"] = regular_capability["id"]
+    move_focus(moved_to_regular["template"], moved_tof_item, regular_capability)
     moved_tof_entry = next(entry for entry in moved_to_regular["scoreEntries"] if entry["scoreItemId"] == moved_tof_item["id"])
     moved_tof_entry["elements"] = {key: "L2" for key in ELEMENT_KEYS}
     moved_tof_entry["targetElements"] = {key: "L3" for key in ELEMENT_KEYS}

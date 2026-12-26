@@ -180,9 +180,9 @@ class WindowsPolicyTests(unittest.TestCase):
         package_lock = json.loads(
             (root / "apps/electron/package-lock.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(package["version"], "0.4.3")
-        self.assertEqual(package_lock["version"], "0.4.3")
-        self.assertEqual(package_lock["packages"][""]["version"], "0.4.3")
+        self.assertEqual(package["version"], "0.5.0")
+        self.assertEqual(package_lock["version"], "0.5.0")
+        self.assertEqual(package_lock["packages"][""]["version"], "0.5.0")
 
     def test_stable_policy_excludes_product_identity_and_payload(self) -> None:
         with tempfile.TemporaryDirectory() as name:

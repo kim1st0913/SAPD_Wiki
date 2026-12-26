@@ -411,7 +411,7 @@
         return {
           focus: compactEntity(group.focus),
           scope: compactEntity(group.scope, "未命名作用域"),
-          services: confirmedServices.map(compactEntity),
+          services: confirmedServices.map((service) => ({ ...compactEntity(service), navigationId: service.id || "" })),
           candidateServices: candidateServices.map(compactEntity),
           technologyModules,
           technicalMeasures,
@@ -1355,7 +1355,7 @@
           id: `${focusId}:${service.id}:${scope.id}`,
           focus: focusEntity,
           scope,
-          services: [service],
+          services: [{ ...service, navigationId: objectsById[service.id]?.id || "" }],
           modules: [...modules, ...measures],
           status: "mapped",
           dataSource: "capability-workbench.json",
@@ -1674,7 +1674,8 @@
     const coverageDenominators = dictionaryCoverageDenominators(management, allTechnicalRows, allManagementRows);
     const isFocus = selectedDetail?.type === "capability_focus";
     const canUseObjectProjection = capabilityProjectionMatchesSelected(capabilityProjection, selectedDetail);
-    const projectedTechnicalRows = canUseObjectProjection ? list(capabilityProjection?.technicalMappingRows || capabilityProjection?.technical_mapping_rows) : [];
+    const projectedTechnicalRows = canUseObjectProjection ? list(capabilityProjection?.technicalMappingRows || capabilityProjection?.technical_mapping_rows)
+      .map((row) => ({ ...row, services: list(row.services).map((service) => ({ ...service, navigationId: service.id || "" })) })) : [];
     const projectedManagementRows = canUseObjectProjection ? list(capabilityProjection?.managementMappingRows || capabilityProjection?.management_mapping_rows) : [];
     const projectedStandardRows = canUseObjectProjection ? list(capabilityProjection?.standardMappingRows || capabilityProjection?.standard_mapping_rows) : [];
     const selectedProjectedStandardRows = projectedStandardRows.filter((row) => visibleFocusIdSet.has(row.focus?.id));
@@ -4898,7 +4899,7 @@
         continue;
       }
       for (const service of services) {
-        const compactService = compactEntity(service, "未命名服务");
+        const compactService = { ...compactEntity(service, "未命名服务"), navigationId: service.id || "" };
         const rawRelationNodes = rawServiceRelationNodes(service);
         const relationNodes = uniqueBy(rawRelationNodes, relationNodeKey);
         const exactSeen = new Set();

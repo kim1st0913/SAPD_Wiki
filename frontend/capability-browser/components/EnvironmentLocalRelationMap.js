@@ -785,6 +785,29 @@
     `;
   }
 
+  // Only the explicit object branch may expose the dictionary shortcut.
+  // Compact entity display IDs can be labels, so require the source service ID.
+  function serviceDirectory(viewModel, environmentId, segmentId, objectId) {
+    if (!environmentId || !segmentId || !objectId || viewModel?.selection?.message
+        || viewModel?.selectedMode !== "object" || viewModel.selectedEnvironment?.id !== environmentId
+        || viewModel.selectedSegment?.id !== segmentId || viewModel.selectedObject?.id !== objectId) return "";
+    const services = new Map();
+    for (const row of utils.list(viewModel.scopeServiceRows)) {
+      if (row.environment?.id !== environmentId || row.object?.id !== objectId) continue;
+      for (const service of utils.list(row.services)) {
+        if (service?.navigationId && service.id === service.navigationId) services.set(service.navigationId, service);
+      }
+    }
+    if (!services.size) return "";
+    return `<div class="shell-service-picker">
+      <select aria-label="当前对象的技术服务" data-shell-service-picker>
+        <option value="">选择关联服务</option>
+        ${[...services].map(([id, service]) => `<option value="${utils.escapeHtml(id)}">${utils.escapeHtml(utils.codeTitleOf(service))}</option>`).join("")}
+      </select>
+      <button type="button" data-shell-open-service disabled>查看定义</button>
+    </div>`;
+  }
+
   function renderMappingTab({ viewModel, selectedRowId, selectedEnvironmentId, selectedSegmentId, selectedObjectId, search, expandedIds, catalogCollapsed, graphVariant = "funnel" }) {
     const showObjectRelations = viewModel?.selectedMode === "object";
     const hasSelection = Boolean(viewModel?.selectedMode);
@@ -793,6 +816,7 @@
     return `
       <div class="environment-mapping-workbench ${catalogCollapsed ? "catalog-collapsed" : ""}">
         <div class="environment-workspace-control-row page-local-search-toolbar">
+          ${serviceDirectory(viewModel, selectedEnvironmentId, selectedSegmentId, selectedObjectId)}
           ${renderEnvironmentSearchControl(search)}
         </div>
         <button

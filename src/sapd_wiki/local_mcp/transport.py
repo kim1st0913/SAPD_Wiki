@@ -8,17 +8,14 @@ import secrets
 import time
 import unicodedata
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
-from mcp.server.auth.settings import (
-    AuthSettings,
-    ClientRegistrationOptions,
-    RevocationOptions,
-)
-from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+try:
+    from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+except ModuleNotFoundError:  # The isolated 2.x adapter shares only the handshake set.
+    from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS as SUPPORTED_PROTOCOL_VERSIONS
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -26,7 +23,6 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .audit import AuditEvent, AuditLogger
-from .auth import LocalOAuthProvider, SCOPE
 from .control_store import ControlStore
 from .mcp_tools import KnowledgeService, SERVER_INSTRUCTIONS, register_tools
 from .visual_limits import (
@@ -35,6 +31,9 @@ from .visual_limits import (
     MAX_RESPONSE_BYTES,
 )
 
+
+if TYPE_CHECKING:
+    from .auth import LocalOAuthProvider
 
 PROTOCOL_VERSION = "2025-11-25"
 ACCEPTED_PROTOCOL_VERSIONS = frozenset(SUPPORTED_PROTOCOL_VERSIONS)
@@ -228,6 +227,12 @@ class TransportContractMiddleware:
             # Connection diagnostics must never change the MCP protocol result.
             return
 
+    def _accept_version_header(self, version: str) -> bool:
+        return version in ACCEPTED_PROTOCOL_VERSIONS
+
+    async def _dispatch(self, scope: Scope, replay: Receive, send: Send, source: Receive) -> None:
+        await self.app(scope, replay, send)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -280,7 +285,7 @@ class TransportContractMiddleware:
                 )
                 return
             version = headers.get("mcp-protocol-version")
-            if version is not None and version not in ACCEPTED_PROTOCOL_VERSIONS:
+            if version is not None and not self._accept_version_header(version):
                 await _json_response(
                     scope,
                     receive,
@@ -400,7 +405,7 @@ class TransportContractMiddleware:
         try:
             with anyio.fail_after(self.timeout_seconds):
                 async with self._semaphore:
-                    await self.app(scope, replay_receive, limited_send)
+                    await self._dispatch(scope, replay_receive, limited_send, receive)
                     if not response_finished:
                         await _json_response(
                             scope,
@@ -410,6 +415,9 @@ class TransportContractMiddleware:
                             {"error": "TRANSPORT_RESPONSE_INCOMPLETE"},
                         )
         except TimeoutError:
+            if response_finished:
+                # A final send might already have submitted headers.
+                return
             await _json_response(
                 scope, replay_receive, send, 504, {"error": "REQUEST_TIMEOUT"}
             )
@@ -422,6 +430,8 @@ def _remap_oauth_routes(
     enable_dcr: bool,
 ) -> None:
     """mcp 1.28.1 uses root OAuth paths; the frozen contract uses /oauth/*."""
+
+    from .auth import SCOPE
 
     async def protected_resource_metadata(_request: object) -> JSONResponse:
         issuer = provider.config.issuer_url.rstrip("/")
@@ -676,6 +686,8 @@ def build_transport_app(
     provider branch remains available only to isolated historical callers; it
     does not enter the v2 Sidecar composition.
     """
+    from mcp.server.fastmcp import FastMCP
+
     fastmcp_kwargs: dict[str, Any] = {
         "name": "SAPD Wiki",
         "instructions": SERVER_INSTRUCTIONS,
@@ -691,6 +703,11 @@ def build_transport_app(
         ),
     }
     if provider is not None:
+        from mcp.server.auth.settings import (
+            AuthSettings, ClientRegistrationOptions, RevocationOptions,
+        )
+        from .auth import SCOPE
+
         auth_settings = AuthSettings(
             issuer_url=provider.config.issuer_url,
             resource_server_url=provider.config.resource_url,

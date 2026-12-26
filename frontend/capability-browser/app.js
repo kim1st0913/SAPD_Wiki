@@ -1395,7 +1395,7 @@ function flattenStandardSearchItems(standards) {
       route: framework.route || `/standards/${framework.id}`,
       standardFramework: framework.id,
       targetText: framework.title || framework.id,
-      subtitle: compactSearchText(framework.totalRows ? `${framework.totalRows} 条控制项` : "", framework.frameworkCode),
+      subtitle: compactSearchText(framework.totalRows ? `${framework.totalRows} 条索引记录` : "", framework.frameworkCode),
       searchText: compactSearchText(framework.title, framework.id, framework.frameworkCode),
     });
   });
@@ -1882,6 +1882,7 @@ async function runGlobalSearchPage() {
 }
 
 function clearGlobalSearchPanel({ keepQuery = false } = {}) {
+  state.globalSearchRequestSeq++;
   state.globalSearchOpen = false;
   state.globalSearchLoading = false;
   state.globalSearchResults = [];
@@ -1903,6 +1904,7 @@ function activeGlobalSearchRootElement() {
 function activeSearchRootElement() {
   const workspaceMap = {
     overview: "overviewWorkspace",
+    catalogue: "catalogueWorkspace",
     search: "searchWorkspace",
     settings: "settingsWorkspace",
     capabilities: "capabilityWorkspace",
@@ -2752,7 +2754,7 @@ function activateGlobalSearchResult(result) {
   }
   const activationQuery = searchTextForActivatedResult(result);
   clearGlobalSearchPanel({ keepQuery: true });
-  activateRoute(result.route);
+  activateRoute(result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route);
   if (result.standardFramework) state.activeStandardFramework = result.standardFramework;
   if (result.standardTableId) state.activeStandardTableId = result.standardTableId;
   if (result.referenceTab) state.activeReferenceTab = result.referenceTab;
@@ -3302,7 +3304,7 @@ function scheduleCapabilityRenderAfterPackageLoad(name) {
 }
 
 function routePackagesForCurrentState() {
-  if (state.activeView === "placeholder") return [];
+  if (state.activeView === "placeholder" || state.activeView === "catalogue") return [];
   if (state.activeView === "workbench") return [];
   if (state.activeView === "search") return [];
   if (state.activeView === "settings") return [];
@@ -5964,6 +5966,12 @@ async function readUserNotes() {
   return data.notes;
 }
 
+function refreshIssueViews() {
+  // A delayed notes response must not unmount an unrelated project, dialog or file picker.
+  if (state.activeView === "overview") renderOverview();
+  if (state.activeView === "workbench" && ["/workbench", "/workbench/annotations"].includes(state.activeRoute)) renderWorkbench();
+}
+
 function ensureUserNotesLoaded({ force = false } = {}) {
   if (state.userNotesLoadPromise) return state.userNotesLoadPromise;
   if (!force && (state.userNotesLoaded || state.userNotesLoadError)) return Promise.resolve(!state.userNotesLoadError);
@@ -5986,7 +5994,7 @@ function ensureUserNotesLoaded({ force = false } = {}) {
       state.userNotesLoadPromise = null;
       if (revision !== state.userNotesRevision) return ensureUserNotesLoaded({ force: true });
       renderUserAnnotationDrawer();
-      if (state.activeView === "workbench" || state.activeView === "overview") renderActiveView();
+      refreshIssueViews();
       scheduleAnnotationAnchorMarkers("user-notes-loaded");
     });
   return state.userNotesLoadPromise;
@@ -6394,6 +6402,7 @@ function renderUserAnnotationDrawer(options = {}) {
     "userAnnotationMount",
     components.UserAnnotationDrawer.render({
       open: state.userAnnotationDrawerOpen,
+      writing: Boolean(state.annotationDraftTarget || state.userAnnotationDraft),
       target,
       pageTarget,
       notes: state.userNotes,
@@ -6823,6 +6832,26 @@ function resolveMaintenanceSectionId(section) {
   return MAINTENANCE_SECTION_FIELDS[section] ? section : maintenanceSectionForPage(section);
 }
 
+let serviceRefreshQueued = false;
+
+function refreshMaintenanceAfterLoad() {
+  if (state.activeMaintenancePage !== "services" || !$("sourceList")?.querySelector(".technical-service-maintenance-table")) {
+    return renderMaintenance();
+  }
+  if (serviceRefreshQueued) return;
+  serviceRefreshQueued = true;
+  const route = state.activeRoute;
+  requestAnimationFrame(function refresh() {
+    serviceRefreshQueued = false;
+    if (state.activeView !== "maintenance" || state.activeRoute !== route || state.activeMaintenancePage !== "services") return;
+    // Supplemental tables must not replace a button between press and click.
+    if (document.querySelector("#maintenanceWorkspace :active")) return refreshMaintenanceAfterLoad();
+    const detail = state.maintenanceDetail;
+    const keep = detail?.route === route && detail.id === state.selectedMaintenanceId;
+    renderMaintenance({ preserveTableScroll: true, previousDetail: keep ? detail : null, detailId: keep ? detail.id : null });
+  });
+}
+
 function ensureMaintenanceSectionLoaded(section) {
   const sectionId = resolveMaintenanceSectionId(section);
   if (!sectionId || state.loadedMaintenanceSections.has(sectionId)) return false;
@@ -6835,7 +6864,7 @@ function ensureMaintenanceSectionLoaded(section) {
       mergeMaintenanceSectionPayload(envelope?.data);
       state.loadedMaintenanceSections.add(sectionId);
       state.maintenanceSectionLoads.delete(sectionId);
-      if (state.activeView === "maintenance" && maintenanceRenderSectionsForPage(state.activeMaintenancePage).includes(sectionId)) renderMaintenance();
+      if (state.activeView === "maintenance" && maintenanceRenderSectionsForPage(state.activeMaintenancePage).includes(sectionId)) refreshMaintenanceAfterLoad();
     })
     .catch((error) => {
       console.warn(`知识库字典分片加载失败：${sectionId}`, error);
@@ -6855,7 +6884,7 @@ function ensureMaintenancePackageLoaded(packageName) {
       state.activeView === "maintenance" &&
       maintenanceRenderPackagesForPage(state.activeMaintenancePage).includes(packageName)
     ) {
-      renderMaintenance();
+      refreshMaintenanceAfterLoad();
     }
   });
   return true;
@@ -8385,7 +8414,7 @@ function renderModelingLanguageGuide(routeInfo = {}) {
   ensureUserFavoritesLoaded();
   const workspace = $("contentWorkspace");
   const detailPane = document.querySelector(".content-detail-pane");
-  workspace?.classList.remove("guide-slide-layout");
+  workspace?.classList.remove("guide-slide-layout", "maturity-guide-workspace");
   workspace?.classList.add("modeling-language-guide-workspace");
   detailPane?.classList.add("is-hidden");
   if (workspace) {
@@ -8773,189 +8802,138 @@ function formatNumber(value) {
   return number.toLocaleString("zh-CN");
 }
 
-function formatMetricValue(value, unit = "") {
-  if (typeof value === "number") return `${formatNumber(value)}${unit && unit !== "个" ? unit : ""}`;
-  return `${text(value) || "0"}${unit && !text(value).includes(unit) ? unit : ""}`;
-}
-
-function percentOf(value, total) {
-  if (!total) return 0;
-  return Math.max(0, Math.min(100, Math.round((Number(value) / Number(total)) * 100)));
-}
-
-function workbenchSummary({ id, label, shortLabel, route, workbench, tone, dimensions }) {
-  const objects = workbench?.objects && typeof workbench.objects === "object" ? workbench.objects : {};
-  const objectCounts = Object.fromEntries(Object.entries(objects).map(([type, rows]) => [type, rows && typeof rows === "object" ? Object.keys(rows).length : 0]));
-  const metaStats = workbench?.meta?.stats || {};
-  const objectTotal = Number(metaStats.objects) || Object.values(objectCounts).reduce((sum, count) => sum + Number(count || 0), 0);
-  const relationTotal = Number(metaStats.relations) || list(workbench?.relations).length;
-  const evidenceTotal = Number(metaStats.evidenceRefs) || list(workbench?.evidenceRefs).length;
-  const stateLabel = workbench ? (workbench.__data_state === "missing_file" ? "missing_file" : "ready") : "loading";
-  return {
-    id,
-    label,
-    shortLabel,
-    route,
-    tone,
-    dimensions,
-    dataState: stateLabel,
-    objectCounts,
-    objectTotal,
-    relationTotal,
-    evidenceTotal,
-    relationshipGroupCount: list(workbench?.relationshipGroups).length,
-  };
-}
-
 function dashboardSummaries() {
   const summary = state.analyticsSummary || {};
   const maintenanceIndex = state.maintenanceIndex || {};
-  const dictionaryCounts = maintenanceIndex.section_counts || {};
-  const dictionarySections = list(maintenanceIndex.sections);
-  const coverageDimensions = list(summary.coverageSummary?.dimensions);
-  const entryViews = list(summary.moduleSummary?.entryViews);
-  const heroMetrics = list(summary.businessSummary?.heroMetrics);
-  const capabilityMap = summary.businessSummary?.capabilityMap || {};
-  const standardControls = summary.reconciliationSummary?.standardControls || {};
-  const metricById = Object.fromEntries(heroMetrics.map((item) => [item.id, item]));
-  const primaryEntries = list(summary.navigationSummary?.primaryEntries);
-  const secondaryEntries = list(summary.navigationSummary?.secondaryEntries);
   return {
-    raw: summary,
     dataState: summary.meta?.dataState || summary.compatibility?.sourcePackages?.[0]?.dataState || "loading",
-    page: summary.page || {},
-    titleMetric: summary.businessSummary?.headline?.titleMetric || {},
-    supportingText: summary.businessSummary?.headline?.supportingText || "",
-    coverageDimensions,
-    entryViews,
-    heroMetrics,
-    metricById,
-    capabilityMap,
-    standardControls,
-    dictionaryCounts,
-    dictionarySections,
+    capabilityMap: summary.businessSummary?.capabilityMap || {},
+    standardControls: summary.reconciliationSummary?.standardControls || {},
+    dictionaryCounts: maintenanceIndex.section_counts || {},
     knowledgeSummary: state.dashboardKnowledgeSummary || {},
     dictionaryDataState: maintenanceIndex.data_state || maintenanceIndex.dataState || "loading",
-    primaryEntries,
-    secondaryEntries,
-    totalFocuses: Number(summary.coverageSummary?.totalFocuses || summary.meta?.stats?.focusCount || 0),
-    sourcePackageCount: Number(summary.meta?.stats?.sourcePackageCount || list(summary.meta?.sourcePackages).length || 0),
+    totalFocuses: summary.coverageSummary?.totalFocuses ?? summary.meta?.stats?.focusCount,
   };
 }
 
-function renderDashboardMetric({ label, value, unit = "", hint, tone = "neutral" }) {
-  return `
-    <div class="dashboard-metric dashboard-tone-${escapeHtml(tone)}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(formatMetricValue(value, unit))}</strong>
-      <small>${escapeHtml(hint)}</small>
-    </div>
-  `;
+// These are per-tab display choices. No project summary or visit is persisted.
+const shellDashboard = {
+  issueGroup: "", projectOrder: "active", projects: null, visits: [], request: 0,
+};
+
+function loadDashboardProjects({ force = false } = {}) {
+  if (!force && shellDashboard.projects) return shellDashboard.projects;
+  const client = window.sapdDataClient;
+  const validRows = (rows) => Array.isArray(rows) && rows.every((row) =>
+    row?.id && row.route === `/workbench/maturity/${encodeURIComponent(row.id)}`);
+  // The older client knows recent updates only. Its snapshot cannot establish
+  // current lifecycle counts and is never used on a failed summary request.
+  const localUpdates = () => {
+    const snapshot = window.sapdComponents?.MaturityAssessmentWorkbench?.dashboardSnapshot?.(3);
+    return snapshot?.dataState === "ready" && validRows(snapshot.projects) && snapshot.projects.length
+      ? { dataState: "local_updates", recentProjects: snapshot.projects }
+      : { dataState: "summary_unavailable" };
+  };
+  if (typeof client?.getMaturitySummary !== "function") return localUpdates();
+  const request = ++shellDashboard.request;
+  shellDashboard.projects = { dataState: "loading" };
+  Promise.resolve().then(() => client.getMaturitySummary()).then((envelope) => {
+    const data = envelope?.data;
+    if (request !== shellDashboard.request) return;
+    if (data?.dataState === "summary_unavailable") {
+      shellDashboard.projects = localUpdates();
+      return;
+    }
+    if (data?.dataState !== "ready" || !Number.isInteger(data.total) || data.total < 0
+      || !Number.isInteger(data.inProgress) || data.inProgress < 0 || data.inProgress > data.total
+      || !validRows(data.recentProjects) || !validRows(data.recentInProgress)) throw new Error("项目摘要不完整");
+    if (request === shellDashboard.request) shellDashboard.projects = data;
+  }).catch(() => {
+    if (request === shellDashboard.request) shellDashboard.projects = { dataState: "unavailable" };
+  }).finally(() => {
+    if (request !== shellDashboard.request) return;
+    if (state.activeView === "overview") renderOverview();
+    if (state.activeRoute === "/workbench") renderWorkbench();
+  });
+  return shellDashboard.projects;
 }
 
-function renderDashboardCoverageRows(dimensions) {
-  return list(dimensions)
-    .map(
-      (item) => `
-        <div class="dashboard-bar-row">
-          <span>${escapeHtml(item.label)}</span>
-          <div class="dashboard-bar-track"><i class="dashboard-tone-blue" style="width:${Math.max(0, Math.min(100, Number(item.percent) || 0))}%"></i></div>
-          <strong>${escapeHtml(`${formatNumber(item.covered)}/${formatNumber(item.total)}`)}</strong>
-        </div>
-      `,
-    )
-    .join("");
+function rememberShellVisit() {
+  const visits = window.sapdComponents?.P2ProductWorkspace?.captureVisit?.(state, shellDashboard.visits, environmentObjectPathLabels);
+  if (visits) shellDashboard.visits = visits;
 }
 
-function renderDashboardCapabilityMap(map) {
-  const rows = [
-    { label: "能力大类", value: map.categories || 0, tone: "blue" },
-    { label: "能力域", value: map.domains || 0, tone: "green" },
-    { label: "能力", value: map.capabilities || 0, tone: "amber" },
-    { label: "关注点", value: map.focuses || 0, tone: "purple" },
-  ];
-  const total = Number(map.focuses || 0);
-  const colors = [
-    "oklch(0.49 0.055 224)",
-    "oklch(0.51 0.048 150)",
-    "oklch(0.56 0.054 48)",
-    "oklch(0.53 0.05 300)",
-  ];
-  let cursor = 0;
-  const max = Math.max(...rows.map((item) => Number(item.value) || 0), 1);
-  const stops = rows
-    .map((item, index) => {
-      const start = cursor;
-      const end = cursor + (Number(item.value || 0) / max) * 25;
-      cursor = end;
-      return `${colors[index]} ${start}% ${end}%`;
-    })
-    .join(", ");
-  return `
-    <div class="dashboard-donut-wrap">
-      <div class="dashboard-donut" style="background:conic-gradient(${escapeHtml(stops || "oklch(0.86 0.014 86) 0% 100%")})">
-        <div><strong>${escapeHtml(formatNumber(total))}</strong><span>关注点</span></div>
-      </div>
-      <div class="dashboard-legend">
-        ${rows
-          .map(
-            (item, index) => `
-              <div><i style="background:${colors[index]}"></i><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(formatNumber(item.value))}</strong></div>
-            `,
-          )
-          .join("")}
-      </div>
-    </div>
-  `;
+function resumeShellVisit(visit) {
+  if (!visit || deferIssueNavigation(() => resumeShellVisit(visit), visit.title)) return;
+  const alias = { measures: "/knowledge/technical-measures", processes: "/knowledge/processes" }[visit.section];
+  activateRoute(alias || visit.route);
+  if (state.activeRoute !== visit.route) return;
+  if (visit.selectedMaintenanceId) {
+    state.selectedMaintenanceId = visit.selectedMaintenanceId;
+    if (visit.section === "services") shellDashboard.pendingServiceId = visit.selectedMaintenanceId;
+    if (visit.standardFramework) {
+      state.activeStandardFramework = visit.standardFramework;
+      state.activeStandardTableId = visit.standardTableId;
+    }
+    state.capabilityDirectoryRevealSelection = true;
+  } else if (visit.selectedCapabilityId) {
+    state.selectedCapabilityId = visit.selectedCapabilityId;
+    state.activeCapabilityRelationTab = visit.tab;
+    state.lastCapabilityRelationSelectionId = visit.selectedCapabilityId;
+    expandCapabilityAncestors(visit.selectedCapabilityId);
+  } else if (visit.selectedEnvironmentId) {
+    state.activeEnvironmentTab = "mapping";
+    state.selectedEnvironmentId = visit.selectedEnvironmentId;
+    state.selectedEnvironmentSegmentId = visit.selectedEnvironmentSegmentId;
+    state.selectedEnvironmentObjectId = visit.selectedEnvironmentObjectId;
+    state.environmentCatalogCollapsed = false;
+  } else if (visit.selectedProcessId && visit.route === "/development-security") {
+    state.selectedDevProcessId = visit.selectedProcessId;
+  } else if (visit.selectedProcessId && visit.route === "/data-security") {
+    state.selectedDataProcessId = visit.selectedProcessId;
+  } else if (visit.route.startsWith("/guides/")) {
+    state.activeModelingLanguageTab = visit.tab;
+    state.selectedContentId = visit.selectedContentId;
+    state.selectedContentSlideIndex = visit.slide;
+  }
+  renderActiveView();
+  updateApplicationShellChrome();
+  persistWorkspaceState();
 }
 
-function renderDashboardSatellite(entries) {
-  const visibleEntries = [
-    { id: "capability_mapping", className: "capability", label: "安全能力映射", route: "/capability-mapping", hint: "能力关注点主入口" },
-    { id: "environment_scope", className: "environment", label: "信息化环境维度", route: "/environment-mapping", hint: "环境与对象映射" },
-    { id: "lifecycle_ap", className: "lifecycle", label: "LC-AP安全开发生命周期", route: "/development-security", hint: "安全开发过程" },
-    { id: "standards", className: "standards", label: "安全标准 / 框架", route: "/standards", hint: "标准控制项" },
-    { id: "guides", className: "content", label: "安全指南", route: "/guides/security-architecture-design", hint: "指南 / 幻灯片" },
-  ].map((fallback) => ({ ...fallback, ...(list(entries).find((item) => item.id === fallback.id) || {}) }));
-  return `
-    <div class="dashboard-satellite" aria-label="业务关系卫星图">
-      <span class="satellite-line satellite-line-capability"></span>
-      <span class="satellite-line satellite-line-environment"></span>
-      <span class="satellite-line satellite-line-lifecycle"></span>
-      <span class="satellite-line satellite-line-standards"></span>
-      <span class="satellite-line satellite-line-content"></span>
-      <button class="satellite-node satellite-hub" type="button" data-app-route="/" data-view="overview">
-        <strong>能力知识地图</strong>
-        <small>capability_focus</small>
-      </button>
-      ${visibleEntries
-        .map(
-          (item) => `
-            <button class="satellite-node satellite-${escapeHtml(item.className)}" type="button" data-app-route="${escapeHtml(item.route)}">
-              <strong>${escapeHtml(item.label)}</strong>
-              <small>${escapeHtml(item.hint || item.primaryGrain || "")}</small>
-            </button>
-          `,
-        )
-        .join("")}
-    </div>
-  `;
+function syncShellShortcuts() {
+  const first = shellDashboard.visits[0];
+  const resume = $("shellResume");
+  if (resume && first) resume.innerHTML = `<button class="shell-resume" type="button" data-shell-visit="0">${window.sapdComponents.shellIcon?.("target", 16) || ""}<span>继续核对 · ${escapeHtml(first.title)}</span></button>`;
+  const back = $("shellReturn");
+  if (!back || state.activeView === "overview" || state.activeView === "settings") return;
+  const parent = window.sapdComponents.AppShell?.getRouteInfo?.(state.activeRoute)?.parent;
+  const link = state.workbenchIssueReturn?.noteId ? ["/workbench/annotations", "ISSUE清单"]
+    : shellDashboard.returnQuery && state.activeView !== "search" ? [shellDashboard.returnQuery, "搜索结果"]
+    : ["/guides", "/knowledge", "/standards"].includes(parent?.route) ? [parent.route, parent.label] : null;
+  if (link) {
+    back.hidden = false;
+    back.innerHTML = `<button type="button" data-app-route="${escapeHtml(link[0])}">${window.sapdComponents.shellIcon?.("left", 13) || ""}返回${escapeHtml(link[1])}</button>`;
+  }
 }
 
 function renderOverview() {
   const summary = dashboardSummaries();
+  const sourceStates = {
+    dashboardKnowledgeSummary: summary.knowledgeSummary?.data_state,
+    analyticsSummary: summary.dataState,
+    maintenanceIndex: summary.dictionaryDataState,
+  };
+  // The client may resolve a missing-file envelope after a 503. A settled
+  // response without ready data needs a retry affordance, not a spinner or zeros.
+  summary.unavailable = Object.keys(sourceStates).find((key) => state.packageLoadErrors.has(key)
+    || (state.loadedPackages.has(key) && sourceStates[key] !== "ready"));
   if (!state.userNotesLoaded && !state.userNotesLoadPromise) ensureUserNotesLoaded();
-  const issueRows = workbenchAllIssueRows();
-  const issueSummary = workbenchIssueSummary(issueRows);
-  const recentIssues = issueSummary.activeGroup?.recent || [];
-  const maturityComponent = window.sapdComponents?.MaturityAssessmentWorkbench;
-  const maturitySummary = maturityComponent?.dashboardSnapshot?.(3) || { dataState: "loading", total: 0, projects: [] };
+  const issueSummary = workbenchIssueSummary(workbenchAllIssueRows());
   window.sapdComponents?.P2ProductWorkspace?.mount($("overviewWorkspace"), {
-    summary,
-    issueSummary,
-    recentIssues,
-    issueDataState: userNotesDataState(),
-    maturitySummary,
+    summary, issueSummary, issueDataState: userNotesDataState(),
+    maturitySummary: loadDashboardProjects(), selectedIssueGroup: shellDashboard.issueGroup,
+    projectOrder: shellDashboard.projectOrder,
   });
 }
 
@@ -8970,74 +8948,13 @@ function workbenchRouteType(route = state.activeRoute) {
 function renderWorkbenchHome() {
   if (!state.userNotesLoaded && !state.userNotesLoadPromise) ensureUserNotesLoaded();
   const issueRows = workbenchAllIssueRows();
-  const issueSummary = workbenchIssueSummary(issueRows);
-  const recentIssues = workbenchRecentIssueRows(issueRows, 3);
-  const issueState = userNotesDataState();
-  const maturitySummary = window.sapdComponents?.MaturityAssessmentWorkbench?.dashboardSnapshot?.(3)
-    || { dataState: "summary_unavailable", total: null, resultReadyCount: null, projects: [] };
-  const maturitySummaryReady = maturitySummary.dataState === "ready";
-  const recentMaturityProjects = list(maturitySummary.projects);
-  const maturityInProgressCount = maturitySummaryReady
-    ? Math.max(0, Number(maturitySummary.total || 0) - Number(maturitySummary.resultReadyCount || 0))
-    : null;
-  return `
-    <section class="workbench-route-page" aria-label="工作台首页">
-      <div class="workbench-section-title">
-        <div>
-          <h3>工作台</h3>
-          <span>模块总入口，只承接入口和最近动态。</span>
-        </div>
-        <span>Issue data / local user DB</span>
-      </div>
-      <div class="workbench-prototype-grid is-two">
-        <button class="workbench-prototype-card is-entry" type="button" data-app-route="/workbench/maturity">
-          <span class="workbench-prototype-pill is-good">成熟度评估</span>
-          <h3>管理客户评估项目</h3>
-          <p>创建项目、选择基础或自定义模板、完成评分复核并生成结果和报告快照。</p>
-          <div class="workbench-prototype-chip-row">
-            ${maturitySummaryReady
-              ? `<span class="workbench-prototype-pill is-warn">${escapeHtml(formatNumber(maturityInProgressCount))} 进行中</span><span class="workbench-prototype-pill">${escapeHtml(formatNumber(maturitySummary.total || 0))} 项目</span>`
-              : `<span class="workbench-prototype-pill is-warn">摘要待初始化</span>`}
-          </div>
-        </button>
-        <button class="workbench-prototype-card is-entry" type="button" data-app-route="/workbench/annotations">
-          <span class="workbench-prototype-pill">ISSUE清单</span>
-          <h3>处理全局 Issue</h3>
-          <p>汇总本地 Issue，支持按状态和页面筛选、查看详情及导出。</p>
-          <div class="workbench-prototype-chip-row">
-            ${issueState === "ready"
-              ? `<span class="workbench-prototype-pill is-warn">${escapeHtml(formatNumber(issueSummary.todoCount))} 待处理</span>
-                 <span class="workbench-prototype-pill">${escapeHtml(formatNumber(issueSummary.total))} 全部</span>`
-              : `<span class="workbench-prototype-pill is-warn">${issueState === "error" ? "读取失败" : "正在读取"}</span>`}
-          </div>
-        </button>
-      </div>
-      <div class="workbench-prototype-grid is-two">
-        <section class="workbench-prototype-panel">
-          <div class="workbench-section-title"><h3>最近 Issue</h3><span>按更新时间</span></div>
-          ${issueState !== "ready" ? renderIssueReadNotice() : ""}
-          ${
-            recentIssues.length
-              ? recentIssues
-                  .map(
-                    (issue) =>
-                      `<button class="workbench-prototype-row" type="button" data-app-route="/workbench/annotations" data-dashboard-issue-id="${escapeHtml(issue.id)}"><span>${escapeHtml(issue.page)}</span><strong>${escapeHtml(issue.title)}</strong></button>`,
-                  )
-                  .join("")
-              : issueState === "ready" ? `<div class="workbench-review-empty">当前没有 Issue。</div>` : ""
-          }
-        </section>
-        <section class="workbench-prototype-panel">
-          <div class="workbench-section-title"><h3>最近评估项目</h3><span>项目状态</span></div>
-          ${!maturitySummaryReady
-            ? `<div class="workbench-review-empty">进入成熟度评估后生成轻量项目摘要。</div>`
-            : recentMaturityProjects.length
-            ? recentMaturityProjects.map((project, index) => `<button class="workbench-prototype-row ${index === 0 ? "is-active" : ""}" type="button" data-app-route="${escapeHtml(project.route)}"><span>${escapeHtml(project.name || "未命名评估项目")}</span><strong>${escapeHtml(project.statusLabel || "状态未填写")}</strong></button>`).join("")
-            : `<div class="workbench-review-empty">当前没有评估项目。</div>`}
-        </section>
-      </div>
-    </section>
-  `;
+  return window.sapdComponents.P2ProductWorkspace.renderWorkplace({
+    issueSummary: workbenchIssueSummary(issueRows),
+    recentIssues: workbenchRecentIssueRows(issueRows, 5),
+    issueDataState: userNotesDataState(),
+    maturitySummary: loadDashboardProjects(),
+    visits: shellDashboard.visits,
+  });
 }
 
 const WORKBENCH_ISSUE_STATUS_LABELS = {
@@ -9095,10 +9012,7 @@ function workbenchIssueShortText(value = "", maxLength = 72) {
 }
 
 function workbenchIssueUpdatedLabel(note = {}) {
-  const raw = text(note.updated_at || note.created_at).trim();
-  if (!raw) return "-";
-  const normalized = raw.replace("T", " ").replace("Z", "");
-  return normalized.slice(0, 16);
+  return window.sapdComponents.UserAnnotationDrawer.noteDate(note.updated_at || note.created_at) || "-";
 }
 
 function workbenchIssueTagList(note = {}) {
@@ -9182,8 +9096,8 @@ function workbenchAllIssueRows() {
 }
 
 function workbenchIssueDateValue(issue = {}) {
-  const raw = text(issue.note?.updated_at || issue.note?.created_at || issue.updated).trim();
-  const timestamp = raw ? Date.parse(raw) : NaN;
+  const raw = issue.note?.updated_at || issue.note?.created_at;
+  const timestamp = raw ? window.sapdComponents.UserAnnotationDrawer.noteInstant(raw) : Date.parse(issue.updated);
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
@@ -9348,13 +9262,15 @@ function renderWorkbenchIssueStatusCapsules(summary = workbenchIssueSummary()) {
     ["全部", summary.total, activeStatusFilter === "全部" && activePriorityFilter === "全部"],
     ["待处理", summary.todoCount, activeStatusFilter === "待处理"],
     ["处理中", summary.reviewingCount, activeStatusFilter === "处理中"],
+    ["待确认", summary.waitingCount, activeStatusFilter === "待确认"],
     ["已采纳", summary.confirmedCount, activeStatusFilter === "已采纳"],
     ["已忽略", summary.ignoredCount, activeStatusFilter === "已忽略"],
+    ["已关闭", summary.closedCount, activeStatusFilter === "已关闭"],
     ["高优先级", summary.highCount, activePriorityFilter === "高"],
   ]
     .map(
       ([label, value, active]) =>
-        `<button class="workbench-review-stat ${active ? "is-active" : ""}" type="button" data-review-filter="${escapeHtml(label)}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(formatNumber(value))}</strong></button>`,
+        `<button class="workbench-review-stat ${active ? "is-active" : ""}" type="button" data-review-filter="${escapeHtml(label)}" aria-pressed="${active}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(formatNumber(value))}</strong></button>`,
     )
     .join("");
 }
@@ -9786,6 +9702,11 @@ function enterWorkbenchIssues(options) {
 
 function renderWorkbench() {
   const routeType = workbenchRouteType();
+  const root = $("workbenchWorkspace");
+  const projectPage = routeType === "maturity" || routeType === "maturity-project";
+  // The project owns its own redraw cycle, including pending asynchronous imports.
+  // Only a changed full route or a new root is a new mount.
+  if (projectPage && root?.dataset?.mountedMaturityRoute === state.activeRoute) return;
   const restoring = routeType === "issues" && state.workbenchIssueRestore;
   const positions = routeType === "issues" && !restoring ? workbenchPanePositions() : null;
   const focusedId = positions && document.activeElement?.closest?.("[data-review-item]")?.dataset.noteId;
@@ -9803,13 +9724,15 @@ function renderWorkbench() {
     "maturity-project": renderWorkbenchProject,
   };
   window.sapdComponents?.MaturityAssessmentWorkbench?.unmount?.();
+  if (root) delete root.dataset.mountedMaturityRoute;
   setHtml("workbenchWorkspace", (templates[routeType] || renderWorkbenchHome)());
-  if (routeType === "maturity" || routeType === "maturity-project") {
-    window.sapdComponents?.MaturityAssessmentWorkbench?.mount?.({
-      root: $("workbenchWorkspace"),
+  if (projectPage && root && window.sapdComponents?.MaturityAssessmentWorkbench?.mount) {
+    window.sapdComponents.MaturityAssessmentWorkbench.mount({
+      root,
       route: state.activeRoute,
       navigate: activateRoute,
     });
+    root.dataset.mountedMaturityRoute = state.activeRoute;
   }
   if (routeType === "issues") {
     syncWorkbenchIssueSearchNavigation();
@@ -10205,7 +10128,7 @@ function appRouteBasePath() {
 
 function routePreservesQuery(route) {
   const normalized = normalizeAppRoute(route);
-  return normalized === "/search";
+  return normalized === "/search" || normalized === "/guides";
 }
 
 function syncBrowserRoute(route, { replace = false } = {}) {
@@ -10215,8 +10138,9 @@ function syncBrowserRoute(route, { replace = false } = {}) {
   const nextPath = appRouteBasePath();
   if (window.location.pathname === nextPath && window.location.hash === nextHash) return;
   const nextUrl = `${nextPath}${window.location.search}${nextHash}`;
-  if (replace) window.history.replaceState({ route: normalized }, "", nextUrl);
-  else window.history.pushState({ route: normalized }, "", nextUrl);
+  const depth = Number(window.history.state?.sapdDepth || 0);
+  if (replace) window.history.replaceState({ route: normalized, sapdDepth: depth }, "", nextUrl);
+  else window.history.pushState({ route: normalized, sapdDepth: depth + 1 }, "", nextUrl);
 }
 
 function browserRouteForTarget(target, route) {
@@ -10225,7 +10149,9 @@ function browserRouteForTarget(target, route) {
 
 function activateRoute(route, options = {}) {
   const target = resolveRouteTarget(route);
-  const routeChanged = target.route !== state.activeRoute;
+  const catalogue = window.sapdComponents?.AppShell?.isCatalogue?.(target.route)
+    && !(target.route === "/guides" && new URLSearchParams(routeQueryString(route)).get("collection") === "local");
+  const routeChanged = target.route !== state.activeRoute || Boolean(catalogue) !== (state.activeView === "catalogue");
   const isWorkbenchIssueRoute = target.route === "/workbench/annotations";
   const enterIssues = isWorkbenchIssueRoute && (routeChanged || options.workbenchIssueId || options.workbenchIssueStatus || options.resetIssueFilters);
   if (!options.skipAnnotationGuard && (routeChanged || enterIssues || target.route === "/search") && deferIssueNavigation(
@@ -10234,6 +10160,17 @@ function activateRoute(route, options = {}) {
   )) {
     if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
     return;
+  }
+  if (routeChanged && state.activeView === "search" && target.route && !options.topLevel) {
+    shellDashboard.returnQuery = globalSearchRoute(state.globalSearch);
+  }
+  if (routeChanged && ["/", "/workbench"].includes(target.route)) {
+    shellDashboard.projects = null;
+    shellDashboard.request++;
+  }
+  if (routeChanged) {
+    rememberShellVisit();
+    shellDashboard.pendingServiceId = null;
   }
   if (routeChanged) resetAnnotationInteraction({ collapse: true, clearDraft: !options.preserveAnnotationDraft });
   if (routeChanged) resetTransientContentOverlaysForRouteChange(target.route);
@@ -10251,9 +10188,9 @@ function activateRoute(route, options = {}) {
     state.globalSearch = nextSearchQuery;
     syncSearchInputs();
   }
-  applyRouteTarget(target);
+  if (!catalogue) applyRouteTarget(target);
   restoreScopedSearch();
-  setActiveView(target.view || "overview", {
+  setActiveView(catalogue ? "catalogue" : target.view || "overview", {
     syncRoute: false,
     skipAnnotationGuard: true,
     environmentTab: options.environmentTab,
@@ -10271,6 +10208,7 @@ function restoreRouteFromLocation() {
   // A history traversal can emit both popstate and hashchange. Replaying the same
   // route would replace the row we just focused and reset the selected object.
   if (normalizeAppRoute(route) === state.activeRoute &&
+    (state.activeRoute !== "/guides" || (state.activeView === "content") === (new URLSearchParams(routeQueryString(route)).get("collection") === "local")) &&
     (state.activeRoute !== "/search" || globalSearchQueryFromRoute(route) === state.globalSearch)) return;
   activateRoute(route, { fromBrowser: true });
 }
@@ -10336,6 +10274,7 @@ function updateApplicationShellChrome() {
   });
   updatePageHeaderSummary();
   syncWorkbenchIssueHeaderControls();
+  syncShellShortcuts();
   syncSearchInputs();
 }
 
@@ -11304,12 +11243,13 @@ async function readMaintenanceEvidence(detail) {
 }
 
 function renderMaintenance(options = {}) {
+  const previous = options.previousDetail;
   state.maintenanceDetail = null;
   const scrollSnapshot = captureMaintenanceScrollPosition(Boolean(options.preserveTableScroll));
   const viewModels = window.sapdViewModels;
   const components = window.sapdComponents || {};
   const dataClient = window.sapdDataClient;
-  components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", false);
+  if (!previous) components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", false);
   ensureUserFavoritesLoaded();
   if (resolveRouteTarget(state.activeRoute).targetMissing) {
     setText("sourcePageTitle", "未定位到标准框架");
@@ -11519,6 +11459,15 @@ function renderMaintenance(options = {}) {
   state.activeReferenceTab = viewModel.referenceTab || state.activeReferenceTab;
   if (viewModel.activeStandardTableId) state.activeStandardTableId = viewModel.activeStandardTableId;
   if (!["target_missing", "ambiguous", "search_preview"].includes(viewModel.selection?.status)) state.selectedMaintenanceId = viewModel.selectedId;
+  if (shellDashboard.pendingServiceId) {
+    const id = shellDashboard.pendingServiceId;
+    if (viewModel.section === "services" && state.selectedMaintenanceId === id && viewModel.selectedId === id
+        && viewModel.detailPanel && list(viewModel.rows).filter((row) => row.id === id).length === 1) {
+      options = { ...options, detailId: id };
+    } else {
+      shellDashboard.pendingServiceId = null;
+    }
+  }
   const standardsMode = viewModel.section === "standards";
   const knowledgeDirectoryMode = !standardsMode;
   state.pageHeaderSummary = standardsMode ? list(viewModel.summaryBadges) : maintenanceHeaderSummary(viewModel);
@@ -11527,7 +11476,10 @@ function renderMaintenance(options = {}) {
   $("maintenanceWorkspace")?.classList.toggle("knowledge-directory-mode", knowledgeDirectoryMode);
   $("maintenanceWorkspace")?.classList.toggle("short-maintenance-table", knowledgeDirectoryMode && list(viewModel.rows).length > 0 && list(viewModel.rows).length <= 12);
   $("sourceNavPane")?.classList.toggle("is-hidden", standardsMode || knowledgeDirectoryMode);
-  $("sourceDetailPane")?.classList.toggle("is-hidden", !options.detailId);
+  const matches = options.detailId ? list(viewModel.rows).filter((row) => row.id === options.detailId) : [];
+  const showDetail = matches.length === 1 && viewModel.selectedId === options.detailId && Boolean(viewModel.detailPanel);
+  $("sourceDetailPane")?.classList.toggle("is-hidden", !showDetail);
+  if (previous && !showDetail) components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", false);
   updatePageHeaderSummary();
   setHtml("maintenanceNavigation", components.MaintenanceNavigation?.render({ navigationItems: viewModel.navigationItems }) || "");
   setText("sourcePageTitle", standardsMode ? viewModel.activeFrameworkTitle || "标准/框架清单" : viewModel.page?.title || "专项知识维护");
@@ -11620,10 +11572,10 @@ function renderMaintenance(options = {}) {
   );
   hydrateMaintenanceAnnotationTargets(viewModel);
   scheduleAnnotationAnchorMarkers("render-maintenance");
-  setText("sourceDetailType", "");
-  setHtml("sourceDetail", "");
-  const matches = options.detailId ? list(viewModel.rows).filter((row) => row.id === options.detailId) : [];
-  if (matches.length === 1 && viewModel.selectedId === options.detailId && viewModel.detailPanel) {
+  if (!showDetail) {
+    setText("sourceDetailType", "");
+    setHtml("sourceDetail", "");
+  } else {
     const row = matches[0];
     const targetRef = standardsMode
       ? ["standard_control", viewModel.activeFrameworkId, viewModel.activeStandardTableId, row.id].join(":")
@@ -11631,15 +11583,28 @@ function renderMaintenance(options = {}) {
     const saved = activeUserNoteForCurrentPage()?.context_json;
     const prior = saved?.row_id === row.id && (!standardsMode || (saved.table_id === viewModel.activeStandardTableId
       && saved.framework_id === viewModel.activeFrameworkId)) ? saved : null;
-    state.maintenanceDetail = {
+    const sameTarget = previous?.id === row.id && previous.route === state.activeRoute && previous.targetRef === targetRef;
+    const evidence = sameTarget && $("sourceDetail")?.querySelector("[data-maintenance-evidence]");
+    const focused = evidence && evidence.contains(document.activeElement);
+    if (evidence) previous.evidence.open = evidence.open;
+    // Preserve the request identity used by readMaintenanceEvidence while
+    // updating the panel from the newly arrived relationships.
+    state.maintenanceDetail = sameTarget ? Object.assign(previous, { panel: viewModel.detailPanel }) : {
       id: row.id, route: state.activeRoute, targetRef, panel: viewModel.detailPanel,
       byTarget: standardsMode || !(row.canonical_ref || row.stable_ref),
       evidence: { status: "idle", savedVersion: prior?.knowledge_version, savedSourceHash: prior?.source_hash },
     };
     renderMaintenanceDetail(state.maintenanceDetail);
     components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", true);
+    if (focused) $("sourceDetail")?.querySelector("[data-maintenance-evidence] > summary")?.focus({ preventScroll: true });
   }
   restoreMaintenanceScrollPosition(scrollSnapshot);
+  const serviceId = shellDashboard.pendingServiceId;
+  if (serviceId) requestAnimationFrame(() => {
+    if (shellDashboard.pendingServiceId !== serviceId || state.selectedMaintenanceId !== serviceId) return;
+    const selected = $("sourceList")?.querySelector(`[data-maintenance-id="${CSS.escape(serviceId)}"].active`);
+    selected?.scrollIntoView({ block: "center", inline: "nearest" });
+  });
   flushPageSearchReveal();
 }
 
@@ -11928,6 +11893,7 @@ function renderContent() {
   window.sapdComponents?.AppShell?.setAuxiliaryLayerState?.("contentDetailPane", false);
   const navList = $("contentNavList");
   const previousThumbScrollTop = navList?.scrollTop || 0;
+  const previousThumbScrollLeft = navList?.scrollLeft || 0;
   const routeInfo = window.sapdComponents?.AppShell?.getRouteInfo?.(state.activeRoute) || {};
   if (state.activeRoute === MODELING_LANGUAGE_GUIDE_ROUTE) {
     renderModelingLanguageGuide(routeInfo);
@@ -12034,6 +12000,7 @@ function renderContent() {
         rail.querySelector(".guide-thumb.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
       } else {
         rail.scrollTop = previousThumbScrollTop;
+        rail.scrollLeft = previousThumbScrollLeft;
       }
       state.contentSlideScrollMode = "preserve";
     });
@@ -12688,6 +12655,7 @@ function renderPlaceholder() {
 function renderActiveView() {
   setCurrentAnnotationTarget(null);
   if (state.activeView === "overview") renderOverview();
+  if (state.activeView === "catalogue") setHtml("catalogueWorkspace", window.sapdComponents.AppShell.renderCatalogue(state.activeRoute));
   if (state.activeView === "search") renderSearchPage();
   if (state.activeView === "settings") renderSettings();
   if (state.activeView === "workbench") renderWorkbench();
@@ -12712,6 +12680,8 @@ function setActiveView(view, options = {}) {
   if (view !== previousView) resetAnnotationInteraction({ collapse: true, clearDraft: true });
   if (previousView === "workbench" && view !== "workbench") {
     window.sapdComponents?.MaturityAssessmentWorkbench?.unmount?.();
+    const root = $("workbenchWorkspace");
+    if (root) delete root.dataset.mountedMaturityRoute;
   }
   if (view === "capabilities" && previousView !== "capabilities") {
     state.selectedCapabilityId = null;
@@ -12731,6 +12701,7 @@ function setActiveView(view, options = {}) {
   }
   const workspaceMap = {
     overview: "overviewWorkspace",
+    catalogue: "catalogueWorkspace",
     search: "searchWorkspace",
     settings: "settingsWorkspace",
     workbench: "workbenchWorkspace",
@@ -12775,6 +12746,14 @@ function selectCapabilityFromRow(row) {
 function activateAppRouteButton(routeButton) {
   const route = routeButton.dataset.appRoute;
   if (deferIssueNavigation(() => activateAppRouteButton(routeButton), routeButton.textContent?.trim() || route)) return;
+  const topLevel = Boolean(routeButton.closest(".app-sidebar,.shell-compact-brand,.dashboard-domain"));
+  if (topLevel) {
+    shellDashboard.returnQuery = "";
+    state.workbenchIssueReturn = null;
+    state.globalSearchRestoreFocus = false;
+    clearGlobalSearchPanel();
+    window.sapdComponents?.AppShell?.setNavigationDrawer?.(false);
+  }
   const dashboardIssueId = text(routeButton.dataset.dashboardIssueId).trim();
   const settingsAnchor = text(routeButton.dataset.settingsAnchor).trim();
   const environmentId = text(routeButton.dataset.environmentId).trim();
@@ -12789,9 +12768,10 @@ function activateAppRouteButton(routeButton) {
     if (environmentSegmentId) state.expandedEnvironmentIds.add(environmentSegmentId);
   }
   activateRoute(route, {
+    topLevel,
     workbenchIssueId: dashboardIssueId,
     workbenchIssueStatus: routeButton.dataset.dashboardIssueStatus,
-    resetIssueFilters: Boolean(routeButton.closest("#overviewWorkspace, .workbench-prototype-card")),
+    resetIssueFilters: Boolean(routeButton.closest("#overviewWorkspace, .shell-workplace, .app-sidebar, .workbench-prototype-card")),
     environmentTab: environmentTargetTab,
   });
   if (settingsAnchor) {
@@ -12844,6 +12824,7 @@ function bindEvents() {
   });
   document.addEventListener("sapd:shell-auxiliary-dismiss", (event) => {
     if (event.detail?.id === "sourceDetailPane") {
+      shellDashboard.pendingServiceId = null;
       state.selectedMaintenanceId = null;
       renderMaintenance();
       return;
@@ -12949,7 +12930,7 @@ function bindEvents() {
       state.workbenchIssueNotice = null;
       ensureUserNotesLoaded({ force: true });
       renderUserAnnotationDrawer({ preserveScroll: true });
-      if (state.activeView === "workbench" || state.activeView === "overview") renderActiveView();
+      refreshIssueViews();
       return;
     }
     const reviewJump = event.target.closest("[data-review-jump]");
@@ -13128,6 +13109,71 @@ function bindEvents() {
       renderSearchHistoryPanel(sourceInput);
     }
   }, true);
+  document.addEventListener("change", (event) => {
+    const picker = event.target.closest?.("[data-shell-service-picker]");
+    if (!picker) return;
+    const open = picker.closest(".shell-service-picker").querySelector("[data-shell-open-service]");
+    open.disabled = !picker.value;
+    open.dataset.shellServiceId = picker.value;
+  });
+  document.addEventListener("click", (event) => {
+    const service = event.target.closest?.("[data-shell-service-id]");
+    if (service) {
+      const serviceId = service.dataset.shellServiceId;
+      if (!serviceId) return;
+      navigateWithIssueGuard(() => {
+        activateRoute("/knowledge/technical-services");
+        clearDestinationSearchForGlobalActivation("/knowledge/technical-services");
+        state.selectedMaintenanceId = serviceId;
+        shellDashboard.pendingServiceId = serviceId;
+        renderMaintenance();
+        updateApplicationShellChrome();
+        persistWorkspaceState();
+      }, "服务定义");
+      return;
+    }
+    const visit = event.target.closest?.("[data-shell-visit]");
+    if (visit) resumeShellVisit(shellDashboard.visits[Number(visit.dataset.shellVisit)]);
+  });
+  $("shellHistoryBack")?.addEventListener("click", () => {
+    const goBack = () => {
+      if (window.history.state?.sapdDepth > 0) window.history.back();
+      else if (state.activeRoute !== "/") activateRoute("/", { replace: true });
+    };
+    if (!deferIssueNavigation(goBack, "上一页")) goBack();
+  });
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-dashboard-group], [data-dashboard-order], [data-dashboard-project-retry]");
+    if (!button) return;
+    if (button.hasAttribute("data-dashboard-project-retry")) {
+      loadDashboardProjects({ force: true });
+      if (state.activeRoute === "/workbench") renderWorkbench();
+      else renderOverview();
+      return;
+    }
+    const key = button.hasAttribute("data-dashboard-order") ? "data-dashboard-order" : "data-dashboard-group";
+    const next = button.getAttribute(key);
+    if (key === "data-dashboard-order") shellDashboard.projectOrder = next;
+    else shellDashboard.issueGroup = next;
+    renderOverview();
+    $("overviewWorkspace")?.querySelector(`[${key}="${CSS.escape(next)}"]`)?.focus({ preventScroll: true });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!event.target.closest?.("#searchInput, #globalSearchPanel") || isComposingSearchInput(event)) return;
+    if (event.key === "Escape" && event.target.closest("#globalSearchPanel")) {
+      event.preventDefault();
+      $("searchInput")?.focus({ preventScroll: true });
+      clearGlobalSearchPanel({ keepQuery: true });
+    }
+    if (!["ArrowDown","ArrowUp"].includes(event.key)) return;
+    const options = [...document.querySelectorAll("#globalSearchPanel:not([hidden]) button")];
+    if (!options.length) return;
+    event.preventDefault();
+    const at = options.indexOf(event.target);
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const next = at < 0 ? (delta > 0 ? 0 : options.length - 1) : (at + delta + options.length) % options.length;
+    options[next].focus();
+  });
   $("searchInput")?.addEventListener("input", (event) => {
     if (isComposingSearchInput(event)) return;
     state.globalSearch = event.target.value.trim();
@@ -13142,6 +13188,7 @@ function bindEvents() {
     }
   });
   $("searchInput")?.addEventListener("keydown", (event) => {
+    if (isComposingSearchInput(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       clearGlobalSearchPanel({ keepQuery: true });
@@ -13653,6 +13700,16 @@ function bindEvents() {
     window.requestAnimationFrame(updateWorkbenchPaneScrollAffordance);
   });
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.userAnnotationDrawerOpen && event.target.closest?.("[data-annotation-drawer]")) {
+      event.preventDefault();
+      if (state.pendingAnnotationAction) handleAnnotationDraftCancelSwitch();
+      else {
+        state.userAnnotationDrawerOpen = false;
+        renderUserAnnotationDrawer();
+        document.querySelector("[data-annotation-drawer-toggle]")?.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (state.modelingPosterLightboxTarget && event.key === "Escape") {
       event.preventDefault();
       closeModelingPosterLightbox();
@@ -13903,7 +13960,7 @@ async function init() {
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
   await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
-  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
+  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
   mountAppShellComponents();
   setupAnnotationSurfaceObserver();
   bindEvents();

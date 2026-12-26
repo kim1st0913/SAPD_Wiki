@@ -35,11 +35,21 @@ async function fetchText(baseUrl, pathname) {
   return response.text();
 }
 
-function validateMetrics(contract, foundation) {
+function validateMetrics(contract, foundation, index, shell) {
   const viewport = contract.viewport_case;
   const mainHeight = viewport.height - viewport.topbar_height - viewport.page_header_height;
   assert(mainHeight >= viewport.minimum_main_height, `main height ${mainHeight}px is below ${viewport.minimum_main_height}px`);
-  assertToken(foundation, "--topbar-height", viewport.topbar_height);
+  assertToken(foundation, "--topbar-height", viewport.foundation_topbar_height);
+  const adaptive = index.indexOf("./adaptive-ui-scale.css");
+  const icons = index.indexOf("./components/ShellIcons.js");
+  assert(adaptive > 0 && index.indexOf("./apple-shell.css") > adaptive, "active shell stylesheet must follow adaptive scale");
+  assert(icons > 0 && index.indexOf("./components/AppShell.js") > icons, "shell icons must load before navigation");
+  const integrated = shell.match(/#app\.app-shell-integrated\s*\{[^}]*\}/)?.[0] || "";
+  const dashboard = shell.match(/#app\[data-shell-route="\/"\]\s*\{[^}]*\}/)?.[0] || "";
+  assertToken(integrated, "--topbar-height", viewport.topbar_height);
+  assertToken(integrated, "--page-header-height", viewport.page_header_height);
+  assertToken(dashboard, "--page-header-height", viewport.dashboard_header_height);
+  assert(/#app \.app-main\s*\{[^}]*grid-template-rows:\s*var\(--topbar-height\) auto minmax\(0,\s*1fr\)/.test(shell), "integrated shell must reserve the active topbar and let the header size itself");
   assertToken(foundation, "--page-header-height", viewport.page_header_height);
   assertToken(foundation, "--sapd-shell-main-min-height", viewport.minimum_main_height);
   assert(/\.app-shell\.app-shell-integrated\s*\{[\s\S]*?--topbar-height:\s*56px;[\s\S]*?--page-header-height:\s*96px;[\s\S]*?\}/.test(foundation), "shell-local metric override missing");
@@ -225,7 +235,8 @@ async function main() {
   const foundation = css.slice(markerIndex);
   const sources = { appShell, app, index, css, maturity, maturityCss, environmentLocal, statVibrancy };
 
-  const mainHeight = validateMetrics(contract, foundation);
+  const shell = await read("frontend/capability-browser/apple-shell.css");
+  const mainHeight = validateMetrics(contract, foundation, index, shell);
   validateTopbarOperationContract(sources, foundation);
   validateTitleContract(contract, sources);
   validateNavigationContract(contract, appShell);
@@ -251,6 +262,8 @@ async function main() {
   assert(runtimeIndex.includes('id="contentDetailPane"'), "runtime index is not serving the P0-2 auxiliary target");
   assert(runtimeAppShell.includes("syncNavigationGroups"), "runtime AppShell is not serving P0-2 navigation");
   assert(runtimeCss.includes(FOUNDATION_MARKER), "runtime CSS is not serving the P0-2 foundation");
+  const runtimeShell = await fetchText(baseUrl, "/apple-shell.css");
+  validateMetrics(contract, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)), runtimeIndex, runtimeShell);
   assert(runtimeIndex.includes("shared-directory-shell.css?v=shared-directory-frame-20260720-1"), "runtime index is not loading the shared directory shell");
   validateTopbarOperationContract({ appShell: runtimeAppShell, app: runtimeApp }, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)));
   validatePageHeaderRhythmContract(contract, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)));

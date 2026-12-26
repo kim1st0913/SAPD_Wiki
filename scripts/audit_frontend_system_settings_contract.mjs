@@ -78,7 +78,7 @@ const component = context.window.sapdComponents.SystemSettings;
 const systemHtml = component.render({
   route: "/settings/system",
   system: {
-    currentVersion: "0.4.3",
+    currentVersion: "0.5.0",
     dataRoot: "/tmp/SAPDWiki",
     importDirectory: "/tmp/SAPDWiki/import",
     downloadDirectory: "/tmp/SAPDWiki/export",
@@ -87,7 +87,7 @@ const systemHtml = component.render({
 for (const label of ["当前版本", "App 保存位置", "文件上传路径", "文件下载路径"]) {
   assert.match(systemHtml, new RegExp(label));
 }
-assert.match(systemHtml, /0\.4\.3/);
+assert.match(systemHtml, /0\.5\.0/);
 
 const aiHtml = component.render({
   route: "/settings/ai-integration",

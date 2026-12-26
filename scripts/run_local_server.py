@@ -1932,7 +1932,7 @@ def configure_projection_api(runtime: BundleRuntime) -> None:
             export_dir=runtime.export_dir.resolve(),
             import_dir=runtime.import_dir.resolve(),
             app_data_root=runtime.root.parent.resolve(),
-            app_version=str(runtime.manifest.get("app_version") or "0.4.3"),
+            app_version=str(runtime.manifest.get("app_version") or "0.5.0"),
             runtime_label="bundle",
         )
     else:
@@ -2207,7 +2207,10 @@ def build_handler(
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             try:
-                if parsed.path.startswith("/api/v1/user/"):
+                lab = getattr(getattr(self, "server", None), "sapd_agent_lab", None)
+                if lab is not None and lab(self):
+                    return
+                if parsed.path.startswith(("/api/v1/user/", "/api/v1/maturity/")):
                     port = int(state["port"])
                     if not is_allowed_host_header(self.headers.get("Host", ""), port):
                         self.send_json(403, {"ok": False, "error": "invalid Host header"})
@@ -2319,16 +2322,9 @@ def build_handler(
                     if parsed.path == "/api/v1/dashboard/knowledge-summary":
                         self.send_json(200, projection_api.create_envelope(projection_api.dashboard_knowledge_summary()))
                         return
-                    if parsed.path == "/api/v1/maturity/workspace":
-                        self.send_json(
-                            200,
-                            projection_api.create_envelope(
-                                projection_api.build_maturity_workspace(
-                                    projection_api.read_data_package("capability-workbench"),
-                                    project_profile=projection_api.maturity_workspace_project_profile(),
-                                )
-                            ),
-                        )
+                    if parsed.path in {"/api/v1/maturity/workspace", "/api/v1/maturity/summary"}:
+                        data = projection_api.maturity_summary_response() if parsed.path.endswith("/summary") else projection_api.maturity_workspace_response()
+                        self.send_json(200, projection_api.create_envelope(data))
                         return
                     if parsed.path == "/api/v1/maturity/reports/artifact":
                         self.send_json(
@@ -2474,6 +2470,9 @@ def build_handler(
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             try:
+                lab = getattr(getattr(self, "server", None), "sapd_agent_lab", None)
+                if lab is not None and lab(self):
+                    return
                 if parsed.path.startswith("/api/v1/mcp/"):
                     self.handle_mcp_control("POST", parsed)
                     return
@@ -2490,6 +2489,7 @@ def build_handler(
                 is_export_execute = export_parts == ["api", "v1", "user", "exports"]
                 is_markdown_export = export_parts == ["api", "v1", "user", "exports", "markdown"]
                 maturity_write_paths = {
+                    "/api/v1/maturity/project",
                     "/api/v1/maturity/calculate",
                     "/api/v1/maturity/template/validate",
                     "/api/v1/maturity/report",
@@ -2513,6 +2513,8 @@ def build_handler(
                 if is_maturity_write:
                     if projection_api is None:
                         self.send_json(503, {"ok": False, "error": "maturity api unavailable"})
+                    elif parsed.path == "/api/v1/maturity/project" or projection_api.maturity_workspace.enabled():
+                        self.send_json(200, projection_api.create_envelope(projection_api.maturity_command(parsed.path, payload)))
                     elif parsed.path == "/api/v1/maturity/calculate":
                         self.send_json(200, projection_api.create_envelope(projection_api.calculate_maturity_assessment(payload)))
                     elif parsed.path == "/api/v1/maturity/template/validate":

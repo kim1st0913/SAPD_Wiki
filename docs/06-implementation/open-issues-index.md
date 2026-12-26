@@ -4,9 +4,9 @@
 
 ## 摘要
 
-- 更新日期：2026-12-13
-- 问题总数：202
-- 当前未关闭问题数：8
+- 更新日期：2026-12-21
+- 问题总数：204
+- 当前未关闭问题数：10
 - 当前文件另保留 1 项已退役记录和 1 项已关闭记录。
 - 已关闭归档问题数：192
 - 当前入口：`docs/06-implementation/open-issues.md`
@@ -16,6 +16,7 @@
 
 | 状态 | 数量 |
 |---|---:|
+| 数据核实中 | 2 |
 | 已修复 | 127 |
 | 业务接受 | 6 |
 | 已修复，后续可继续优化 | 1 |
@@ -236,10 +237,12 @@
 | OI-190 | 业务接受 | macOS DMG 外部分发签名公证、安装与更新机制待确认 | macOS 交付 / 签名公证 / 安装更新机制 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-192 | 已关闭 | 成熟度评分工作台服务、评分定义与主动作契约未按截图落地 | 前端 / 成熟度评分 / 产品设计 / 防回归审计 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-191 | 已关闭 | 全局共享标题区视觉 token 偏离旧 DMG 基线 | 前端 / 共享 App Shell / 设计 / 审计 | docs/05-archive/open-issues-history/2026-06.md |
+| OI-206 | 已定位，待修复 | 岗位关联在三个导出视图回退为候选 | 字典 / 导出 / 人工裁定 | docs/06-implementation/open-issues.md |
+| OI-207 | 已定位，待补来源 | 安全技术措施缺少正式来源归属，整库发布预检被拦截 | 来源 / 审批 / 发布 | docs/06-implementation/open-issues.md |
 | OI-205 | 隔离验收通过，正式环境待验 | 跨模块定位与证据回看可能落到错误分支 | shared runtime / 标准 / 环境 / 生命周期 | docs/06-implementation/open-issues.md |
 | OI-204 | 隔离验收通过，正式环境待验 | 草稿保护、批量结果与 Issue 回到原对象 | shared runtime / 用户状态 / 导航 | docs/06-implementation/open-issues.md |
 | OI-203 | 隔离验收通过，正式环境待验 | 重导可能覆盖人工裁定，阻断批次仍能批准 | ETL / 数据治理 / 审批与发布 | docs/06-implementation/open-issues.md |
-| OI-202 | 方案已定，待实施与验收 | 成熟度重导、锁定快照与 L2 草稿的评分一致性 | 成熟度 / 评分 / 导入 / 报告 | docs/06-implementation/open-issues.md |
+| OI-202 | 隔离已实施，正式环境待验 | 成熟度重导、锁定快照与 L2 草稿的评分一致性 | 成熟度 / 评分 / 导入 / 报告 | docs/06-implementation/open-issues.md |
 | OI-201 | 独立 Demo，待迁移裁定 | 安全运行知识页面、来源保真、结构化调研题与 MCP 查询 | 产品 / 内容治理 / 数据 / MCP | docs/06-implementation/open-issues.md |
 | OI-199 | 本机限定路径部分接收，性能与跨端待验 | MCP 正确性、性能、连接与审计、跨端和安装态 | MCP / 审计 / macOS / Windows | docs/06-implementation/open-issues.md |
 | OI-200 | 已退役 / 不执行 | MCP 双时代协议与 Web/App 前端分流 | 架构 / MCP / Web / App | docs/06-implementation/open-issues.md |

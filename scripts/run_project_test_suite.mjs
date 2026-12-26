@@ -179,6 +179,9 @@ const suites = {
       command("data:search-quality", "搜索索引语义质量探针", ".venv-local-mcp-web/bin/python", ["scripts/audit_search_index_quality_probes.py"]),
       command("data:capability-integrity", "安全能力映射完整性审计", "python3", ["scripts/audit_capability_mapping_integrity.py"]),
       command("data:lcdt-policy", "LC-DT 策略矩阵行级投影审计", "python3", ["scripts/audit_lcdt_policy_projection_contract.py"]),
+      command("data:quality-043", "数据核查器的合成反例与输出保护", ".venv-local-mcp-web/bin/python", [
+        "-B", "-m", "unittest", "tests.test_data_quality_043",
+      ]),
       command("data:module-services", "安全技术模块-服务关系审计", "python3", ["scripts/audit_maintenance_module_services_integrity.py"]),
       command("data:measure-catalog", "安全技术措施目录契约审计", "python3", ["scripts/audit_maintenance_measure_catalog_contract.py"]),
       command("data:multi-source-reference", "来源证据归属与完整证据键去重回归", ".venv-local-mcp-web/bin/python", [
@@ -236,6 +239,8 @@ const suites = {
       command("frontend:maturity-v2.1", "成熟度评估 V2.1 企业项目、固定模板、目标聚合与文件交换审计", ".venv-local-mcp-web/bin/python", ["scripts/audit_maturity_assessment_v2_1_contract.py"]),
       command("frontend:maturity-l2-runtime", "成熟度 L2 与两类关注点实际渲染及批量评分回归", "node", ["scripts/audit_maturity_l2_capability_batch_runtime.mjs"]),
       command("frontend:maturity-p2-regressions", "成熟度持久化、首页滚动与删除弹窗焦点回归", "node", ["scripts/audit_maturity_p2_regressions.mjs"]),
+      command("frontend:maturity-isolated", "成熟度模板、评分与报告隔离工作区回归", ".venv-local-mcp-web/bin/python", ["scripts/audit_maturity_isolated_workspace.py"]),
+      command("frontend:maturity-legacy", "旧在评版本等价确认与续评", ".venv-local-mcp-web/bin/python", ["scripts/audit_maturity_legacy_continuation.py"]),
     ],
   },
   runtime: {
@@ -283,12 +288,19 @@ const suites = {
         "tests.mcp_integration.test_ephemeral_web_user_state",
         "tests.mcp_integration.test_user_notes_export_security",
         "tests.mcp_integration.test_reserved_preview_port",
+        "tests.mcp_integration.test_maturity_profiles",
+        "tests.mcp_integration.test_isolated_agent_lab",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:sidecar", "MCP 固定 loopback HTTP 合同", ".venv-local-mcp-web/bin/python", [
         "-m", "unittest",
         "tests.mcp_sidecar.test_loopback_http_contract",
         "tests.mcp_sidecar.test_loopback_http_live",
         "tests.mcp_sidecar.test_initialize_observation",
+        "tests.mcp_sidecar.test_transport",
+        "tests.mcp_sidecar.test_transport_concurrency",
+      ], { env: { PYTHONPATH: "src" } }),
+      command("mcp:agent-fixtures", "合成 ACP 子进程及 A2A 回环协作回归", ".venv-local-mcp-web/bin/python", [
+        "-B", "-m", "unittest", "tests.agent_jobs.test_jobs",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:frontend-system-settings", "系统设置与 AI 集成前端契约", "node", [
         "scripts/audit_frontend_system_settings_contract.mjs",

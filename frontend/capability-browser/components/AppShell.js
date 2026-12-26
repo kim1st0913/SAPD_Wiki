@@ -38,7 +38,7 @@
     version: "v1",
     appName: "SAPD Wiki",
     navigation: [
-      { id: "global-navigation", label: "全局导航", route: "/", type: "application-shell", children: [] },
+      { id: "global-navigation", label: "工作概览", route: "/", type: "application-shell", children: [] },
       {
         id: "workbench",
         label: "工作台",
@@ -244,10 +244,10 @@
     "/settings/ai-integration": "管理本地 MCP 服务、固定连接地址和只读工具状态。",
     "/settings/privacy-audit": "查看客户端连接记录、工具调用元数据和本机隐私边界。",
     "/workbench": "集中进入 Issue 处理和成熟度评估工作流。",
-    "/workbench/annotations": "以 Review Queue 方式查看、筛选、编辑、批量处理和导出所有 Issue。",
+    "/workbench/annotations": "筛选和办理 Issue，回到原对象核对依据。",
     "/workbench/maturity": "管理成熟度评估项目、模板、评分、结果和报告快照。",
     "/workbench/maturity/demo-project-001": "管理成熟度评估项目、模板、评分、结果和报告快照。",
-    "/guides": "承载安全架构、数据安全、管控模式和成熟度模型等方法论说明。",
+    "/guides": "按方法阅读章节，或定位到具体图页。",
     "/guides/security-architecture-modeling-language": "安全架构设计元素图例，安全架构中的各种元素都需要映射到 ArchiMate 的元素。",
     "/guides/data-security-design": "以本地幻灯片形式浏览数据安全设计方法，后续可扩展为数据安全设计指南目录。",
     "/guides/light-planning": "以本地幻灯片形式浏览轻规划设计报告模版，后续可扩展为轻规划设计指南目录。",
@@ -256,9 +256,9 @@
     "/security-operations": "安全运行页面已移入独立审阅 Demo；主版本暂不提供该模块运行时入口。",
     "/guides/security-operations": "安全运行页面已移入独立审阅 Demo；主版本暂不提供该模块运行时入口。",
     "/environment-mapping": "从信息化环境和对象出发，核对对象、作用域、服务、模块、措施和能力关联。",
-    "/development-security": "以 LC-AP安全开发生命周期阶段和活动为主语，承载受控专项关系投影。",
-    "/data-security": "以 LC-DT 数据生命周期过程和场景为主语，承载数据安全服务、模块和措施的受控专项关系投影。",
-    "/knowledge": "集中维护作用域、技术服务、技术模块、技术措施、安全工作、流程和安全职能等知识对象。",
+    "/development-security": "按阶段核对开发活动、安全活动与控制要求。",
+    "/data-security": "从数据处理场景核对安全策略和技术支撑。",
+    "/knowledge": "从对象定义进入适用范围和关联依据。",
     "/knowledge/capabilities": "安全能力清单按 L0 能力分类、L1 能力域、L2 安全能力逐层归纳展开，并展示安全关注点表格。",
     "/knowledge/environment-objects": "按信息化环境、环境子类和信息化对象三级结构维护环境对象字典，并与信息化环境安全能力映射共用权威数据。",
     "/knowledge/technical-services": "安全技术服务清单用于核对服务编号、定义补充状态、归属安全能力/关注点和模块关联关系。",
@@ -266,15 +266,14 @@
     "/knowledge/management-workflows": "用页签集中维护安全工作清单和安全职能流程清单。",
     "/knowledge/application-systems": "来自 LC-AP 应用安全开发生命周期元素目录，按应用系统、定义和应用组件归纳展开。",
     "/knowledge/functions": "集中维护安全工作职能清单；GB/T 与 Gartner 人力资源参考已迁移到安全标准 / 框架模块。",
-    "/standards": "集中查看标准 / 框架参考及其与能力、措施和管理工作的映射关系。",
+    "/standards": "选择框架和版本，查看控制表及关联关系。",
     "/standards/workforce-reference": "集中查看 GB/T 42446-2023 工作任务定义、工作类别分类和 Gartner 工作岗位参考。",
   };
 
   const PAGE_HEADER_OVERRIDES = {
     "/": {
-      eyebrow: "SAPD WIKI",
-      title: "全局导航",
-      description: "查看系统数据、处理待办工作，并按主要业务流程进入对应页面。",
+      title: "工作概览",
+      description: "",
       hideTypeLabel: true,
     },
     "/settings/system": {
@@ -322,16 +321,19 @@
   };
 
   const NAV_SYMBOLS = {
-    "global-navigation": "⌂",
-    workbench: "▦",
-    guides: "□",
-    "capability-mapping": "▣",
-    "environment-mapping": "◫",
-    "development-security": "◇",
-    "data-security": "◎",
-    knowledge: "☷",
-    standards: "▤",
+    "global-navigation": "home", workbench: "brief", guides: "book",
+    "capability-mapping": "layers", "environment-mapping": "env",
+    "development-security": "dev", "data-security": "db",
+    knowledge: "dict", standards: "shield", "system-settings": "settings",
   };
+  const NAV_SHORT = {
+    "environment-mapping": "环境安全能力映射",
+    "development-security": "安全开发生命周期", "data-security": "数据生命周期安全",
+  };
+  const icon = (name, size) => components.shellIcon?.(name, size) || "";
+  function glyph(name, size = 18) {
+    return `<i class="shell-glyph glyph-${escapeHtml(name)}" aria-hidden="true">${icon(`${name}Fill`, size) || icon(name, size)}</i>`;
+  }
 
   function allNavItems(items = NAV_MANIFEST.navigation, parent = null) {
     return components.utils.list(items).flatMap((item) => [{ ...item, parent }, ...allNavItems(item.children, item)]);
@@ -344,7 +346,7 @@
   function manifestRouteFor(route) {
     const normalized = normalizeRoute(route);
     if (normalized.startsWith("/workbench/maturity/")) return "/workbench/maturity";
-    return normalized;
+    return ROUTE_TARGETS[normalized]?.canonicalRoute || normalized;
   }
 
   function findNavItem(route) {
@@ -439,24 +441,29 @@
   }
 
   function renderGlobalSearch() {
+    const command = /Mac|iPhone|iPad/.test(window.navigator?.platform || "") ? "⌘ K" : "Ctrl K";
     return `
-      <div class="global-search" aria-label="全局搜索">
-        <span class="search-icon" aria-hidden="true">⌕</span>
-        <input id="searchInput" type="search" placeholder="全局搜索知识、能力、标准、指南" autocomplete="off" data-search-history-kind="global" />
-        <button id="globalSearchActionButton" class="global-search-shortcut" type="button" title="聚焦全局搜索 / 打开搜索结果" aria-label="聚焦全局搜索或打开搜索结果">⌘K</button>
+      <div class="global-search" role="search" aria-label="全局搜索">
+        ${icon("search")}
+        <input id="searchInput" type="search" aria-label="全局搜索" aria-controls="globalSearchPanel" aria-keyshortcuts="Meta+k Control+k" placeholder="搜索能力、服务、标准或指南" autocomplete="off" data-search-history-kind="global" />
+        <button id="globalSearchActionButton" class="global-search-shortcut" type="button" title="聚焦全局搜索 / 打开搜索结果" aria-label="聚焦全局搜索或打开搜索结果">${command}</button>
       </div>
     `;
   }
 
   function renderTopBar() {
     return `
+      <button class="shell-tool" id="openNavigation" type="button" aria-expanded="false" aria-controls="mainNavigation" aria-label="打开导航">${icon("menu", 21)}</button>
+      <button class="shell-wordmark shell-compact-brand" type="button" data-app-route="/" aria-label="SAPD Wiki 首页">
+        <img src="./assets/sapd-app.png" alt="" width="32" height="32" /><b>SAPD Wiki</b>
+      </button>
+      <button class="shell-tool" id="shellHistoryBack" type="button" aria-label="返回上一页" title="返回上一页">${icon("left", 17)}</button>
       ${renderGlobalSearch()}
       <span id="appLiveStatus" class="sapd-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
       <div id="localModeStatus" class="topbar-status" aria-label="本地运行状态"></div>
       <div class="topbar-actions" aria-label="全局操作">
-        <span id="licenseStatusBadge" class="topbar-license-status" aria-live="polite">${renderLocalModeStatus()}</span>
-        <button class="topbar-settings-button" type="button" title="系统设置" aria-label="系统设置" data-app-route="/settings/system">⚙</button>
         ${renderMcpStatusMonitor()}
+        <span id="licenseStatusBadge" class="topbar-license-status" aria-live="polite">${renderLocalModeStatus()}</span>
       </div>
     `;
   }
@@ -498,99 +505,109 @@
     if (persist) writeSidebarCollapsed(collapsed);
   }
 
-  function renderSidebarToggle(collapsed = false) {
-    return `
-      <button
-        id="globalSidebarToggle"
-        class="sidebar-collapse-toggle"
-        type="button"
-        aria-label="${collapsed ? "展开全局导航" : "收起全局导航"}"
-        aria-expanded="${collapsed ? "false" : "true"}"
-        title="${collapsed ? "展开全局导航" : "收起全局导航"}"
-      >
-        <span class="sidebar-collapse-glyph" aria-hidden="true"></span>
-      </button>
-    `;
-  }
-
   function renderNavigationItem(item, activeRoute) {
     const children = components.utils.list(item.children);
     const active = item.route === activeRoute || childRouteActive(item, activeRoute);
-    const symbol = NAV_SYMBOLS[item.id] || "•";
-    if (children.length) {
-      const activeLabel = activeNavigationLabel(item, activeRoute);
-      return `
-        <details class="navigation-group" ${active ? "open" : ""} data-nav-id="${escapeHtml(item.id)}">
-          <summary class="module-tab navigation-parent ${active ? "active" : ""}" title="${escapeHtml(active ? activeLabel : item.label)}">
-            <span class="nav-symbol">${escapeHtml(symbol)}</span>
-            <span>${escapeHtml(item.label)}</span>
-          </summary>
-          <div class="secondary-navigation">
-            ${children
-              .map(
-                (child) => `
-                  <button class="submodule-tab ${child.route === activeRoute || childRouteActive(child, activeRoute) ? "active" : ""}" type="button" data-app-route="${escapeHtml(child.route)}" data-view="${escapeHtml(getRouteTarget(child.route).view)}">
-                    <span>${escapeHtml(child.label)}</span>
-                  </button>
-                `,
-              )
-              .join("")}
-          </div>
-        </details>
-      `;
-    }
+    const code = { "development-security": "AP", "data-security": "DT" }[item.id];
+    const button = `<button class="shell-nav-link" type="button" data-app-route="${escapeHtml(item.route)}" aria-label="${escapeHtml(item.label)}" title="${escapeHtml(item.label)}" ${item.route === activeRoute ? 'aria-current="page"' : ""}>
+      ${glyph(NAV_SYMBOLS[item.id])}<span>${escapeHtml(NAV_SHORT[item.id] || item.label)}</span>${code ? `<em>${code}</em>` : ""}
+    </button>`;
+    if (!children.length) return `<div class="shell-nav-row">${button}</div>`;
     return `
-      <button class="module-tab ${active ? "active" : ""}" type="button" data-app-route="${escapeHtml(item.route)}" data-view="${escapeHtml(getRouteTarget(item.route).view)}" title="${escapeHtml(item.label)}">
-        <span class="nav-symbol">${escapeHtml(symbol)}</span>
-        <span>${escapeHtml(item.label)}</span>
-      </button>
+      <details class="navigation-group" name="sapd-navigation" ${active ? "open" : ""} data-nav-id="${escapeHtml(item.id)}">
+        <summary class="shell-nav-row">${button}<span class="shell-disclosure" aria-label="展开或收起${escapeHtml(item.label)}">${icon("right", 14)}</span></summary>
+        <div class="secondary-navigation">
+          ${children.map((child) => `<button class="shell-nav-child" type="button" data-app-route="${escapeHtml(child.route)}" ${child.route === activeRoute ? 'aria-current="page"' : ""}>${escapeHtml(child.label)}</button>`).join("")}
+        </div>
+      </details>
     `;
   }
 
   function renderSideNavigation(activeRoute = "/") {
-    const collapsed = readSidebarCollapsed();
+    const row = (id) => renderNavigationItem(NAV_MANIFEST.navigation.find((item) => item.id === id), manifestRouteFor(activeRoute));
     return `
-      <div class="brand shell-sidebar-brand">
-        <div class="brand-mark">S</div>
-        <div>
-          <strong class="brand-title">SAPD Wiki</strong>
-          <p>咨询规划工作台</p>
-        </div>
-        ${renderSidebarToggle(collapsed)}
+      <div class="shell-brand">
+        <button class="shell-wordmark" type="button" data-app-route="/" aria-label="SAPD Wiki 首页">
+          <img src="./assets/sapd-app.png" alt="" width="40" height="40" /><strong class="brand-title">SAPD Wiki</strong>
+        </button>
+        <button id="globalSidebarToggle" class="shell-tool" type="button" aria-controls="mainNavigation" aria-label="收起全局导航">${icon("menu", 20)}</button>
       </div>
       <nav class="module-tabs manifest-navigation" aria-label="SAPD Wiki 全局导航">
-        ${NAV_MANIFEST.navigation.map((item) => renderNavigationItem(item, activeRoute)).join("")}
+        ${row("global-navigation")}${row("workbench")}
+        <div class="shell-nav-heading">知识探索</div>
+        ${row("capability-mapping")}${row("environment-mapping")}${row("development-security")}${row("data-security")}
+        <div class="shell-nav-heading">参考资料</div>
+        ${row("guides")}${row("knowledge")}${row("standards")}
       </nav>
-      <div class="sidebar-status">
-        <span>开发维护</span>
-        <strong>SAPD 架构组</strong>
+      <div class="shell-nav-bottom">
+        <div class="shell-nav-row"><button class="shell-nav-link" type="button" data-app-route="/settings/system" title="系统设置" aria-label="系统设置">${glyph("settings")}<span>系统设置</span></button></div>
+        <div class="shell-runtime"><span>本地模式</span><small id="shellVersion"></small></div>
       </div>
     `;
   }
 
+  const compactNavigation = () => Boolean(window.matchMedia?.("(max-width: 1180px)")?.matches);
+
+  function setNavigationDrawer(open, { focus = true } = {}) {
+    const app = document.getElementById("app");
+    const compact = compactNavigation();
+    const trigger = document.getElementById("openNavigation");
+    const sidebar = document.querySelector(".app-sidebar");
+    const scrim = document.querySelector(".shell-scrim");
+    const main = document.querySelector(".app-main");
+    if (!app || !main || !sidebar || !trigger || !scrim) return;
+    const visible = compact && open;
+    app.classList.toggle("navigation-open", visible);
+    trigger.setAttribute("aria-expanded", String(visible));
+    scrim.hidden = !visible;
+    sidebar.inert = compact && !visible;
+    main.inert = visible;
+    if (visible) {
+      revealCurrentNavigationAfterExpansion(app?.dataset.shellRoute || "/");
+      sidebar.querySelector(".shell-wordmark")?.focus({ preventScroll: true });
+    } else if (compact && focus) trigger.focus({ preventScroll: true });
+  }
+
   function bindSidebarControls() {
+    const app = document.getElementById("app");
     const toggle = document.getElementById("globalSidebarToggle");
+    const close = () => setNavigationDrawer(false);
+    document.getElementById("openNavigation")?.addEventListener("click", () => setNavigationDrawer(true));
+    document.querySelector(".shell-scrim")?.addEventListener("click", close);
     toggle?.addEventListener("click", () => {
-      const app = document.getElementById("app");
+      if (compactNavigation()) return close();
       const collapsed = !app?.classList.contains("sidebar-collapsed");
       applySidebarState(collapsed);
       if (!collapsed) revealCurrentNavigationAfterExpansion(app?.dataset.shellRoute || "/");
     });
-    document.querySelectorAll(".navigation-group > .navigation-parent").forEach((summary) => {
-      summary.addEventListener("click", (event) => {
-        const app = document.getElementById("app");
-        const collapsed = app?.classList.contains("sidebar-collapsed");
-        if (!collapsed) return;
+    const updateMode = () => {
+      const hadFocus = app?.classList.contains("navigation-open");
+      applySidebarState(!compactNavigation() && readSidebarCollapsed(), { persist: false });
+      setNavigationDrawer(false, { focus: false });
+      if (hadFocus) toggle?.focus();
+    };
+    window.matchMedia?.("(max-width: 1180px)")?.addEventListener("change", updateMode);
+    updateMode();
+    document.addEventListener("keydown", (event) => {
+      const area = event.target.closest?.(".app-sidebar, .shell-catalogue, .dashboard-domains");
+      if (area && ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+        const buttons = [...area.querySelectorAll("button[data-app-route]")].filter((button) => button.getClientRects().length);
+        const at = buttons.indexOf(event.target);
+        if (at < 0) return;
+        const delta = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1;
         event.preventDefault();
-        const group = summary.closest(".navigation-group");
-        if (group) group.open = true;
-        applySidebarState(false);
-        revealCurrentNavigationAfterExpansion(app?.dataset.shellRoute || "/");
-      });
+        buttons[(at + delta + buttons.length) % buttons.length].focus();
+      }
+      if (event.key === "Escape" && app?.classList.contains("navigation-open")) {
+        event.preventDefault();
+        close();
+      }
     });
     document.querySelectorAll(".navigation-group").forEach((group) => {
-      group.addEventListener("toggle", () => {
-        if (!group.open) return;
+      // Older WebViews lack native details[name] exclusivity. Close siblings
+      // in the same activation, before a pointer can target the shifted list.
+      group.querySelector(":scope > summary")?.addEventListener("click", (event) => {
+        if (group.open || event.defaultPrevented || event.target.closest("button")) return;
         document.querySelectorAll(".navigation-group").forEach((candidate) => {
           if (candidate !== group) candidate.open = false;
         });
@@ -612,8 +629,8 @@
       if (active && group.open) activeTarget = group.querySelector(`[data-app-route="${CSS.escape(manifestRoute)}"]`) || summary;
       if (preserveExpansion && group.open && !active) activeTarget = summary;
     });
-    activeTarget ||= document.querySelector(`[data-app-route="${CSS.escape(manifestRoute)}"]`);
-    if (!scroll || !activeTarget) return;
+    activeTarget ||= document.querySelector(`.manifest-navigation [data-app-route="${CSS.escape(manifestRoute)}"]`);
+    if (!scroll || !activeTarget || activeTarget.closest?.("[inert]")) return;
     window.requestAnimationFrame(() => {
       activeTarget?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
       const navigation = activeTarget?.closest(".manifest-navigation");
@@ -715,6 +732,66 @@
     `;
   }
 
+  function isCatalogue(route) {
+    return ["/knowledge", "/guides", "/standards"].includes(route);
+  }
+
+  // These describe routes, not knowledge objects. Versions and complete titles
+  // come from the same navigation manifest used by direct links.
+  const GUIDES = {
+    "security-architecture-design": ["layers", "blue", "安全技术架构", "设计方法", "图页"],
+    "security-architecture-modeling-language": ["map", "purple", "安全架构", "建模语言", "图例与海报"],
+    "data-security-design": ["db", "green", "数据安全", "设计方法", "图页"],
+    "light-planning": ["guideFill", "clay", "轻规划", "", "图页"],
+    "maturity-model-usage": ["chartFill", "slate", "成熟度模型", "使用指南", "章节阅读"],
+  };
+  const DIRECTORIES = {
+    "capabilities": ["layers", "能力分类、能力域和关注点"],
+    "scopes": ["target", "作用域及其关联范围"],
+    "environment-objects": ["env", "信息化环境、子类和对象"],
+    "technical-services": ["service", "服务定义与适用范围"],
+    "technical": ["measures", "技术模块和技术措施"],
+    "management-workflows": ["flow", "安全工作和流程"],
+    "application-systems": ["domain", "应用系统与应用组件"],
+    "functions": ["users", "职能分层和工作关联"],
+  };
+  const FRAMEWORKS = {
+    "mlps-level-3":"等保", "nist-csf-2":"CSF", "iso-27001-2022":"ISO", "dsp-level-2":"DSP",
+    "cis-csc-v8":"CIS", "crf":"CRF", "nist-800-53-rev5":"NIST", "workforce-reference-standards":"WF",
+  };
+
+  function renderCatalogue(route) {
+    if (!isCatalogue(route)) return "";
+    const items = findNavItem(route).children;
+    const available = items.filter((item) => !getRouteTarget(item.route).placeholder);
+    const planned = items.filter((item) => getRouteTarget(item.route).placeholder);
+    const reading = route === "/guides";
+    const title = reading ? "方法与工具" : route === "/standards" ? "框架目录" : "业务目录";
+    const card = (item, index) => {
+      const id = item.route.split("/").pop();
+      const guide = GUIDES[item.id];
+      if (guide) {
+        const [symbol, tone, first, second, type] = guide;
+        return `<button class="shell-guide" type="button" data-app-route="${item.route}" aria-label="${escapeHtml(item.label)}，${type}">
+          <span class="shell-cover cover-${tone}"><span>SAPD　${String(index+1).padStart(2,"0")}</span><strong>${first}<br>${second}</strong>${icon(symbol,54)}</span>
+          <span class="shell-cover-meta">${type} ${icon("right",14)}</span>
+        </button>`;
+      }
+      const [symbol, hint] = DIRECTORIES[id] || [];
+      const stamp = FRAMEWORKS[item.id];
+      return `<button type="button" class="shell-directory-link" data-app-route="${item.route}">
+        <span class="shell-stamp${stamp ? " standard" : ""}">${stamp || icon(symbol,24)}</span>
+        <span><strong>${escapeHtml(item.label)}</strong>${hint ? `<small>${hint}</small>` : ""}</span>${icon("right",16)}
+      </button>`;
+    };
+    return `<section class="shell-catalogue">
+      <header class="dashboard-section-heading"><h2>${title}</h2><small>${available.length} ${reading ? "份指南" : "个入口"}</small></header>
+      <div class="${reading ? "shell-bookshelf" : "shell-directory-list"}">${available.map(card).join("")}</div>
+      ${reading ? '<button type="button" class="shell-library-link" data-app-route="/guides?collection=local">本地说明与视图</button>' : ""}
+      ${planned.length ? `<footer><span>规划中</span>${planned.map((item) => `<button type="button" data-app-route="${item.route}">${escapeHtml(item.label)}</button>`).join("")}</footer>` : ""}
+    </section>`;
+  }
+
   function renderPageHeader({ activeRoute = "/", activeModelingLanguageTab = "overview", activeEnvironmentTab = "topology" } = {}) {
     const item = findNavItem(activeRoute);
     const manifestRoute = manifestRouteFor(activeRoute);
@@ -727,9 +804,9 @@
             ? "全局搜索"
             : item.label);
     const rootRoute = parentForRoute(activeRoute)?.route || manifestRoute;
-    const description = headerOverride?.description || PAGE_DESCRIPTIONS[activeRoute] || PAGE_DESCRIPTIONS[manifestRoute] || PAGE_DESCRIPTIONS[rootRoute] || "当前页面通过 Manifest 导航进入，业务内容由现有前端 ViewModel 渲染。";
+    const description = headerOverride?.description ?? PAGE_DESCRIPTIONS[activeRoute] ?? PAGE_DESCRIPTIONS[manifestRoute] ?? PAGE_DESCRIPTIONS[rootRoute] ?? "";
     const target = getRouteTarget(activeRoute);
-    const isSourceTablePage = target.view === "maintenance";
+    const isSourceTablePage = target.view === "maintenance" && !isCatalogue(activeRoute);
     const isGuidePage = activeRoute.startsWith("/guides/");
     const isPlaceholderPage = target.placeholder || target.view === "placeholder";
     const isWorkbenchIssuePage = activeRoute === "/workbench/annotations";
@@ -737,11 +814,11 @@
     const backRoute = backRouteFor(activeRoute);
     const typeLabel = activeRoute === "/search" ? TYPE_LABELS["search-page"] : TYPE_LABELS[item.type] || item.type;
     return `
-      <section class="app-page-header" id="appPageHeader" data-shell-title-owner="true" data-shell-route="${escapeHtml(manifestRoute)}" aria-labelledby="appPageTitle">
+      <section class="app-page-header" id="appPageHeader" data-shell-title-owner="true" data-full-route="${escapeHtml(activeRoute)}" data-shell-route="${escapeHtml(manifestRoute)}" aria-labelledby="appPageTitle">
         <div class="page-header-copy">
-          ${headerOverride?.eyebrow ? `<div class="page-header-eyebrow">${escapeHtml(headerOverride.eyebrow)}</div>` : renderBreadcrumb(activeRoute)}
+          <div class="shell-return" id="shellReturn" hidden></div>
           <div class="page-title-row">
-            ${backRoute ? `<button class="shell-back-button maturity-v1-back maturity-v39-shell-back" type="button" data-app-route="${escapeHtml(backRoute)}" aria-label="返回上一层，默认返回全局导航" title="返回上一层">‹</button>` : ""}
+            ${isMaturityPage && activeRoute !== "/workbench/maturity" ? `<button class="shell-back-button maturity-v1-back maturity-v39-shell-back" type="button" data-app-route="${escapeHtml(backRoute)}" aria-label="返回项目列表" title="返回项目列表">‹</button>` : ""}
             <h1 id="appPageTitle">${escapeHtml(pageTitle)}</h1>
             ${isWorkbenchIssuePage ? '<span id="workbenchIssueHeaderStats" class="workbench-review-stats is-compact page-title-issue-stats" aria-label="Issue 状态筛选"></span>' : ""}
             ${isSourceTablePage ? '<span id="pageHeaderCount" class="page-title-summary" hidden></span>' : ""}
@@ -749,10 +826,12 @@
             ${activeRoute === "/guides/security-architecture-modeling-language" ? renderModelingLanguageHeaderTabs(activeModelingLanguageTab) : ""}
             ${activeRoute === "/environment-mapping" ? renderEnvironmentHeaderTabs(activeEnvironmentTab) : ""}
           </div>
-          ${description ? `<p>${escapeHtml(description)}</p>` : ""}
+          ${description ? `<p title="${escapeHtml(description)}">${escapeHtml(description)}</p>` : ""}
         </div>
         ${
-          isMaturityPage
+          activeRoute === "/"
+            ? `<div class="shell-overview-tools"><span id="shellResume"></span><span class="shell-date">${icon("calendar", 18)}${new Intl.DateTimeFormat("zh-CN", {month:"long",day:"numeric",weekday:"long"}).format(new Date()).replace(/星期/, "　星期")}</span></div>`
+            : isMaturityPage
             ? `<div id="maturityShellHeaderActions" class="maturity-v3-header-slot" aria-label="成熟度评估状态与操作"></div>`
             : isWorkbenchIssuePage
               ? `<div id="workbenchIssueHeaderActions" class="workbench-issue-page-actions" aria-label="Issue 导出操作"></div>`
@@ -775,6 +854,9 @@
       stage.insertAdjacentHTML("beforebegin", renderPageHeader({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab }));
       return;
     }
+    // A mounted maturity page owns this header's command and file inputs.
+    if ((activeRoute === "/workbench/maturity" || activeRoute.startsWith("/workbench/maturity/"))
+        && header.dataset.fullRoute === activeRoute) return;
     header.outerHTML = renderPageHeader({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
   }
 
@@ -882,7 +964,6 @@
     if (sidebar) sidebar.innerHTML = renderSideNavigation(activeRoute);
     if (topbar) topbar.innerHTML = renderTopBar();
     bindSidebarControls();
-    applySidebarState(readSidebarCollapsed(), { persist: false });
     ensurePageHeader({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
     applyWorkbenchContainers();
     updateApplicationShell({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
@@ -900,6 +981,12 @@
       element.setAttribute("aria-current", active ? "page" : "false");
     });
     // Finishing an async read on the same route must not close a menu in use.
+    const settings = document.querySelector(".shell-nav-bottom [data-app-route]");
+    if (settings) {
+      const current = normalized.startsWith("/settings/");
+      settings.classList.toggle("active", current);
+      settings.setAttribute("aria-current", current ? "page" : "false");
+    }
     if (routeChanged) syncNavigationGroups(activeRoute);
     ensurePageHeader({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
   }
@@ -1023,7 +1110,7 @@
     const status = mcpStatusPresentation(snapshot, options);
     return `
       <div id="mcpStatusMonitor" class="mcp-status-monitor" data-status-tone="${escapeHtml(status.tone)}">
-        <button class="mcp-status-monitor-button" type="button" data-app-route="/settings/ai-integration" title="MCP 服务状态" aria-label="${escapeHtml(`MCP ${status.serviceLabel}，打开 AI 功能集成`)}"><span aria-hidden="true">▤</span><i aria-hidden="true"></i></button>
+        <button class="mcp-status-monitor-button" type="button" data-app-route="/settings/ai-integration" title="MCP 服务状态" aria-label="${escapeHtml(`MCP ${status.serviceLabel}，打开 AI 功能集成`)}"><i aria-hidden="true"></i><span>MCP</span><span class="shell-mcp-label">${escapeHtml(status.serviceLabel)}</span></button>
         <div class="mcp-status-popover" role="group" aria-label="MCP 状态监测">
           <header class="mcp-status-popover-title"><strong>MCP 状态监测</strong><small>本机只读服务</small></header>
           <span class="mcp-status-popover-row"><small class="mcp-status-popover-label">MCP 服务</small><span class="mcp-status-popover-value"><strong>${escapeHtml(status.serviceLabel)}</strong><small>${escapeHtml(status.serviceMeta)}</small></span></span>
@@ -1050,7 +1137,7 @@
     const state = text(license?.state || "").trim();
     const displayText = text(license?.display_text || "").trim();
     const tone = state === "activated" || state === "open" ? "success" : state === "expired" ? "warning" : "info";
-    const label = state === "open" ? "版本" : state === "activated" ? "授权" : state === "expired" ? "到期" : "试用";
+    const label = state === "open" ? "版本" : state === "expired" ? "到期" : state === "trial" ? "试用" : "授权";
     const value = displayText || "授权状态读取中";
     return `
       <span class="status-badge license-status-badge license-status-${escapeHtml(tone)}">
@@ -1068,31 +1155,28 @@
       updateMcpStatusMonitor();
       return;
     }
-    try {
-      const [runtimeEnvelope, mcpEnvelope] = await Promise.all([
-        dataClient.getRuntimeHealth(),
-        dataClient.getMcpControlPanel?.() || Promise.resolve(null),
-      ]);
-      const runtime = runtimeEnvelope?.data || runtimeEnvelope || {};
-      const mcpSnapshot = mcpEnvelope?.data || mcpEnvelope || null;
-      window.sapdLicenseStatus = runtime.license || null;
-      if (target) target.innerHTML = renderLocalModeStatus(window.sapdLicenseStatus);
-      updateMcpStatusMonitor(mcpSnapshot);
-    } catch (error) {
-      window.sapdLicenseStatus = { state: "unknown", display_text: "授权状态未知" };
-      if (target) target.innerHTML = renderLocalModeStatus(window.sapdLicenseStatus);
-      updateMcpStatusMonitor(null, { error: true });
-    }
+    const [health, mcp] = await Promise.allSettled([
+      Promise.resolve().then(() => dataClient.getRuntimeHealth()),
+      Promise.resolve().then(() => dataClient.getMcpControlPanel?.()),
+    ]);
+    const runtime = health.value?.data || health.value || {};
+    const version = document.getElementById("shellVersion");
+    if (version) version.textContent = text(runtime.app_version || runtime.version).replace(/^(?=\d)/, "v");
+    window.sapdLicenseStatus = runtime.license || { state: "unknown", display_text: "授权状态未知" };
+    if (target) target.innerHTML = renderLocalModeStatus(window.sapdLicenseStatus);
+    updateMcpStatusMonitor(mcp.value?.data || mcp.value || null, { error: mcp.status === "rejected" });
   }
 
   components.AppShell = {
     manifest: NAV_MANIFEST,
     directoryPaneMetrics: DIRECTORY_PANE_METRICS,
+    glyph,
+    setNavigationDrawer,
     routeTargets: ROUTE_TARGETS,
     getRouteTarget,
     getRouteInfo(route) {
       const requested = normalizeRoute(route);
-      const normalized = ROUTE_TARGETS[requested] || requested.startsWith("/security-operations/") || getRouteTarget(requested).targetMissing ? requested : "/";
+      const normalized = ROUTE_TARGETS[requested] || requested.startsWith("/workbench/maturity/") || requested.startsWith("/security-operations/") || getRouteTarget(requested).targetMissing ? requested : "/";
       const item = findNavItem(normalized);
       const rootRoute = parentForRoute(normalized)?.route || normalized;
       return {
@@ -1111,6 +1195,8 @@
     renderSideNavigation,
     renderBreadcrumb,
     renderPageHeader,
+    renderCatalogue,
+    isCatalogue,
     renderWorkbenchLayout,
     renderRightInsightPanel,
     mountCapabilityWorkspace,

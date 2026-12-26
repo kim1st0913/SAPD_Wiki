@@ -1,0 +1,33 @@
+:root { color-scheme: light; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #182e43; background: #f3f6fa; }
+* { box-sizing: border-box; }
+body, h1, h2, h3 { margin: 0; }
+header { background: #fff; border-bottom: 1px solid #dbe4ef; }
+.wrap { max-width: 1152px; margin: auto; padding: 0 28px; }
+.top { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+header .top { min-height: 52px; }
+a { color: #145eae; text-decoration: none; }
+a:hover { text-decoration: underline; }
+span { display: inline-block; color: #215f56; background: #e1f2ea; padding: 3px 10px; border-radius: 10px; font-size: 13px; font-weight: 600; }
+h1 { margin-top: 26px; font-size: 28px; letter-spacing: .01em; }
+p { margin: 6px 0 17px; color: #4b5d72; }
+h2 { font-size: 18px; }
+h3 { font-size: 15px; margin: 20px 0 8px; }
+.grid { display: grid; grid-template-columns: minmax(290px, 1fr) minmax(0, 1.85fr); gap: 20px; padding: 10px 0 32px; align-items: start; }
+section { background: white; padding: 22px; border: 1px solid #d8e2ef; box-shadow: 0 4px 12px #193c6607; border-radius: 16px; overflow-wrap: anywhere; min-width: 0; }
+label { display: block; margin: 14px 0 6px; }
+input { margin: 0 8px 0 0; }
+select, button { max-width: 100%; font: inherit; padding: 8px 13px; border-radius: 9px; border: 1px solid #c9d6e6; }
+select { width: 100%; color: inherit; background: white; }
+button { background: #1465ba; border-color: transparent; font-weight: 500; color: white; cursor: pointer; }
+.secondary, #jobs button { background: #ebf2fa; color: #174f89; }
+button:hover { filter: brightness(.95); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid #4184d8; outline-offset: 3px; }
+#sample, #history, small { font-size: 13px; color: #526982; }
+#jobs button { display: block; width: 100%; text-align: left; margin-top: 6px; }
+#jobs button[aria-current="true"] { color: #fff; background: #265e9c; }
+#notice { margin-top: 16px; padding: 12px 14px; background: #f1f6fb; border-radius: 8px; }
+#notice.error { background: #fff2ef; color: #912f22; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 6px; }
+ol { padding-inline-start: 22px; }
+@media (max-width: 740px) { .grid { grid-template-columns: 1fr; } .wrap { padding: 0 14px; } section { padding: 16px; } }

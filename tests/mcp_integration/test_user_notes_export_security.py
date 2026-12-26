@@ -164,6 +164,20 @@ class UserNotesExportSecurityTests(unittest.TestCase):
         runtime.list_notes.assert_not_called()
         handler.send_json.assert_called_once_with(403, {"ok": False, "error": "invalid Host header"})
 
+    def test_bundle_maturity_get_checks_host_before_project_access(self) -> None:
+        api = Mock()
+        with patch.object(run_local_server, "projection_api", api):
+            handler_type = run_local_server.build_handler(SimpleNamespace(), {"port": 18765}, "session-token")
+            for path in ("workspace", "summary", "reports/artifact"):
+                with self.subTest(path=path):
+                    handler = object.__new__(handler_type)
+                    handler.path = "/api/v1/maturity/" + path
+                    handler.headers = {"Host": "untrusted.invalid:18765"}
+                    handler.send_json = Mock()
+                    handler.do_GET()
+                    handler.send_json.assert_called_once_with(403, {"ok": False, "error": "invalid Host header"})
+                    self.assertEqual(api.mock_calls, [])
+
     def test_bundle_report_restore_forwards_version_hashes(self) -> None:
         fake_projection_api = SimpleNamespace(
             load_maturity_report_artifact=Mock(return_value={"ok": True}),

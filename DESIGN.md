@@ -14,6 +14,16 @@ Product UI for a local security architecture relationship workspace.
 - `1920×1080` is the 1:1 desktop baseline. Wider viewports scale fluidly in direct proportion to CSS viewport width rather than using resolution tiers: `2048px ≈ 1.07`, `2560px ≈ 1.33`, `3008px ≈ 1.57`, with a `1.60` extreme-width cap and a minimum `700px` logical-height fit. Viewports at or below `1180px` enter the shared compact layout without shrinking below `1.00`: collapse navigation, reflow panes, and use local table scrolling before reducing readable text. Page-level CSS must not add a second global scale or bypass the shared shell owner.
 - Adaptive shell scaling does not authorize unconstrained reading lines or distorted data graphics. Existing article max-width, graph aspect ratio, pane scrolling, and business layout contracts remain in force.
 
+## Apple Shell and Morandi in 0.4.3
+
+- The approved 2026-12-13 design is implemented by `components/AppShell.js` and `apple-shell.css`. The shell owns window geometry, system type, selection, white panels and matte directory surfaces. `components/ShellIcons.js` contains the local Phosphor subset. The icon license travels with the assets.
+- The desktop sidebar spans 238–266 logical pixels and collapses to 78. At widths up to 1180 pixels the same navigation opens in a drawer. Closed navigation is inert. Escape closes the drawer and returns focus. Top-level navigation clears previous search and task context. The back button follows tab history. A contextual link can return to a search, an Issue or the parent directory.
+- The normal top bar is 66 pixels tall and the short layout uses 56. On phone widths the global search occupies its own row. Use a 21 pixel shell radius, 27–33 pixel desktop title, 19–20 pixel section titles, 15 pixel body, 14 pixel tables and 13 pixel secondary text. Use the shell blue gradient for active primary navigation. Secondary selection uses a white surface with a blue label. Business chips, diagrams and lifecycle colors retain the existing semantic roles.
+- The home title is `工作概览`. `components/P2ProductWorkspace.js` and `p2-product-workspace.css` own the two equal work areas, eight directory links, independent statistics and folded quick start. `/guides`, `/knowledge` and `/standards` open directories. `/guides?collection=local` keeps the content collection accessible. Planned pages remain identified. Index rows, distinct frameworks and directory entries carry separate labels.
+- Read projects through `getMaturitySummary`. Keep recent in-progress projects and recent updates separate. Missing or failed reads have independent states. The old local snapshot can supply explicitly labelled recent updates only when the summary capability is absent. Show Issue group counts before limiting each group to three rows. The workbench lists five recent Issues across groups. SQLite Issue timestamps use UTC and are formatted in the device time zone.
+- Recent visits live in the current tab and require a matching explicit ID. Preserve the environment branch, standard framework and table, and slide context. Service links require the original service ID. Ambiguous candidates and display-name fallbacks stay plain. New or edited Issues use the focused editor with draft protection. Ordinary note browsing stays alongside its source.
+- Preserve pane-local scroll and keyboard reachability. At narrow widths the stage sequence wraps into equal-width cells, slide thumbnails run horizontally and wide business tables scroll within their panes. Keep the search results pane as the owner of the saved scroll position. The compact navigation uses visible labels and 44 pixel child targets.
+
 ## Visual Language
 
 - Light, calm, enterprise workspace.
@@ -67,7 +77,7 @@ Those fields may appear only in source evidence panels, collapsed by default.
 ## Current Frontend Architecture
 
 - Static HTML, CSS, and vanilla JavaScript.
-- `dataClient.js` reads exported JSON and simulates future API boundaries.
+- `dataClient.js` owns declared package and `/api/v1/*` reads and writes, including user state and independent summaries.
 - `viewModels.js` converts exported data into UI-safe projections.
 - Components render only ViewModel fields.
 - Do not introduce React, Vue, or complex state management in the current MVP.

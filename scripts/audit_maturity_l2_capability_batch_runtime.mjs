@@ -475,6 +475,21 @@ harness.saveAndAdvanceL2Capability(completeSideDetail, "cap-A");
 assert.equal(harness.model.selectedScoreViewId, "cap-B", "editing one current dimension must still save and advance");
 assertJsonEqual(entry(completeSideDetail, "item-A-service").elements, completeSideDraft.current, "editing one current dimension must inherit the complete current four-dimension side");
 
+const singleBlank = useCapability(harness, makeDetail("one-explicit-dimension"));
+singleBlank.scoreEntries.forEach((row) => {
+  row.elements = {}; row.reviewElements = {}; row.targetElements = {}; row.targetLevel = "";
+});
+harness.commitScoreLevel(singleBlank, l2DimensionTarget("cap-A", "organization", "current", "L2"));
+harness.saveAndAdvanceL2Capability(singleBlank, "cap-A");
+for (const id of ["item-A-service", "item-A-direct"]) {
+  assertJsonEqual(entry(singleBlank, id).elements, { organization: "L2" }, "single selection never fills other dimensions");
+  assertJsonEqual(entry(singleBlank, id).targetElements, {}, "single selection never fills target");
+}
+useCapability(harness, singleBlank);
+const oldLocation = JSON.stringify(singleBlank.scoringLocation);
+harness.model.selectedCapabilityId = "missing";
+assert.equal(harness.scoringSelection(singleBlank).scoreItem, null);
+assert.equal(JSON.stringify(singleBlank.scoringLocation), oldLocation, "invalid target preserves position");
 const uniformDetail = makeDetail("l2-uniform");
 const uniformNaBefore = currentSnapshot(entry(uniformDetail, "item-A-na"));
 uniformDetail.scoreEntries.filter((item) => ["item-A-direct", "item-A-service"].includes(item.scoreItemId)).forEach((item) => {
@@ -852,6 +867,8 @@ assertJsonEqual(persistedApplicability.projects[applicabilityDetail.project.id].
 useCapability(harness, applicabilityDetail, "cap-A");
 harness.model.selectedScoreViewLevel = "FOCUS";
 harness.model.selectedScoreViewId = "focus-A-service";
+assert.match(harness.renderScoringTab(applicabilityDetail), /原评分项已变化/, "inconsistent restored IDs must not fall back to a different child");
+harness.setScoringItem(applicabilityDetail, "item-A-service");
 const focusSummary = harness.renderScoringTab(applicabilityDetail);
 assert.match(focusSummary, /data-capability-applicability-toggle data-capability-id="cap-A"/, "FOCUS scoring surface must reuse the same L2 applicability control");
 assert.doesNotMatch(focusSummary, /评分依据：所属 L2 能力专用判据（V1\.6）|评分依据：通用四维判据/, "score inspector must not render the implementation-oriented basis row");

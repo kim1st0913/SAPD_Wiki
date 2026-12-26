@@ -54,7 +54,11 @@
         const label = utils.codeTitleOf(item);
         const isService = utils.text(kind).includes("服务");
         const annotationText = [isService ? "" : kind, label].filter(Boolean).join(" | ");
-        return `<span class="relation-chip ${technicalChipClass(kind)}"${annotationAttrs(annotationText)}${serviceScopeAttrs(item, kind)} ${capabilityRelationAnchorAttrs(item, kind, context)}>${kind && !isService ? `<em>${utils.escapeHtml(kind)}</em>` : ""}<span class="relation-chip-text">${utils.escapeHtml(label)}</span></span>`;
+        const link = isService && context.focusId && context.relationType === "security_technical_service"
+          && item.navigationId && item.id === item.navigationId;
+        const tag = link ? "button" : "span";
+        const action = link ? ` type="button" data-shell-service-id="${utils.escapeHtml(item.navigationId)}" title="打开服务定义"` : "";
+        return `<${tag}${action} class="relation-chip ${technicalChipClass(kind)}"${annotationAttrs(annotationText)}${serviceScopeAttrs(item, kind)} ${capabilityRelationAnchorAttrs(item, kind, context)}>${kind && !isService ? `<em>${utils.escapeHtml(kind)}</em>` : ""}<span class="relation-chip-text">${utils.escapeHtml(label)}</span></${tag}>`;
       })
       .join("")}${more > 0 ? `<span class="relation-chip muted">+${more}</span>` : ""}`;
   }

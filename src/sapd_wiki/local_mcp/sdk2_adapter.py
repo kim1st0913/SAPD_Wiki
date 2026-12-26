@@ -1,0 +1,317 @@
+"""Opt-in SDK 2.3 adapter. No runtime switch, CLI, or database discovery on import."""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from importlib.metadata import version
+import inspect
+import json
+from pathlib import Path
+import secrets
+import threading
+from typing import Any, get_type_hints, is_typeddict
+
+import anyio
+from jsonschema import Draft202012Validator
+from mcp.server import Server
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.inbound import decode_header_value
+import mcp_types as types
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
+from pydantic import ConfigDict, TypeAdapter, create_model
+from pydantic_core import to_json
+
+from .base_query_service import BaseKnowledgeQueryService
+from .core_adapter import CoreKnowledgeServiceAdapter
+from .mcp_tools import SERVER_INSTRUCTIONS, ToolRegistrar
+from .transport import (
+    MAX_CONCURRENT_REQUESTS, MAX_REQUEST_BYTES, TransportContractMiddleware, _json_response,
+)
+
+MODERN = "2026-07-28"
+_ROUTING = {"mcp-method", "mcp-name", "mcp-protocol-version"}
+_META = {types.PROTOCOL_VERSION_META_KEY, types.CLIENT_CAPABILITIES_META_KEY,
+         types.CLIENT_INFO_META_KEY}
+
+
+class InvalidEnvelope(ValueError):
+    pass
+
+
+def _unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise InvalidEnvelope()
+    return value
+
+
+def _bad_constant(_value):
+    raise InvalidEnvelope()
+
+
+class DualProtocolTransport(TransportContractMiddleware):
+    """Common M1 guards first. Reject mixed-era envelopes before SDK routing."""
+
+    def _accept_version_header(self, version: str) -> bool:
+        return True  # Check against the bounded body, including unknown modern versions.
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await super().__call__(scope, receive, send)
+        if scope["path"] != "/mcp":
+            return await _json_response(scope, receive, send, 404, {"error": "NOT_FOUND"})
+        if scope["method"] != "POST":
+            return await _json_response(scope, receive, send, 405, {"error": "METHOD_NOT_ALLOWED"},
+                                        headers=[(b"allow", b"POST")])
+        with anyio.CancelScope() as request_scope:
+            await super().__call__({**scope, "sapd.cancel": request_scope}, receive, send)
+
+    async def _dispatch(self, scope, replay, send, source):
+        body = bytearray()
+        while True:
+            msg = await replay()
+            if msg["type"] != "http.request":
+                scope["sapd.cancel"].cancel()
+                return
+            body.extend(msg.get("body", b""))
+            if not msg.get("more_body"):
+                break
+        rid = None
+
+        async def reject(code, message):
+            await _json_response(scope, replay, send, 400, {
+                "jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}
+            })
+
+        try:
+            request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique,
+                                 parse_constant=_bad_constant)
+        except InvalidEnvelope:
+            return await reject(-32600, "Ambiguous or invalid JSON-RPC request")
+        except (ValueError, RecursionError):
+            return await reject(-32700, "Invalid JSON")
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+                or ("id" in request and type(request["id"]) not in (str, int))):
+            return await reject(-32600, "Invalid JSON-RPC request")
+        rid = request.get("id")
+        method = request["method"]
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            return await reject(-32602, "Invalid request parameters")
+        meta = params.get("_meta", {})
+        headers = self._headers(scope)
+        names = [k.decode("latin-1").lower() for k, _ in scope["headers"]]
+        if any(names.count(name) > 1 for name in _ROUTING | {"host", "origin", "content-type"}):
+            return await reject(-32020, "Duplicate routing header")
+        header_version = headers.get("mcp-protocol-version")
+        modern = (header_version is not None and header_version not in HANDSHAKE_PROTOCOL_VERSIONS
+                  or method == "server/discover" or "mcp-method" in headers or "mcp-name" in headers
+                  or isinstance(meta, dict) and bool(_META.intersection(meta)))
+        if modern:
+            if (not header_version or header_version in HANDSHAKE_PROTOCOL_VERSIONS
+                    or headers.get("mcp-method") != method
+                    or (method == "tools/call" and (
+                        "mcp-name" not in headers
+                        or decode_header_value(headers["mcp-name"]) != params.get("name")))
+                    or (method != "tools/call" and "mcp-name" in headers)
+                    or (isinstance(meta, dict) and types.PROTOCOL_VERSION_META_KEY in meta
+                        and meta[types.PROTOCOL_VERSION_META_KEY] != header_version)):
+                return await reject(-32020, "Routing headers and request do not match")
+            if (not isinstance(meta, dict) or types.PROTOCOL_VERSION_META_KEY not in meta
+                    or not isinstance(meta.get(types.CLIENT_CAPABILITIES_META_KEY), dict)):
+                return await reject(-32602, "Missing or invalid request metadata")
+        sent = False
+        disconnected = anyio.Event()
+
+        async def read():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            if not modern:
+                return await source()
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def watch():
+            while True:
+                event = await source()
+                if event["type"] == "http.disconnect":
+                    disconnected.set()
+                    scope["sapd.cancel"].cancel()
+                    return
+
+        if not modern:
+            return await self.app(scope, read, send)
+        async with anyio.create_task_group() as group:
+            group.start_soon(watch)
+            try:
+                await self.app(scope, read, send)
+            finally:
+                group.cancel_scope.cancel()
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    tool: types.Tool
+    handler: Any
+    inputs: Draft202012Validator
+    outputs: Draft202012Validator
+
+
+class _Definitions:
+    """Project the shared annotated functions into public SDK models, without FastMCP."""
+
+    def __init__(self, service, audit):
+        self.tools: dict[str, ToolSpec] = {}
+        ToolRegistrar(self, service, audit=audit).register_definitions()
+        if len(self.tools) != 5:
+            raise ValueError("Unexpected SAPD tool count")
+
+    def tool(self, *, name, description, annotations, structured_output):
+        def register(handler):
+            if name in self.tools or not structured_output:
+                raise ValueError("Invalid SAPD tool")
+            hints = get_type_hints(handler, include_extras=True)
+            arguments = {
+                key: (hints[key], ... if arg.default is inspect.Parameter.empty else arg.default)
+                for key, arg in inspect.signature(handler).parameters.items()
+            }
+            inputs = create_model(name + "Arguments", __config__=ConfigDict(extra="forbid"),
+                                  **arguments).model_json_schema()
+            output = hints["return"]
+            if is_typeddict(output):
+                fields = {k: (v, ... if k in output.__required_keys__ else None)
+                          for k, v in get_type_hints(output).items()}
+                outputs = create_model(output.__name__, **fields).model_json_schema()
+            else:
+                outputs = TypeAdapter(output).json_schema()
+                outputs["title"] = name + "DictOutput"
+            tool = types.Tool(name=name, description=description, annotations=annotations,
+                              input_schema=inputs, output_schema=outputs)
+            self.tools[name] = ToolSpec(tool, handler, Draft202012Validator(inputs),
+                                        Draft202012Validator(outputs))
+            return handler
+        return register
+
+
+class IsolatedQueryPool:
+    """The demo owns its connections. Never pass a live SQLite handle between threads."""
+
+    def __init__(self, base_database: Path):
+        self.base_database = base_database
+        self._key = secrets.token_bytes(32)
+        self._pool = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_REQUESTS)
+
+    async def run(self, name, args, audit):
+        stop = threading.Event()
+
+        def query():
+            if stop.is_set():
+                return None
+            core = BaseKnowledgeQueryService.create(base_database=self.base_database,
+                                                    cursor_key=self._key)
+            try:
+                core.runtime.connection.set_progress_handler(lambda: int(stop.is_set()), 100)
+                handlers = {}
+
+                class Binding:
+                    def tool(self, *, name, **_):
+                        def bind(handler):
+                            handlers[name] = handler
+                            return handler
+                        return bind
+
+                ToolRegistrar(Binding(), CoreKnowledgeServiceAdapter(core),
+                              audit=audit).register_definitions()
+                return asyncio.run(handlers[name](**args))
+            finally:
+                core.close()
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._pool, query)
+        finally:
+            stop.set()
+
+    def close(self):
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+
+def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, audit=None,
+                        connection_store=None):
+    """Compose the isolated application on an explicitly allocated test port."""
+    if version("mcp") != "2.3.0" or version("mcp-types") != "2.3.0":
+        raise RuntimeError("Use the isolated 2.3.0 environment")
+    host, _, port = canonical_host.partition(":")
+    if (host != "127.0.0.1" or not port.isdecimal() or not 1024 <= int(port) <= 65535
+            or int(port) in (5173, 28775) or canonical_origin != "http://" + canonical_host):
+        raise ValueError("A dedicated IPv4 loopback test endpoint is required")
+    entries = _Definitions(service, audit).tools
+
+    async def listing(ctx, params):
+        return types.ListToolsResult(tools=[item.tool for item in entries.values()])
+
+    def failure(reason):
+        return types.CallToolResult(content=[types.TextContent(text=reason)], is_error=True)
+
+    async def call(ctx, params):
+        spec = entries.get(params.name)
+        args = params.arguments if params.arguments is not None else {}
+        if spec is None:
+            return failure("Unknown SAPD tool")
+        prefix = f"Error executing tool {params.name}: "
+        if set(args) - spec.tool.input_schema["properties"].keys():
+            return failure(prefix + "Extra inputs are not permitted")
+        if not spec.inputs.is_valid(args):
+            return failure(prefix + "Invalid arguments. Check the declared input schema.")
+        if params.name in {"get_knowledge_object", "get_related_knowledge", "get_source_evidence"}:
+            if sum(args.get(k) is not None for k in ("canonical_ref", "code", "name")) != 1:
+                return failure(prefix + "provide exactly one of canonical_ref, code, or name")
+        try:
+            if isinstance(service, IsolatedQueryPool):
+                result = await service.run(params.name, args, audit)
+            else:
+                result = await spec.handler(**args)
+            if isinstance(result, dict):
+                result = types.CallToolResult(
+                    structured_content=result,
+                    content=[types.TextContent(text=to_json(result, indent=2).decode())],
+                )
+            if not spec.outputs.is_valid(result.structured_content):
+                return failure("POLICY_BLOCKED")
+            return result
+        except Exception as exc:
+            code = getattr(exc, "code", "")
+            message = {
+                "OBJECT_NOT_AVAILABLE": "object is not available",
+                "CURSOR_STALE": "cursor is stale",
+                "RESPONSE_TOO_LARGE": "response exceeds the configured limit",
+                "INVALID_INPUT": "Invalid arguments. Check the declared input schema.",
+            }.get(code, "POLICY_BLOCKED")
+            return failure(prefix + message)
+
+    @asynccontextmanager
+    async def lifespan(_server):
+        try:
+            yield {}
+        finally:
+            if isinstance(service, IsolatedQueryPool):
+                service.close()
+
+    server = Server("SAPD Wiki", version="2.3.0", instructions=SERVER_INSTRUCTIONS,
+                    on_list_tools=listing, on_call_tool=call, lifespan=lifespan,
+                    get_tool_input_schema=lambda name: (
+                        entries[name].tool.input_schema if name in entries else None))
+    server.middleware = []  # No collection or forwarding of remote trace context.
+    app = server.streamable_http_app(
+        json_response=True, stateless_http=True, max_request_body_size=MAX_REQUEST_BYTES,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                                    allowed_hosts=[canonical_host],
+                                                    allowed_origins=[canonical_origin]))
+    app.add_middleware(DualProtocolTransport, canonical_host=canonical_host,
+                       canonical_origin=canonical_origin, audit=audit, connection_store=connection_store)
+    return app

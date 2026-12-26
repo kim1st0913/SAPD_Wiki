@@ -1,0 +1,238 @@
+"""Transactional approvals, guarded result handling and read-only recovery."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import time
+
+from .evidence import check_result, manifest
+from .models import (
+    IN_FLIGHT, TERMINAL, JobError, ProtocolViolation, actions, digest, uid, validate_request,
+)
+
+
+class JobService:
+    def __init__(self, store, evidence, profiles, *, clock=time.time):
+        self.store, self.evidence, self.profiles = store, evidence, profiles
+        self.clock = clock
+
+    def _manifest(self, db, job):
+        parent = (self.store.load(db, job["parent_job_id"], job["owner"])
+                  if job["parent_job_id"] else None)
+        return manifest(job, self.profiles[job["target_profile_id"]], self.evidence, parent)
+
+    def _check(self, db, job):
+        if self.clock() >= job["expires_at"]:
+            raise JobError("EXPIRED", 409)
+        if (digest(job["manifest"]) != job["manifest_sha256"]
+                or digest(self._manifest(db, job)) != job["manifest_sha256"]):
+            raise JobError("MANIFEST_CHANGED", 409)
+
+    def _view(self, db, job, after=0):
+        data = {k: job[k] for k in (
+            "job_id", "revision", "state", "operation", "knowledge_version", "target_profile_id",
+            "parent_job_id", "manifest_sha256", "pending", "result", "result_sha256",
+        )}
+        data.update(
+            egress=False, expires_at=datetime.fromtimestamp(job["expires_at"], timezone.utc).isoformat(),
+            preview=job["manifest"]["preview"], sources=job["manifest"]["sources"],
+            target=job["manifest"]["target"], allowed_actions=actions(job["state"]),
+            events=self.store.events(db, job["job_id"], after),
+        )
+        if job["state"] == "waiting_auth" and not job["pending"]["options"]:
+            data["allowed_actions"] = ["cancel"]
+        return data
+
+    def get(self, owner, job_id, after=0):
+        with self.store.transaction() as db:
+            return self._view(db, self.store.load(db, job_id, owner), after)
+
+    def change(self, owner, action, job_id, data):
+        validate_request(action, data)
+        signature = digest([action, job_id, data])
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM requests WHERE owner=? AND request_id=?",
+                             (owner, data["request_id"])).fetchone()
+            if row:
+                if row["digest"] != signature:
+                    raise JobError("IDEMPOTENCY_CONFLICT", 409)
+                return row["status"], json.loads(row["receipt"])
+            if action == "prepare":
+                parent = data.get("parent_job_id")
+                job = {
+                    "job_id": uid(), "owner": owner, "revision": 0, "operation": data["operation"],
+                    "target_profile_id": data["target_profile_id"], "knowledge_version": data["knowledge_version"],
+                    "refs": data["refs"], "expires_at": int(self.clock()) + 600,
+                    "parent_job_id": parent, "parent_result_sha256": (
+                        self.store.load(db, parent, owner)["result_sha256"] if parent else None),
+                    "epoch": 0, "cancelled_by_user": False, "pending": None,
+                    "result": None, "result_sha256": None, "remote": None, "answer": None,
+                }
+                job["manifest"] = self._manifest(db, job)
+                job["manifest_sha256"] = digest(job["manifest"])
+                self.store.transition(db, job, "awaiting_approval", "PREVIEW_READY")
+                status = 201
+            else:
+                job = self.store.load(db, job_id, owner)
+                if job["revision"] != data["expected_revision"]:
+                    raise JobError("REVISION_CONFLICT", 409)
+                if action == "cancel" and job["state"] in TERMINAL | {"cancelling", "unknown"}:
+                    status = 200
+                elif action not in actions(job["state"]):
+                    raise JobError("INVALID_STATE", 409)
+                elif action == "cancel":
+                    job.update(cancelled_by_user=True, pending=None, answer=None)
+                    waiting = job["state"] in IN_FLIGHT
+                    self.store.transition(db, job, "cancelling" if waiting else "cancelled",
+                                          "CANCEL_REQUESTED" if waiting else "LOCAL_CANCELLED")
+                    status = 202 if waiting else 200
+                elif action == "approve":
+                    self._check(db, job)
+                    if job["manifest_sha256"] != data["manifest_sha256"]:
+                        raise JobError("MANIFEST_CHANGED", 409)
+                    db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)",
+                               (job_id, owner, job["revision"], data["manifest_sha256"], job["expires_at"]))
+                    self.store.transition(db, job, "queued", "APPROVED")
+                    status = 202
+                elif action == "input":
+                    self._check(db, job)
+                    pending = job["pending"]
+                    if any(pending[k] != data[k] for k in ("attempt_id", "pending_id", "pending_digest")):
+                        raise JobError("STALE_INPUT", 409)
+                    chosen = {k: v for k, v in data.items()
+                              if k in ("choice", "option_id", "input_id", "host_receipt_id")}
+                    if chosen not in pending["options"]:
+                        raise JobError("CHOICE_FORBIDDEN", 403)
+                    job.update(answer=chosen, pending=None)
+                    self.store.transition(db, job, "running", "INPUT_AUTHORIZED")
+                    status = 202
+                else:
+                    if (job["result_sha256"] != data["result_sha256"]
+                            or digest(job["result"]) != job["result_sha256"]):
+                        raise JobError("RESULT_CHANGED", 409)
+                    accepted = data["decision"] == "accept_draft"
+                    if accepted:
+                        self._check(db, job)
+                    self.store.transition(db, job, "accepted_draft" if accepted else "rejected",
+                                          "HUMAN_ACCEPTED_DRAFT" if accepted else "HUMAN_REJECTED")
+                    status = 200
+            receipt = self._view(db, job)
+            db.execute("INSERT INTO requests VALUES(?,?,?,?,?)", (
+                owner, data["request_id"], signature, status, json.dumps(receipt, ensure_ascii=False)))
+            return status, receipt
+
+    def claim(self, target):
+        """Only a queued and still-approved job may create a new dispatch record."""
+        with self.store.transaction() as db:
+            row = db.execute("SELECT doc FROM jobs WHERE target=? AND state='queued' "
+                             "ORDER BY rowid LIMIT 1", (target,)).fetchone()
+            if not row or db.execute("SELECT 1 FROM jobs WHERE target=? AND state IN ("
+                                     "'dispatching','running','waiting_input','waiting_auth','cancelling')",
+                                     (target,)).fetchone():
+                return None
+            job = json.loads(row["doc"])
+            try:
+                self._check(db, job)
+            except JobError as exc:
+                self.store.transition(db, job, "failed", exc.code)
+                return None
+            attempt = uid()
+            consumed = db.execute("UPDATE approvals SET consumed_by=? WHERE id=? AND owner=? "
+                                  "AND digest=? AND revision=? AND expires_at>? AND consumed_by IS NULL",
+                                  (attempt, job["job_id"], job["owner"], job["manifest_sha256"],
+                                   job["revision"] - 1, self.clock()))
+            if consumed.rowcount != 1:
+                self.store.transition(db, job, "failed", "APPROVAL_MISSING")
+                return None
+            job.update(attempt_id=attempt, message_id=uid(), epoch=job["epoch"] + 1)
+            db.execute("INSERT INTO dispatch VALUES(?,?,?,?,?,NULL,NULL)",
+                       (job["job_id"], attempt, job["message_id"], target, job["epoch"]))
+            self.store.transition(db, job, "dispatching", "ATTEMPT_RESERVED")
+            return job
+
+    def _active(self, db, attempt):
+        job = self.store.load(db, attempt["job_id"], attempt["owner"])
+        if (job["epoch"] != attempt["epoch"] or job["attempt_id"] != attempt["attempt_id"]
+                or job["state"] not in IN_FLIGHT | {"unknown"}):
+            raise JobError("STALE_ATTEMPT", 409)
+        return job
+
+    def snapshot(self, attempt):
+        with self.store.transaction() as db:
+            return self._active(db, attempt)
+
+    def authorized(self, attempt):
+        with self.store.transaction() as db:
+            job = self._active(db, attempt)
+            if job["state"] != "dispatching" or job["cancelled_by_user"]:
+                return False
+            self._check(db, job)
+            return True
+
+    def bind(self, attempt, remote):
+        with self.store.transaction() as db:
+            job = self._active(db, attempt)
+            if job["remote"] and job["remote"] != remote:
+                raise ProtocolViolation()
+            job["remote"] = remote
+            db.execute("UPDATE dispatch SET remote_id=?,context=? WHERE attempt=? AND epoch=?",
+                       (remote["id"], remote.get("context"), job["attempt_id"], job["epoch"]))
+            self.store.transition(db, job, "cancelling" if job["cancelled_by_user"] else "running",
+                                  "PEER_BOUND")
+
+    def waiting(self, attempt, kind, options):
+        with self.store.transaction() as db:
+            job = self._active(db, attempt)
+            if job["cancelled_by_user"]:
+                return
+            pending = {"attempt_id": job["attempt_id"], "pending_id": uid(), "kind": kind,
+                       "options": options}
+            pending["pending_digest"] = digest([job["job_id"], job["revision"], pending, job["expires_at"]])
+            job.update(pending=pending, answer=None)
+            self.store.transition(db, job, "waiting_auth" if kind == "auth" else "waiting_input",
+                                  "PEER_NEEDS_INPUT")
+
+    def reserve_supplement(self, attempt):
+        with self.store.transaction() as db:
+            job = self._active(db, attempt)
+            if job["cancelled_by_user"]:
+                return None
+            self._check(db, job)
+            if job.get("supplement_id") or not job["answer"]:
+                raise ProtocolViolation()
+            job.update(supplement_id=uid(), answer=None)
+            self.store.transition(db, job, "running", "SUPPLEMENT_RESERVED")
+            return job["supplement_id"]
+
+    def finish(self, attempt, state, reason, result=None):
+        with self.store.transaction() as db:
+            job = self._active(db, attempt)
+            if state == "pending_review":
+                if job["cancelled_by_user"]:
+                    state, reason = "quarantined", "LATE_AFTER_CANCEL"
+                else:
+                    try:
+                        self._check(db, job)
+                        check_result(job, result)
+                    except (JobError, ProtocolViolation, ValueError):
+                        state, reason = "quarantined", "UNVERIFIED_RESULT"
+                    else:
+                        job.update(result=result, result_sha256=digest(result))
+            job.update(answer=None, pending=None)
+            self.store.transition(db, job, state, reason)
+
+    def recover(self):
+        """Fence abandoned attempts. Returning a ticket authorizes reads only."""
+        with self.store.transaction() as db:
+            tickets = []
+            for row in db.execute("SELECT doc FROM jobs WHERE state IN "
+                                  "('dispatching','running','waiting_input','waiting_auth',"
+                                  "'cancelling','unknown')").fetchall():
+                job = json.loads(row["doc"])
+                job.update(epoch=job["epoch"] + 1, pending=None, answer=None)
+                db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
+                self.store.transition(db, job, "unknown", "RECOVERY_READ_ONLY")
+                if job["remote"] and job["manifest"]["target"] == self.profiles[job["target_profile_id"]]:
+                    tickets.append(job)
+            return tickets

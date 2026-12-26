@@ -8,15 +8,17 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
-from typing import Annotated, Any, Literal, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Protocol, TypedDict
 
-from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from .audit import AuditEvent, AuditLogger
 from .business_relation_projection import render_business_table
 from .visual_limits import MAX_NATIVE_VISUAL_BYTES, MAX_RESPONSE_BYTES
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 CONTRACT_VERSION = "sapd-mcp-tools-v1"
 _NATIVE_VISUAL_ROLES = frozenset({"page-preview", "region-preview"})
@@ -774,6 +776,17 @@ class ToolRegistrar:
     def register(self) -> None:
         if self.server._tool_manager._tools:
             raise ValueError("SAPD MCP server must contain exactly the five SAPD tools")
+        self.register_definitions()
+        # mcp 1.28.1 builds permissive Pydantic argument models by default.
+        # The pinned profile requires both advertised and enforced closed schemas.
+        for tool in self.server._tool_manager._tools.values():
+            argument_model = tool.fn_metadata.arg_model
+            argument_model.model_config["extra"] = "forbid"
+            argument_model.model_rebuild(force=True)
+            tool.parameters = argument_model.model_json_schema()
+
+    def register_definitions(self) -> None:
+        """Publish the same annotated handlers to either SDK's registration adapter."""
         annotation = ToolAnnotations(
             readOnlyHint=True,
             destructiveHint=False,
@@ -1142,13 +1155,6 @@ class ToolRegistrar:
                 self.service.get_knowledge_version,
             )
 
-        # mcp 1.28.1 builds permissive Pydantic argument models by default.
-        # The pinned profile requires both advertised and enforced closed schemas.
-        for tool in self.server._tool_manager._tools.values():
-            argument_model = tool.fn_metadata.arg_model
-            argument_model.model_config["extra"] = "forbid"
-            argument_model.model_rebuild(force=True)
-            tool.parameters = argument_model.model_json_schema()
 
 
 def register_tools(

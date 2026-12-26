@@ -262,7 +262,7 @@ class PrepareWindowsElectronRuntimeTests(unittest.TestCase):
             encoding="utf-8"
         )
 
-        self.assertEqual(DEFAULT_APP_VERSION, "0.4.3")
+        self.assertEqual(DEFAULT_APP_VERSION, "0.5.0")
         self.assertEqual(package["version"], DEFAULT_APP_VERSION)
         self.assertEqual(lockfile["version"], DEFAULT_APP_VERSION)
         self.assertEqual(lockfile["packages"][""]["version"], DEFAULT_APP_VERSION)

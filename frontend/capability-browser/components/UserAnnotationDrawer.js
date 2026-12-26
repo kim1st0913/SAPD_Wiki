@@ -178,10 +178,22 @@
 
   installDrawerScrollMemory();
 
+  // user_notes timestamps are SQLite CURRENT_TIMESTAMP values (UTC).
+  // Preserve an explicit zone/offset on imported timestamps.
+  function noteInstant(value) {
+    const raw = text(value).trim();
+    if (!raw) return NaN;
+    const normalized = raw.replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T");
+    const sqlite = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw);
+    return Date.parse(sqlite ? normalized + "Z" : normalized);
+  }
+
   function noteDate(value) {
-    const raw = text(value);
-    if (!raw) return "";
-    return raw.replace("T", " ").replace("Z", "").slice(0, 16);
+    const instant = noteInstant(value);
+    if (!Number.isFinite(instant)) return "";
+    const date = new Date(instant);
+    const two = (part) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${two(date.getMonth()+1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
   }
 
   function renderNoteCard(note, { editingNoteId = "", editDraft = "", currentTargetRef = "", currentNoteId = "", index = 0, expandedNoteIds = [], noteContexts = {}, deleteNoteId = "", saving = false } = {}) {
@@ -226,7 +238,7 @@
           ${
             editing
               ? `<textarea class="annotation-note-edit" data-user-note-edit-draft="${escape(note.id)}" rows="4"${disabled}>${escape(editDraft)}</textarea>`
-              : `<p>${escape(note.body || "暂无批注内容")}</p>`
+              : `<p>${escape(note.body || "暂无 Issue 内容")}</p>`
           }
           <div class="annotation-note-footer">
             <select data-user-note-status="${escape(note.id)}" aria-label="修改 Issue 状态"${disabled}>
@@ -285,7 +297,7 @@
       <div class="annotation-context-menu" data-annotation-context-menu style="left:${x}px;top:${y}px;">
         <span>${escape(contextMenu.target.objectLabel || "当前选择")}</span>
         <strong title="${escape(contextMenu.target.title || contextMenu.target.code || "")}" data-annotation-tooltip="${escape(contextMenu.target.title || contextMenu.target.code || "当前选择")}">${escape(contextMenu.target.title || contextMenu.target.code || "当前选择")}</strong>
-        <button type="button" data-annotation-context-add>添加批注</button>
+        <button type="button" data-annotation-context-add>新建 Issue</button>
       </div>
     `;
   }
@@ -306,7 +318,7 @@
     `;
   }
 
-  function render({ open = false, target, pageTarget, notes = [], noteContexts = {}, favorite, status = {}, draft = "", editingNoteId = "", editDraft = "", expandedNoteIds = [], currentNoteId = "", pendingTargetLabel = "", contextMenu = null, jumpFailure = null, returnToIssueId = "", deleteNoteId = "" }) {
+  function render({ open = false, writing = false, target, pageTarget, notes = [], noteContexts = {}, favorite, status = {}, draft = "", editingNoteId = "", editDraft = "", expandedNoteIds = [], currentNoteId = "", pendingTargetLabel = "", contextMenu = null, jumpFailure = null, returnToIssueId = "", deleteNoteId = "" }) {
     const currentTarget = target || pageTarget;
     if (!currentTarget?.targetRef) return "";
     const loading = status.noteDataState === "loading";
@@ -323,23 +335,23 @@
     const anchorLabel = currentTarget.objectType === "page" ? "当前页面" : currentTarget.objectLabel || "当前对象";
     const targetMeta = annotationTargetMeta(currentTarget);
     const draftGuard = Boolean(status.draftGuard);
-    const tabCount = unavailable || loading ? countLabel : `当前页 ${currentPageCount} 条批注`;
-    const tabAriaLabel = `${open ? "收起" : "展开"}批注面板，${tabCount}`;
+    const tabCount = unavailable || loading ? countLabel : `当前页 ${currentPageCount} 条 Issue`;
+    const tabAriaLabel = `${open ? "收起" : "展开"}Issue 面板，${tabCount}`;
     return `
       ${renderContextMenu(contextMenu)}
-      <aside class="user-annotation-drawer ${open ? "is-open" : ""} ${unavailable ? "is-unavailable" : ""} ${currentPageCount ? "has-notes" : ""}" aria-label="批注工作台" data-annotation-drawer data-annotation-page-route="${escape(canonicalPageRoute)}">
+      <aside class="user-annotation-drawer ${open ? "is-open" : ""} ${writing || editingNoteId || draftGuard ? "is-writing" : ""} ${unavailable ? "is-unavailable" : ""} ${currentPageCount ? "has-notes" : ""}" aria-label="批注工作台" data-annotation-drawer data-annotation-page-route="${escape(canonicalPageRoute)}">
         <button class="annotation-drawer-tab" type="button" data-annotation-drawer-toggle aria-expanded="${open ? "true" : "false"}" aria-label="${escape(tabAriaLabel)}" title="${escape(tabAriaLabel)}">
           <span class="annotation-tab-count" aria-hidden="true">${unavailable ? "!" : loading ? "…" : escape(currentPageCount)}</span>
-          <span class="annotation-tab-label">批注</span>
+          <span class="annotation-tab-label">Issue</span>
         </button>
-        <section class="annotation-drawer-panel" aria-hidden="${open ? "false" : "true"}">
+        <section class="annotation-drawer-panel" aria-hidden="${open ? "false" : "true"}" ${open ? 'role="dialog" aria-label="记录和处理 Issue"' : 'inert'}>
           <header class="annotation-drawer-header">
             <div>
               <span class="annotation-kicker">${escape(countLabel)}</span>
-              <h2>批注</h2>
+              <h2>Issue</h2>
             </div>
             ${returnToIssueId ? `<button type="button" class="annotation-drawer-close" data-app-route="/workbench/annotations" data-issue-return="${escape(returnToIssueId)}">回到清单</button>` : ""}
-            <button type="button" class="annotation-drawer-close" data-annotation-drawer-close aria-label="收起批注面板">收起</button>
+            <button type="button" class="annotation-drawer-close" data-annotation-drawer-close aria-label="收起Issue 面板">收起</button>
           </header>
           <div class="annotation-drawer-fixed">
             <div class="annotation-anchor-strip">
@@ -366,18 +378,18 @@
             ${unavailable ? `<div class="annotation-jump-failure" role="alert"><p>Issue 读取失败。${pageNotes.length ? "仍显示上次的记录。" : ""}</p><button type="button" data-user-notes-retry>重新读取</button></div>` : ""}
             ${renderJumpFailure(jumpFailure)}
             <form class="annotation-create-form" data-user-note-form>
-              <label for="userAnnotationDraft">添加批注</label>
+              <label for="userAnnotationDraft">新建 Issue</label>
               <textarea id="userAnnotationDraft" data-user-note-draft rows="5" placeholder="记录复核结论、待确认点或需要后续处理的问题。" ${disabledAttr}>${escape(draft)}</textarea>
               <div class="annotation-form-tools">
-                <button type="submit"${draftGuard ? " disabled" : disabledAttr}>${escape(saving ? "保存中" : "保存批注")}</button>
+                <button type="submit"${draftGuard ? " disabled" : disabledAttr}>${escape(saving ? "保存中" : "保存 Issue")}</button>
               </div>
             </form>
           </div>
           <div class="annotation-drawer-scroll">
             ${renderLegacyFavorite(favorite)}
             <section class="annotation-section">
-              <h3>${escape(pageTitle)} 批注</h3>
-              ${renderNoteList(pageNotes, unavailable ? "暂时无法显示 Issue。" : loading ? "正在读取批注..." : "当前页面暂无批注", { editingNoteId, editDraft, expandedNoteIds, currentTargetRef: currentTarget.targetRef, currentNoteId, noteContexts, deleteNoteId, saving: saving || draftGuard })}
+              <h3>${escape(pageTitle)} Issue</h3>
+              ${renderNoteList(pageNotes, unavailable ? "暂时无法显示 Issue。" : loading ? "正在读取 Issue…" : "当前页面暂无 Issue", { editingNoteId, editDraft, expandedNoteIds, currentTargetRef: currentTarget.targetRef, currentNoteId, noteContexts, deleteNoteId, saving: saving || draftGuard })}
             </section>
           </div>
         </section>
@@ -385,5 +397,5 @@
     `;
   }
 
-  components.UserAnnotationDrawer = { render };
+  components.UserAnnotationDrawer = { render, noteDate, noteInstant };
 })();

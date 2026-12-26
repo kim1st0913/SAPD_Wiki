@@ -69,11 +69,11 @@ assert(
   "modeling language poster did not bind its local wheel surface after rendering",
 );
 
-function maturityHarness() {
+function maturityHarness(storage = new Map()) {
   let nextTimer = 1;
   const timers = new Map();
-  const storage = new Map();
   const storageReadKeys = [];
+  const storageWritesByKey = new Map();
   let storageWriteCount = 0;
   let failedWrites = 0;
   let failedReads = 0;
@@ -93,6 +93,7 @@ function maturityHarness() {
       },
       setItem(key, value) {
         storageWriteCount += 1;
+        storageWritesByKey.set(key, (storageWritesByKey.get(key) || 0) + 1);
         if (failedWrites > 0) {
           failedWrites -= 1;
           throw writeFailure || new Error("storage unavailable");
@@ -145,7 +146,7 @@ function maturityHarness() {
   };
   const marker = "  components.MaturityAssessmentWorkbench = {";
   assert(component.includes(marker), "maturity test harness injection point missing");
-  const instrumented = component.replace(marker, `  window.__maturityTest = { model, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
+  const instrumented = component.replace(marker, `  window.__maturityTest = { model, handleClick, handleInput, handleChange, renderFeedback, renderL2ScoreFooter, updateScoreEntry, deleteProjectFromLocalWorkspace, flushWrites, templateImportHistory, openCreateWizard, reportSurfaceDetail, downloadReport, previewTemplateExchange, scoreImportButton, mountMaturityDialog, closeDepartedDialog, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
   vm.runInNewContext(instrumented, {
     window,
     document,
@@ -156,6 +157,8 @@ function maturityHarness() {
     structuredClone,
     CSS: window.CSS,
     FileReader,
+    Blob,
+    URL,
   }, { filename: componentPath });
   return {
     ...window.__maturityTest,
@@ -165,7 +168,7 @@ function maturityHarness() {
     window,
     storage,
     storageReadKeys,
-    storageWriteCount() { return storageWriteCount; },
+    storageWriteCount(key) { return key == null ? storageWriteCount : (storageWritesByKey.get(key) || 0); },
     failNextReads(count, error = null) { failedReads = count; readFailure = error; },
     failNextWrites(count, error = null) { failedWrites = count; writeFailure = error; },
     setElementFromPoint(callback) { elementFromPoint = callback; },
@@ -777,11 +780,16 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
 {
   const harness = maturityHarness();
   const project = assessmentDetail("project-template-import-save");
+  project.project.status = "template_configuring";
+  project.project.readOnly = false;
+  project.result = null;
+  harness.window.confirm = () => true;
+  harness.model.route = "/workbench/maturity/" + project.project.id;
   const originalSnapshot = project.template.snapshotId;
   harness.model.details = { [project.project.id]: project };
   harness.model.workspace = { template: project.template };
   harness.window.sapdDataClient = {
-    importMaturityTemplateExchange: async () => ({ data: { ok: true, template: { ...project.template, id: "imported", snapshotId: "imported-snapshot", type: "custom" }, validation: {}, batch: {}, rowErrors: [] } }),
+    importMaturityTemplateExchange: async () => ({ data: { ok: true, template: { ...project.template, id: "imported", snapshotId: "imported-snapshot", type: "custom", stats: { scoreItems: 2 }, scopes: [] }, validation: {}, batch: {}, rowErrors: [] } }),
   };
   harness.failNextWrites(2);
   await harness.importTemplate(project, { name: "template.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
@@ -793,6 +801,10 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
 {
   const harness = maturityHarness();
   const project = assessmentDetail("project-template-import-race");
+  project.project.status = "template_configuring";
+  project.project.readOnly = false;
+  project.result = null;
+  harness.model.route = "/workbench/maturity/" + project.project.id;
   const response = deferred();
   let requested = false;
   harness.model.details = { [project.project.id]: project };
@@ -812,36 +824,73 @@ for (const invalidStore of ["[]", "1", '{"version":"2.1","projects":[]}']) {
 
 {
   const harness = maturityHarness();
+  const project = assessmentDetail("protected-project-import");
+  const initial = structuredClone(project);
+  harness.model.details = { [project.project.id]: project };
+  harness.window.sapdDataClient = { importMaturityTemplateExchange() { assert.fail("locked upload must be stopped locally"); } };
+  await harness.importTemplate(project, { name: "structure.xlsx" });
+  assert.deepEqual(project, initial);
+  assert.equal(harness.storageWriteCount(), 0);
+}
+
+function attachImportDialog(harness, project) {
+  project.project.status = "scoring";
+  project.project.readOnly = false;
+  harness.model.route = "/workbench/maturity/" + project.project.id;
+  const controls = new Map();
+  const dialog = {
+    isConnected: true,
+    querySelector(selector) {
+      if (!controls.has(selector)) controls.set(selector, { value: "keep", checked: false, parentElement: {} });
+      return controls.get(selector);
+    },
+    querySelectorAll: () => [...controls.values()],
+    setAttribute() {}, addEventListener() {}, showModal() {}, close() { this.isConnected = false; },
+  };
+  harness.document.createElement = () => dialog;
+  harness.model.root = { querySelector() { return null; }, append() {} };
+  return dialog;
+}
+
+{
+  const harness = maturityHarness();
   const project = assessmentDetail("project-score-import-race");
+  const dialog = attachImportDialog(harness, project);
   const response = deferred();
   let requested = false;
   harness.model.details = { [project.project.id]: project };
   harness.window.sapdDataClient = { importMaturityScoreExchange: () => { requested = true; return response.promise; } };
   const importing = harness.importScoreExchange(project, { name: "scores.xlsx" });
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(requested, true);
   project.calculationRevision += 1;
   project.scoreEntries = [{ scoreItemId: "newer-score" }];
   response.resolve({ data: { ok: true, scoreEntries: [{ scoreItemId: "old-imported-score" }], batch: { successCount: 1, failureCount: 0 }, rowErrors: [] } });
   await importing;
   assert.equal(project.scoreEntries[0].scoreItemId, "newer-score", "stale score import replaced a newer edit");
-  assert.equal(harness.model.toastTone, "error");
+  assert.match(dialog.querySelector('[role="status"]').textContent, /重新预览/);
+  assert.equal(dialog.querySelector("[data-commit]").disabled, true);
 }
 
 {
   const harness = maturityHarness();
   const project = assessmentDetail("project-score-import-save");
+  const dialog = attachImportDialog(harness, project);
   project.scoreEntries = [{ scoreItemId: "original-score" }];
   harness.model.details = { [project.project.id]: project };
   harness.window.sapdDataClient = {
-    importMaturityScoreExchange: async () => ({ data: { ok: true, scoreEntries: [{ scoreItemId: "imported-score" }], batch: { successCount: 1, failureCount: 0 }, rowErrors: [] } }),
+    importMaturityScoreExchange: async () => ({ data: { ok: true, scoreEntries: [{ scoreItemId: "imported-score" }], batch: { successCount: 1, changedCount: 1, failureCount: 0 }, rowErrors: [] } }),
   };
   harness.failNextWrites(2);
   await harness.importScoreExchange(project, { name: "scores.xlsx" });
+  assert.equal(harness.storageWriteCount(), 0, "preview must be read-only");
+  assert.equal(dialog.querySelector("[data-commit]").disabled, true, "an unverified source needs separate confirmation");
+  dialog.querySelector("[data-verify]").checked = true;
+  dialog.querySelector("[data-verify]").onchange();
+  await dialog.querySelector("[data-commit]").onclick();
   assert.equal(project.scoreEntries[0].scoreItemId, "original-score", "failed score import remained applied in memory");
   assert.equal(project.localSaveState, "error");
-  assert.equal(harness.model.toastTone, "error", "failed score import reported success");
+  assert.match(dialog.querySelector('[role="status"]').textContent, /未保存/, "failed score import reported success");
 }
 
 {
@@ -1468,4 +1517,405 @@ async function verifyConcurrentTokenRefresh() {
 
 await verifyConcurrentTokenRefresh();
 
-console.log("result=pass checks=43");
+{
+  const harness = maturityHarness();
+  const confirmed = [];
+  harness.window.sapdDataClient = {
+    importMaturityTemplateExchange: async (exchange, options) => {
+      confirmed.push(options.confirmAllScopes);
+      return { data: options.confirmAllScopes ? { ok: true } : { ok: false, rowErrors: [
+        { code: "legacy_scope", row: 13 }, { code: "legacy_scope", row: 20 }] } };
+    },
+  };
+  harness.window.confirm = (message) => { assert.match(message, /13、20 行.*ALL/); return false; };
+  assert.equal(await harness.previewTemplateExchange({}), null);
+  harness.window.confirm = () => true;
+  assert((await harness.previewTemplateExchange({})).confirmAllScopes);
+  assert.deepEqual(confirmed, [false, false, true]);
+  assert.equal(harness.storageWriteCount(), 0);
+}
+
+{
+  const harness = maturityHarness();
+  const project = assessmentDetail("project-exchange-modal");
+  const dialog = attachImportDialog(harness, project);
+  harness.model.details = { [project.project.id]: project };
+  let mounted = null;
+  harness.document.body = { append(value) { mounted = value; } };
+  harness.mountMaturityDialog(dialog, project);
+  assert.equal(mounted, dialog);
+  harness.unmount();
+  const button = { isConnected: true };
+  harness.model.root = { querySelector() { return button; } };
+  harness.runTimers();
+  assert.equal(dialog.isConnected, true, "same-route redraw removed the pending file preview");
+  assert.equal(harness.scoreImportButton({ isConnected: false }), button, "file cancellation focused a stale button");
+  harness.model.route = "/workbench/maturity/other";
+  harness.closeDepartedDialog();
+  assert.equal(dialog.isConnected, false, "leaving the project did not dismiss the preview");
+}
+
+{
+  const harness = maturityHarness();
+  const project = assessmentDetail("project-locked-171");
+  project.project.templateSnapshotId = "old-171";
+  project.project.templateType = "custom";
+  const levels = ["L3", "L4", "L5"];
+  const rubricEntries = ["organization", "process", "tool", "data"].flatMap(dimensionCode =>
+    levels.map(level => ({ dimensionCode, level, criteria: "旧版依据" })));
+  project.template = { ...project.template, type: "custom", snapshotId: "old-171", sourceTemplateSnapshotId: "old-base",
+    capabilities: [{ id: "old-cap", allowedLevels: levels, rubricSourceType: "CAPABILITY_V1_6", rubricEntries }],
+    scoreItems: Array.from({length: 171}, (_, i) => ({ id: "old-" + i, capabilityId: "old-cap",
+      allowedLevels: levels, rubricSourceType: "CAPABILITY_V1_6", assessmentRubricEntries: rubricEntries })) };
+  project.scoreEntries = project.template.scoreItems.map(({ id }) => ({ scoreItemId: id, elements: { organization: "L3" } }));
+  project.result.summary.scoreItemCount = 171;
+  assert.equal(harness.persistDetail(project), true);
+  const key = "sapd-wiki-maturity-controlled-demo-v2.1";
+  const before = JSON.parse(harness.storage.get(key));
+  const incomplete = structuredClone(before.projects[project.project.id]);
+  incomplete.project.id = "lost-snapshot";
+  incomplete.project.status = "reported";
+  incomplete.template = null;
+  before.projects[incomplete.project.id] = incomplete;
+  harness.storage.set(key, JSON.stringify(before));
+  const savedProjects = harness.storage.get(key);
+  const overviewKey = "sapd-wiki-maturity-dashboard-summary-v1";
+  const projectWrites = harness.storageWriteCount(key);
+  const overviewWrites = harness.storageWriteCount(overviewKey);
+  harness.hydrateWorkspace({ template: { type: "base", snapshotId: "new-185",
+    scoreItems: Array.from({length: 185}, (_, i) => ({ id: "new-" + i })) }, projectDetails: {} });
+  harness.window.sapdDataClient = { calculateMaturityAssessment() { assert.fail("history must not be recalculated"); } };
+  await harness.refreshHydratedAssessments();
+  const restored = harness.model.details[project.project.id];
+  assert.equal(restored.project.status, "completed");
+  assert.equal(restored.project.snapshotMissing, false);
+  assert.equal(restored.template.scoreItems.length, 171);
+  assert.equal(restored.scoreEntries.length, 171);
+  assert.equal(restored.template.scoreItems[170].assessmentRubricEntries[0].criteria, "旧版依据");
+  const lost = harness.model.details[incomplete.project.id];
+  assert.equal(lost.project.status, "reported");
+  assert.equal(lost.project.readOnly && lost.project.snapshotMissing, true);
+  assert.equal(lost.scoreEntries.length, 171);
+  assert.equal(lost.template.scoreItems, undefined);
+  assert.equal(harness.storageWriteCount(key), projectWrites, "hydration must not write even identical project bytes");
+  assert.equal(harness.storageWriteCount(overviewKey), overviewWrites + 1, "dashboard projection should refresh independently");
+  assert.equal(harness.storage.get(key), savedProjects, "hydration rewrote locked project storage");
+}
+
+
+const maturityStoreKey = "sapd-wiki-maturity-controlled-demo-v2.1";
+
+function localLockedProject(status) {
+  const detail = assessmentDetail("record-" + status);
+  Object.assign(detail.project, {
+    status, templateType: "base", templateSnapshotId: detail.template.snapshotId,
+    owner: "原负责人", industry: "行业", companySize: "中型企业", organization: "原组织",
+  });
+  const rubricEntries = ["organization", "process", "tool", "data"].map(dimensionCode =>
+    ({ dimensionCode, level: "L3", criteria: "原判据" }));
+  detail.template.scoreItems = [{ id: "point", allowedLevels: ["L3"], rubricEntries }];
+  detail.scoreEntries = [{ scoreItemId: "point", elements: { organization: "L3" }, note: "原说明" }];
+  detail.result.calculationRun.templateSnapshotId = detail.template.snapshotId;
+  detail.result.summary.currentIndex = 3;
+  detail.report = status === "reported" ? fullReport("original-report", detail) : null;
+  if (detail.report) detail.report.reportModel.resultSnapshot = structuredClone(detail.result);
+  return detail;
+}
+
+function editOwner(harness, detail) {
+  harness.model.details = { [detail.project.id]: detail };
+  harness.model.projectInfoEditId = detail.project.id;
+  const values = { Name: detail.project.name, Organization: detail.project.organization, Industry: detail.project.industry,
+    CompanySize: detail.project.companySize, Owner: "新负责人" };
+  harness.document.getElementById = (id) => ({ value: values[id.replace("maturityProjectInfo", "")] || "" });
+}
+
+const newerWorkspace = { template: { type: "base", snapshotId: "new-template", scoreItems: [{ id: "new-point" }] }, projectDetails: {} };
+
+for (const status of ["completed", "reported"]) {
+  const harness = maturityHarness();
+  const detail = localLockedProject(status);
+  editOwner(harness, detail);
+  assert.equal(harness.persistDetail(detail), true);
+  const before = harness.storage.get(maturityStoreKey);
+  const first = deferred();
+  harness.window.sapdDataClient = { calculateMaturityAssessment: () => first.promise };
+  const pending = harness.saveProjectInfo(detail);
+  assert.equal(harness.storage.get(maturityStoreKey), before, "pending metadata correction rewrote the locked record");
+  assert.equal(detail.project.owner, "原负责人");
+  assert.notEqual(harness.model.toastTone, "success");
+  first.reject(new Error("计算失败"));
+  assert.equal(await pending, false);
+  assert.equal(harness.storage.get(maturityStoreKey), before);
+  assert.equal(harness.model.projectInfoEditId, detail.project.id);
+  assert.equal(harness.model.toastTone, "error");
+  const wrong = structuredClone(detail.result);
+  wrong.calculationRun.inputHash = "different-score-input";
+  harness.window.sapdDataClient.calculateMaturityAssessment = async () => ({ data: wrong });
+  assert.equal(await harness.saveProjectInfo(detail), false);
+  assert.equal(harness.storage.get(maturityStoreKey), before);
+  harness.window.sapdDataClient.calculateMaturityAssessment = async ({ template, project, scoreEntries }) => {
+    assert.equal(template.snapshotId, "template-snapshot");
+    assert.equal(project.owner, "新负责人");
+    assert.equal(scoreEntries[0].note, "原说明");
+    return { data: structuredClone(detail.result) };
+  };
+  harness.failNextWrites(2);
+  assert.equal(await harness.saveProjectInfo(detail), false);
+  assert.equal(detail.project.owner, "原负责人");
+  assert.equal(harness.storage.get(maturityStoreKey), before, "quota failure replaced the locked snapshot");
+  const writes = harness.storageWriteCount(maturityStoreKey);
+  assert.equal(await harness.saveProjectInfo(detail), true);
+  assert.equal(harness.storageWriteCount(maturityStoreKey), writes + 1, "correction must use a single project write");
+  assert.equal(harness.model.toastTone, "success");
+  const reopened = maturityHarness();
+  reopened.storage.set(maturityStoreKey, harness.storage.get(maturityStoreKey));
+  reopened.hydrateWorkspace(newerWorkspace);
+  await reopened.refreshHydratedAssessments();
+  await reopened.restorePersistedReports();
+  const saved = reopened.model.details[detail.project.id];
+  assert.equal(saved.project.status, status);
+  assert.equal(saved.project.owner, "新负责人");
+  assert.equal(saved.project.readOnly, true);
+  assert.equal(saved.project.snapshotMissing, false);
+  assert.equal(saved.project.changeHistory.length, 1);
+  assert.deepEqual(saved.template, detail.template);
+  assert.deepEqual(saved.scoreEntries, detail.scoreEntries);
+  assert.deepEqual(saved.result, detail.result);
+  assert.deepEqual(saved.report, detail.report);
+  if (saved.report) {
+    assert.equal(saved.reportNarrativeDirty, true);
+    assert.equal(reopened.reportSurfaceDetail(saved), saved);
+    await reopened.downloadReport(saved, "html");
+    assert.match(reopened.model.toast, /待更新/);
+  }
+}
+
+{
+  const harness = maturityHarness();
+  const project = localLockedProject("reported");
+  editOwner(harness, project);
+  harness.persistDetail(project);
+  const before = harness.storage.get(maturityStoreKey);
+  const response = deferred();
+  harness.window.sapdDataClient = { calculateMaturityAssessment: () => response.promise };
+  const saving = harness.saveProjectInfo(project);
+  harness.model.details[project.project.id] = structuredClone(project);
+  response.resolve({ data: structuredClone(project.result) });
+  assert.equal(await saving, false);
+  assert.equal(harness.storage.get(maturityStoreKey), before, "detached editor overwrote a newer project");
+}
+
+function clickMaturity(harness, action, format = "") {
+  const button = { dataset: { maturityAction: action, format } };
+  return harness.handleClick({ target: { closest(selector) { return selector === "[data-maturity-action]" ? button : null; } } });
+}
+
+{
+  const harness = maturityHarness();
+  const record = localLockedProject("reported");
+  const report = structuredClone(record.report);
+  // Old standard projects persisted no template or calculation. Only their
+  // own report, entries and metadata remain available for historical access.
+  Object.assign(record, { template: null, result: null, resultStale: true });
+  const raw = JSON.stringify({ version: "2.1", projects: { [record.project.id]: record } });
+  harness.storage.set(maturityStoreKey, raw);
+  let calls = 0;
+  harness.window.sapdDataClient = {
+    calculateMaturityAssessment() { calls++; },
+    getMaturityReportArtifact() { calls++; },
+    createMaturityReport() { calls++; },
+  };
+  harness.hydrateWorkspace(newerWorkspace);
+  const detail = harness.model.details[record.project.id];
+  const root = { innerHTML: "", querySelector() { return null; } };
+  Object.assign(harness.model, { route: "/workbench/maturity/" + record.project.id, loaded: true, root });
+  const downloads = [];
+  harness.document.body = { appendChild() {} };
+  harness.document.createElement = () => ({ click() { downloads.push(fetch(this.href).then(r => r.text())); }, remove() {} });
+  harness.render();
+  assert.match(root.innerHTML, /原负责人/);
+  assert.match(root.innerHTML, /原说明/);
+  assert.match(root.innerHTML, /指数 3/);
+  assert.match(root.innerHTML, /导出原报告 HTML/);
+  assert.doesNotMatch(root.innerHTML, /edit-project-info|generate-report|request-score-unlock/);
+  await harness.refreshHydratedAssessments();
+  await harness.restorePersistedReports();
+  await harness.generateReport(detail);
+  await harness.calculateDetail(detail);
+  assert.equal(harness.persistDetail(detail), false);
+  await clickMaturity(harness, "original-report", "html");
+  await clickMaturity(harness, "original-report", "markdown");
+  await clickMaturity(harness, "download-legacy");
+  assert.equal(await downloads[0], report.html);
+  assert.equal(await downloads[1], report.markdown);
+  assert.deepEqual(JSON.parse(await downloads[2]), record);
+  assert.equal(calls, 0, "a complete historical report was fetched or recomputed");
+  detail.report = { id: report.id, persistence: report.persistence };
+  let fetched;
+  harness.window.sapdDataClient.getMaturityReportArtifact = async (params) => { fetched = params; return { data: report }; };
+  await clickMaturity(harness, "original-report", "html");
+  assert.equal(fetched.projectId, record.project.id);
+  assert.equal(fetched.artifactId, report.persistence.artifactId);
+  assert.equal(fetched.reportId, report.id);
+  assert.equal(await downloads[3], report.html);
+  report.reportModel.project.id = "other-project";
+  await clickMaturity(harness, "original-report", "html");
+  assert.equal(downloads.length, 4, "foreign report was exported");
+  assert.equal(harness.model.toastTone, "error");
+  assert.equal(harness.storage.get(maturityStoreKey), raw);
+  harness.runTimers();
+}
+
+{
+  const harness = maturityHarness();
+  const detail = editableAssessment("isolated-save-retry");
+  Object.assign(detail.project, { revision: 4, binding: "frozen" });
+  detail.scoreEntries = [{ scoreItemId: "point", elements: {}, targetElements: {} }];
+  Object.assign(harness.model, { workspace: { persistence: "isolated_sqlite" },
+    route: "/workbench/maturity/" + detail.project.id, details: { [detail.project.id]: detail } });
+  const requests = [];
+  const first = deferred();
+  harness.window.sapdDataClient = { maturityProject: (args) => {
+    requests.push(args);
+    if (requests.length === 1) return first.promise;
+    if (requests.length === 2) return { data: { ok: false, message: "项目已在另一处修改，请重新载入并核对。" } };
+    return { data: { ok: true, detail: { project: { ...detail.project, revision: 5 }, result: readyCalculation("retried") } } };
+  } };
+  const change = note => harness.updateScoreEntry(detail, "point", { note }, { rerender: false });
+  const footer = () => harness.renderL2ScoreFooter(detail, { id: "cap" });
+  change("第一笔");
+  change("第二笔");
+  assert.match(footer(), /正在保存，尚未确认/);
+  first.reject(new Error("工作区暂时不可写"));
+  await assert.rejects(harness.flushWrites(detail), /暂时不可写/);
+  // A native change event fires on blur, before click on the retry button.
+  // Replacing the workbench here would discard the target of that click.
+  harness.model.root = { set innerHTML(_) { assert.fail("score text blur replaced the retry button"); } };
+  for (const [selector, dataset, value] of [
+    ["[data-score-text]", { scoreText: "note" }, "第三笔"],
+    ["[data-score-target-dimension-note]", { scoreTargetDimensionNote: "organization" }, "目标说明"],
+    ["[data-score-dimension-note]", { scoreDimensionNote: "organization" }, "现状说明"],
+  ]) {
+    const target = { dataset: { scoreItemId: "point", ...dataset }, value, matches: query => query === selector };
+    harness.handleInput({ target });
+    harness.handleChange({ target });
+  }
+  harness.model.root = null;
+  assert.equal(detail.localSaveState, "error");
+  assert.match(harness.renderFeedback(), /retry-save/);
+  assert.match(footer(), /保存失败/);
+  await assert.rejects(harness.flushWrites(detail), /暂时不可写/);
+  assert.equal(requests.length, 1);
+  clickMaturity(harness, "retry-save");
+  assert.match(footer(), /正在保存，尚未确认/);
+  await assert.rejects(harness.flushWrites(detail), /另一处修改/);
+  assert.equal(requests.length, 2, "one retry click must submit exactly one request");
+  assert.equal(requests[1].scoreEntries[0].note, "第三笔");
+  assert.equal(requests[1].scoreEntries[0].dimensionNotes.organization, "现状说明");
+  assert.equal(requests[1].scoreEntries[0].targetDimensionNotes.organization, "目标说明");
+  assert.equal(detail.project.revision, 4);
+  assert.match(harness.renderFeedback(), /另一处修改/);
+  assert.match(harness.renderFeedback(), /retry-save/);
+  change("保留最新输入");
+  clickMaturity(harness, "retry-save");
+  await harness.flushWrites(detail);
+  assert.equal(requests[2].revision, 4);
+  assert.equal(requests[2].scoreEntries[0].note, "保留最新输入");
+  assert.equal(detail.project.revision, 5);
+  assert.equal(detail.localSaveState, "saved");
+  assert.doesNotMatch(harness.renderFeedback(), /retry-save/);
+  assert.match(footer(), /已保存/);
+}
+
+{
+  const harness = maturityHarness();
+  harness.storage.set(maturityStoreKey, JSON.stringify({ templateImportBatches: [{ id: "browser-record" }] }));
+  harness.model.workspace = { persistence: "isolated_sqlite" };
+  const project = editableAssessment("isolated-import");
+  project.exchangeBatches = [{ id: "isolated-record", exchangeType: "TEMPLATE_STRUCTURE" }];
+  harness.model.details = { [project.project.id]: project };
+  assert.deepEqual(Array.from(harness.templateImportHistory(), item => item.id), ["isolated-record"]);
+  assert.equal(harness.storageReadKeys.includes(maturityStoreKey), false);
+  harness.model.workspace = {};
+  assert.equal(harness.templateImportHistory().length, 2);
+}
+
+{
+  const harness = maturityHarness();
+  harness.model.workspace = { persistence: "isolated_sqlite" };
+  harness.model.createDraft = { name: "复评草稿", previousProjectId: "preceding", previousRevision: 7,
+    source: { id: "base" }, intent: "direct", templateType: "base", templateLibraryId: "base" };
+  const requests = [];
+  harness.window.sapdDataClient = { maturityProject: async args => {
+    requests.push(args);
+    const { previousProjectId, previousRevision, ...project } = args.project;
+    return { data: { ok: true, detail: { project: { ...project, id: "draft", status: "draft", revision: 1,
+      selectedSource: args.source, previousProjectId: args.previousProjectId, previousRevision: args.previousRevision } } } };
+  } };
+  await harness.saveCreateDraft();
+  harness.openCreateWizard(harness.model.details.draft);
+  await harness.createProject();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].action, "draft");
+  assert.equal(requests[1].action, "create");
+  for (const args of requests) {
+    assert.equal(args.previousProjectId, "preceding");
+    assert.equal(args.previousRevision, 7);
+  }
+}
+
+
+for (const change of ["unlock", "delete", "during-calculation", "another-project"]) {
+  const shared = new Map();
+  const a = maturityHarness(shared);
+  const b = maturityHarness(shared);
+  const original = localLockedProject("reported");
+  const id = original.project.id;
+  assert.equal(a.persistDetail(original), true);
+  a.hydrateWorkspace(newerWorkspace);
+  b.hydrateWorkspace(newerWorkspace);
+  const editing = a.model.details[id];
+  const other = b.model.details[id];
+  editOwner(a, editing);
+  const response = deferred();
+  let calls = 0;
+  a.window.sapdDataClient = { calculateMaturityAssessment: () => { calls++; return response.promise; } };
+  const inFlight = change === "during-calculation" || change === "another-project";
+  const pending = inFlight ? a.saveProjectInfo(editing) : null;
+  if (change === "delete") {
+    assert.equal(b.deleteProjectFromLocalWorkspace(other), true);
+  } else if (change === "another-project") {
+    assert.equal(b.persistDetail(localLockedProject("completed")), true);
+  } else {
+    b.unlockAssessmentForEditing(other);
+    other.scoreEntries[0].elements.organization = "L4";
+    assert.equal(b.persistDetail(other), true, "same page did not advance its own storage baseline");
+    const current = JSON.parse(shared.get(maturityStoreKey)).projects[id];
+    assert.equal(current.project.status, "score_review");
+    assert.equal(current.scoreEntries[0].elements.organization, "L4");
+    assert.equal(current.report, null);
+  }
+  const latest = shared.get(maturityStoreKey);
+  const before = a.storageWriteCount(maturityStoreKey);
+  response.resolve({ data: structuredClone(editing.result) });
+  const accepted = await (pending ?? a.saveProjectInfo(editing));
+  assert.equal(calls, inFlight ? 1 : 0, "a stale page reached recalculation");
+  if (change === "another-project") {
+    assert.equal(accepted, true);
+    const records = JSON.parse(shared.get(maturityStoreKey)).projects;
+    assert.equal(records[id].project.owner, "新负责人");
+    assert.deepEqual(records["record-completed"], JSON.parse(latest).projects["record-completed"]);
+  } else {
+    assert.equal(accepted, false, change);
+    assert.equal(a.model.projectInfoDraft.owner, "新负责人");
+    assert.equal(a.model.projectInfoEditId, id);
+    assert.equal(a.model.toastTone, "error");
+    assert.match(a.model.toast, /重新载入/);
+    assert.equal(a.persistDetail(editing), false, "a subsequent autosave bypassed the conflict");
+    assert.equal(a.storageWriteCount(maturityStoreKey), before);
+    assert.equal(shared.get(maturityStoreKey), latest, "stale project changed the latest stored bytes");
+  }
+}
+
+console.log("result=pass checks=57");

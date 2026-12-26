@@ -976,14 +976,14 @@ if (
     "锚点声明",
     "视觉接入",
     "回归准入",
-    "数量徽标",
-    "平滑预展开",
-    "半胶囊",
+    "恒宽 `18px`",
+    "悬停或键盘聚焦",
+    "宽度保持不变",
     "侧耳",
     "不能露出批注抽屉面板",
     "融合",
     "低噪声边缘控件",
-    "批注 1",
+    "当前页 N 条 Issue",
     "P0 页面",
     "/capability-mapping",
     "/environment-mapping",
@@ -1045,15 +1045,17 @@ if (
   !includesAll(userAnnotationDrawerJs, [
     "annotation-tab-count",
     "annotation-tab-label",
-    "当前页 ${currentPageCount} 条批注",
+    "当前页 ${currentPageCount} 条 Issue",
+    'class="annotation-tab-label">Issue</span>',
     "tabAriaLabel",
   ]) ||
-  userAnnotationDrawerJs.includes("`批注 ${currentPageCount}`")
+  userAnnotationDrawerJs.includes("`批注 ${currentPageCount}`") ||
+  userAnnotationDrawerJs.includes("`Issue ${currentPageCount}`")
 ) {
   issues.push({
     severity: "error",
     type: "annotation_drawer_tab_contract_missing",
-    message: "批注抽屉标签必须使用独立数量徽标和批注标签，不得恢复为 `批注 N` 拼接文案。",
+    message: "Issue 侧边把手的数量、标签与读屏说明必须分别维护。",
   });
 }
 

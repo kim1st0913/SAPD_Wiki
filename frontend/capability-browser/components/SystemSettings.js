@@ -46,15 +46,14 @@
         <section class="system-settings-panel system-settings-system-summary" aria-labelledby="systemSettingsTitle">
           <header class="system-settings-system-summary-heading">
             <div>
-              <span>SAPD WIKI</span>
-              <h2 id="systemSettingsTitle">SAPD Wiki 系统设置</h2>
-              <p>管理应用版本、本地文件位置与数据交换目录。</p>
+              <h2 id="systemSettingsTitle">SAPD Wiki</h2>
+              <p>应用版本与本地文件位置</p>
             </div>
             <dl class="system-settings-version"><dt>当前版本</dt><dd>${escapeHtml(settings.currentVersion || "开发环境")}</dd></dl>
           </header>
         </section>
         <section class="system-settings-panel system-settings-storage" aria-labelledby="systemStorageTitle">
-          <header class="system-settings-panel-heading"><div><span>FILES &amp; STORAGE</span><h2 id="systemStorageTitle">文件与存储</h2><p>路径变更会在重启 SAPD Wiki 后完整生效。</p></div></header>
+          <header class="system-settings-panel-heading"><div><h2 id="systemStorageTitle">文件与存储</h2><p>路径变更会在重启 SAPD Wiki 后完整生效。</p></div></header>
           <dl class="system-settings-path-list">
             ${pathRow("App 保存位置", settings.dataRoot, "dataRoot", model.pendingAction)}
             ${pathRow("文件上传路径", settings.importDirectory, "importDirectory", model.pendingAction)}

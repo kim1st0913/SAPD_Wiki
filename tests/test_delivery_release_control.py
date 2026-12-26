@@ -67,6 +67,7 @@ class DeliveryReleaseControlTests(unittest.TestCase):
         *,
         env: dict[str, str] | None = None,
         timeout: float | None = None,
+        extra_args: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
@@ -78,6 +79,7 @@ class DeliveryReleaseControlTests(unittest.TestCase):
                 page,
                 "--route",
                 route,
+                *extra_args,
             ],
             cwd=ROOT,
             env={**os.environ, **(env or {})},
@@ -178,6 +180,8 @@ class DeliveryReleaseControlTests(unittest.TestCase):
 
     def test_runtime_maturity_smoke_does_not_persist_a_report_in_real_user_state(self) -> None:
         persistent_user_state = True
+        isolated = False
+        user_db = {}
         template = {
             "version": "V2.1",
             "readOnly": True,
@@ -196,7 +200,17 @@ class DeliveryReleaseControlTests(unittest.TestCase):
         def responder(handler, method: str, raw_path: str, body: bytes = b"") -> None:
             path = urlsplit(raw_path).path
             if method == "GET" and path == "/api/v1/health":
-                self.send_json(handler, {"data": {"status": "ok", "auth": {"session_token": "fixture-token"}, "runtime": {"user_database": {"persistent": persistent_user_state}}}})
+                self.send_json(handler, {"data": {"status": "ok", "auth": {"session_token": "fixture-token"}, "runtime": {"user_database": {"persistent": persistent_user_state, **user_db}}}})
+                return
+            if method == "GET" and path == "/api/v1/maturity/summary":
+                self.send_json(handler, {"data": {"dataState": "ready", "total": 0}})
+                return
+            if method == "GET" and path == "/api/v1/maturity/workspace" and isolated:
+                seed = {"id": "demo-project-002", "readOnly": True, "fixedExample": True}
+                self.send_json(handler, {"data": {
+                    "dataState": "ready", "template": template, "summary": {"total": 0},
+                    "projectDetails": {seed["id"]: {"project": seed}}, "persistence": "isolated_sqlite",
+                }})
                 return
             if method == "GET" and path == "/api/v1/maturity/workspace":
                 self.send_json(handler, {"data": {"dataState": "ready", "template": template, "projectDetails": {"demo-project-002": {"project": {"id": "demo-project-002", "status": "completed", "readOnly": True}, "template": template, "scoreEntries": []}}}})
@@ -243,6 +257,21 @@ class DeliveryReleaseControlTests(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertFalse(summary["checks"]["maturityUserStateBoundary"]["persistent"])
         self.assertFalse(summary["checks"]["maturityReport"].get("skipped", False))
+
+        for isolated, persistent_user_state, path, trial, expected in [
+            (False, False, "memory://isolated-web-dev", True, 1),
+            (True, True, "memory://isolated-web-dev", True, 1),
+            (True, False, "/unrecognized", True, 1),
+            (True, False, "memory://isolated-web-dev", False, 0),
+        ]:
+            user_db["path"] = path
+            with self.subTest(isolated=isolated, persistent=persistent_user_state, path=path, trial=trial), \
+                    self.serve_smoke_fixture(responder) as (base_url, requests):
+                result = self.run_smoke(base_url, "maturity", "/workbench/maturity",
+                                        extra_args=("--maturity-trial",) if trial else ())
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual([p for m, p in requests if m == "POST"], ["/api/v1/maturity/template/validate"])
+                self.assertEqual(json.loads(result.stdout)["checks"]["maturityUserStateBoundary"]["ok"], not trial)
 
     def test_lightweight_page_smoke_rejects_shell_and_health_only_service(self) -> None:
         def responder(handler, method: str, raw_path: str, body: bytes = b"") -> None:

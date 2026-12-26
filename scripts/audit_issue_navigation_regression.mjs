@@ -471,3 +471,211 @@ test("an old positional row must not be selected across absent or different rele
   assert.equal(await ctx.prepareNoteLocation(record, () => true), "version_changed");
   assert.equal(state.selectedMaintenanceId, "A");
 });
+
+test("the same UTC instant has one device-local label in the drawer, queue and dashboard", () => {
+  const { ctx, components } = session();
+  const sql = "2026-12-21 02:42:16";
+  const iso = "2026-12-21T10:42:16+08:00";
+  const instant = Date.parse("2026-12-21T02:42:16Z");
+  const clock = components.UserAnnotationDrawer;
+  assert.equal(clock.noteInstant(sql), instant);
+  assert.equal(clock.noteInstant(iso), instant);
+  assert.equal(ctx.workbenchIssueDateValue({ note: { updated_at: sql } }), instant);
+  assert.equal(ctx.workbenchIssueUpdatedLabel({ updated_at: sql }), clock.noteDate(iso));
+  const date = new Date(instant);
+  const expected = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+  assert.ok(clock.noteDate(sql).endsWith(expected));
+  const html = components.P2ProductWorkspace.renderWorkplace({
+    issueSummary: { total: 1 }, issueDataState: "ready", visits: [],
+    recentIssues: [{ id: "a", title: "Issue", note: { updated_at: sql } }],
+    maturitySummary: { dataState: "ready", total: 1, inProgress: 1,
+      recentInProgress: [{ id: "p", route: "/workbench/maturity/p", updatedAt: iso }] },
+  });
+  assert.ok(html.split(expected).length >= 5);
+});
+
+test("project order, legacy recent updates, failed summaries and stale completions stay independent", async () => {
+  const { ctx, api, components } = session();
+  const appState = vm.runInContext("shellDashboard", ctx);
+  const project = (id) => ({ id, name: id, route: "/workbench/maturity/" + id });
+  const legacy = project("old");
+  components.MaturityAssessmentWorkbench = { dashboardSnapshot: () => ({ dataState: "ready", projects: [legacy] }) };
+  const render = (maturitySummary, projectOrder = "active") => components.P2ProductWorkspace.render({
+    summary: {}, maturitySummary, projectOrder,
+  });
+  const recent = render(ctx.loadDashboardProjects());
+  assert.match(recent, /本地项目 · 最近更新/);
+  assert.doesNotMatch(recent, /进行中/);
+  let finish;
+  const wait = () => new Promise((resolve) => setImmediate(resolve));
+  api.getMaturitySummary = () => new Promise((resolve) => { finish = resolve; });
+  ctx.loadDashboardProjects({ force: true });
+  await wait();
+  const source = { dataState: "ready", total: 3, inProgress: 1, history: 1, unknown: 1,
+    recentInProgress: [project("open")], recentProjects: [project("closed"), project("unverified"), project("open")] };
+  api.getMaturitySummary = async () => ({ data: source });
+  ctx.loadDashboardProjects({ force: true });
+  await wait();
+  finish({ data: { dataState: "summary_unavailable" } });
+  await wait();
+  const displayed = render(appState.projects);
+  assert.match(displayed, /data-dashboard-project-id="open"/);
+  assert.match(displayed, /状态待核 1/);
+  assert.doesNotMatch(displayed, /data-dashboard-project-id="(?:old|closed|unverified)"/);
+  assert.match(render(appState.projects, "latest"), /data-dashboard-project-id="closed"[\s\S]*?data-dashboard-project-id="open"/);
+  for (const invalid of [() => Promise.reject(new Error("503")), async () => ({data: {...source,
+    recentInProgress: [{id: "bad", route: "/workbench/maturity/someone-else"}]}})]) {
+    api.getMaturitySummary = invalid;
+    ctx.loadDashboardProjects({force: true});
+    await wait();
+    assert.match(render(appState.projects), /data-dashboard-project-retry/);
+    assert.doesNotMatch(render(appState.projects), /data-dashboard-project-id|暂无自建项目/);
+  }
+});
+
+test("a settled missing-file envelope shows retry, keeps the directory, and never reports fake zero counts", () => {
+  const { ctx, state, components } = session();
+  state.loadedPackages.add("dashboardKnowledgeSummary");
+  state.dashboardKnowledgeSummary = { data_state: "missing_file", catalog: { standard_frameworks: 0 } };
+  let model;
+  components.P2ProductWorkspace.mount = (_, value) => { model = value; };
+  ctx.renderOverview();
+  const html = components.P2ProductWorkspace.render(model);
+  assert.match(html, /data-runtime-state-retry="dashboardKnowledgeSummary"/);
+  assert.equal((html.match(/class="dashboard-domain"/g) || []).length, 8);
+  assert.doesNotMatch(html, /正在读取知识统计|dashboard-knowledge-stat|dashboard-stat-details/);
+});
+
+test("service links require a source ID, and environment links also require the exact branch", () => {
+  const { ctx, components } = session();
+  components.utils.codeTitleOf = (row) => row.title;
+  vm.runInContext(read("components/FocusScopeServiceMatrix.js"), ctx);
+  vm.runInContext(read("components/EnvironmentLocalRelationMap.js"), ctx);
+  const real = { id: "TS1", navigationId: "TS1", title: "同名服务" };
+  const label = { id: "同名服务", title: "同名服务" };
+  const row = { status: "covered", focus: { id: "F" }, scope: {code: "I-DI", title: "数据"}, services: [real, label],
+    environment: {id: "E"}, object: {id: "O"} };
+  const capability = components.FocusScopeServiceMatrix.render({rows: [row]});
+  assert.match(capability, /data-shell-service-id="TS1"/);
+  assert.doesNotMatch(capability, /data-shell-service-id="同名服务"/);
+  const ambiguous = components.FocusScopeServiceMatrix.render({ rows: [
+    {...row, status: "ambiguous_service_mapping", candidateServices: [real]},
+  ] });
+  assert.doesNotMatch(ambiguous, /data-shell-service-id/);
+  const env = (selectedSegmentId) => components.EnvironmentLocalRelationMap.render({
+    viewModel: {selectedMode:"object",selectedEnvironment: row.environment,selectedSegment: {id:"S"},
+      selectedObject: row.object,scopeServiceRows:[row]},
+    activeTab:"mapping", selectedEnvironmentId:"E", selectedSegmentId, selectedObjectId:"O",
+  });
+  assert.match(env("S"), /option value="TS1"/);
+  assert.doesNotMatch(env("S"), /option value="同名服务"/);
+  assert.doesNotMatch(env("other"), /data-shell-service-picker/);
+});
+
+test("refreshing notes or re-rendering the full project route preserves the active maturity mount", async () => {
+  const { ctx, components, state } = session();
+  const calls = [];
+  const root = { dataset: {} };
+  ctx.document.getElementById = (id) => id === "workbenchWorkspace" ? root : null;
+  Object.assign(ctx, {
+    setHtml: () => calls.push("replace"), updateWorkbenchReviewSelection: noop,
+    syncWorkbenchIssueHeaderControls: noop, updateWorkbenchPaneScrollAffordance: noop,
+  });
+  components.MaturityAssessmentWorkbench = {
+    renderShell: () => "project", mount: ({ route }) => calls.push(route), unmount: () => calls.push("unmount"),
+  };
+  // The session helper normally stubs workbench painting. Exercise the actual controller here.
+  vm.runInContext(app.slice(app.indexOf("function renderWorkbench()"), app.indexOf("function sourceSearchPlaceholder(")), ctx);
+  state.activeView = "workbench";
+  state.activeRoute = "/workbench/maturity/first";
+  ctx.renderWorkbench();
+  assert.deepEqual(calls, ["unmount", "replace", state.activeRoute]);
+  calls.length = 0;
+  await ctx.ensureUserNotesLoaded({force:true});
+  ctx.renderWorkbench();
+  assert.deepEqual(calls, []);
+  state.activeRoute = "/workbench/maturity/second";
+  ctx.renderWorkbench();
+  assert.deepEqual(calls, ["unmount", "replace", state.activeRoute]);
+});
+
+test("opening a navigation domain closes the previous list before the next paint or deferred toggle", () => {
+  const { ctx, components } = session();
+  vm.runInContext(read("components/AppShell.js"), ctx);
+  const group = (navId) => {
+    const events = {};
+    const summary = { classList: { toggle: noop }, setAttribute: noop, addEventListener: (key, fn) => { events[key] = fn; } };
+    return { events, dataset: { navId }, open: false, classList: { toggle: noop }, querySelector: () => summary };
+  };
+  const guides = group("guides");
+  const knowledge = group("knowledge");
+  ctx.CSS = { escape: String };
+  ctx.document.querySelectorAll = (selector) => selector === ".navigation-group" ? [guides, knowledge] : [];
+  components.AppShell.mountApplicationShell({ activeRoute: "/guides/light-planning" });
+  assert.ok(guides.open && !knowledge.open);
+  knowledge.events.click({ target: { closest: () => ({ tagName: "BUTTON" }) } });
+  assert.equal(guides.open, true, "a route button must still pass through the draft guard");
+  knowledge.events.click({ target: { closest: () => null } });
+  assert.equal(guides.open, false);
+});
+
+test("late service relationships retain the explicit inspector and in-flight evidence without reopening a closed or stale target", async () => {
+  const { ctx, state, components, api } = session();
+  const frames = [];
+  let pressing = true;
+  let open = false;
+  let finish;
+  const row = { id: "S", canonical_ref: "service:S" };
+  const model = { section: "services", selectedId: row.id, rows: [row], detailPanel: { title: "T" } };
+  const source = { querySelector: () => ({ open: true, contains: () => false }) };
+  const table = { querySelector: () => ({}) };
+  ctx.document.getElementById = (id) => ({ sourceList: table, sourceDetail: source })[id] || null;
+  ctx.document.querySelector = (selector) => pressing && selector === "#maintenanceWorkspace :active";
+  ctx.window.sapdViewModels = { buildMaintenanceWorkspaceViewModel: () => model };
+  components.MaintenanceDetailPanel = { render: () => "detail" };
+  components.AppShell = { setAuxiliaryLayerState: (id, value) => { if (id === "sourceDetailPane") open = value; } };
+  Object.assign(ctx, {
+    requestAnimationFrame: (fn) => frames.push(fn), captureMaintenanceScrollPosition: noop,
+    ensureUserFavoritesLoaded: noop, renderMaintenancePackageState: noop, ensureSupplementalMaintenanceSectionsLoaded: noop,
+    updatePageHeaderSummary: noop, renderSourceLocalSearchToolbar: noop, hydrateMaintenanceAnnotationTargets: noop,
+    setCurrentAnnotationTarget: noop, maintenanceUserTarget: noop, activeUserNoteForCurrentPage: noop,
+  });
+  Object.assign(state, { activeRoute: "/knowledge/technical-services", activeMaintenancePage: "services",
+    selectedMaintenanceId: row.id, maintenanceKnowledge: { security_technical_services: [row] } });
+  state.loadedPackages.add("maintenanceIndex");
+  vm.runInContext(app.slice(app.indexOf("function renderMaintenance(options"), app.indexOf("function setCapabilityDirectoryExpansion")), ctx);
+  ctx.refreshMaintenanceAfterLoad();
+  ctx.refreshMaintenanceAfterLoad();
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(frames.length, 1, "defer painting until the pressed button has delivered its click");
+  pressing = false;
+  ctx.renderMaintenance({ detailId: row.id });
+  const detail = state.maintenanceDetail;
+  assert.ok(open && detail?.id === row.id);
+  api.getSourceEvidence = () => new Promise((resolve) => { finish = resolve; });
+  api.getKnowledgeVersion = async () => ({ data: { knowledge_version: "v1" } });
+  const readSource = ctx.readMaintenanceEvidence(detail);
+  model.detailPanel = { title: "T", sections: ["supplemental"] };
+  frames.shift()();
+  assert.equal(state.maintenanceDetail, detail);
+  assert.equal(detail.panel, model.detailPanel);
+  finish({ data: { knowledgeVersion: "v1", definition: "S definition" } });
+  await readSource;
+  assert.equal(detail.evidence.status, "ready");
+  assert.equal(detail.evidence.open, true);
+  assert.equal(open, true);
+  ctx.refreshMaintenanceAfterLoad();
+  state.selectedMaintenanceId = null;
+  ctx.renderMaintenance();
+  frames.shift()();
+  assert.equal(open, false);
+  assert.equal(state.maintenanceDetail, null);
+  state.selectedMaintenanceId = row.id;
+  ctx.renderMaintenance({ detailId: row.id });
+  ctx.refreshMaintenanceAfterLoad();
+  model.rows = [row, { ...row }];
+  frames.shift()();
+  assert.equal(open, false, "ambiguous IDs must not carry an open inspector across refreshes");
+  assert.equal(state.maintenanceDetail, null);
+});

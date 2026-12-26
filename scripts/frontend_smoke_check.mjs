@@ -2,6 +2,7 @@
 // Lightweight Chrome headless smoke check. It prints a short JSON summary only.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,6 +168,69 @@ function isDeepBusinessRoute(route) {
   return /^\/(guides|knowledge|standards)\//.test(route || "");
 }
 
+// The isolated workspace accepts server-bound projects only. Never submit a
+// browser-local score payload as a substitute for a project ID and revision.
+async function isolatedMaturitySmoke(checks, root, auth, workspace, userDb) {
+  const seed = "demo-project-002";
+  const fixed = workspace.projectDetails?.[seed]?.project;
+  const address = new URL(root);
+  const safe = userDb?.persistent === false && userDb?.path === "memory://isolated-web-dev"
+    && address.hostname === "127.0.0.1" && address.port !== "5173" && Boolean(auth);
+  const trial = hasFlag("--maturity-trial");
+  const endpoint = name => new URL("/api/v1/maturity/" + name, root).toString();
+  checks.maturityUserStateBoundary = { ok: !trial || safe, persistent: userDb?.persistent };
+  checks.maturityFixedSeed = { ok: fixed?.id === seed && fixed.fixedExample && fixed.readOnly };
+  checks.maturitySummary = await fetchJsonStatus(endpoint("summary"), data =>
+    data?.dataState === "ready" && Number.isInteger(data.total) && data.total === workspace.summary?.total);
+  if (!safe || !trial || !checks.maturityFixedSeed.ok) {
+    checks.maturityReport = { ok: !trial, skipped: true,
+      reason: "Run --maturity-trial only on a disposable isolated workspace with an ephemeral user database." };
+    return;
+  }
+  let current;
+  const bound = () => ({ id: current.id, binding: current.binding, revision: current.revision });
+  async function command(action, payload) {
+    const response = await postJsonStatus(endpoint("project"), auth,
+      { ...payload, action, requestId: randomUUID() }, data => {
+        const next = data?.detail?.project;
+        if (!data?.ok || !next?.temporaryTrial || next.trialSource !== seed || !next.binding ||
+            !next.id || next.id === seed || (current && current.id !== next.id)) return false;
+        current = next;
+        return true;
+      });
+    checks["maturityTrial_" + action] = response;
+    return response.ok;
+  }
+  if (!await command("trial", { seed })) return;
+  try {
+    checks.maturityCalculate = await postJsonStatus(endpoint("calculate"), auth, bound(), data =>
+      data?.ok && data.summary?.statisticsReady === true && data.summary.completionRate === 100 &&
+      data.summary.targetAchievementRate != null && data.calculationRun?.algorithmVersion === "sapd-maturity-v2.2.0");
+    checks.maturityScoreExport = await postJsonStatus(endpoint("score/export"), auth, bound(), data =>
+      data?.ok && data.package?.schemaVersion === "maturity-score-exchange-v2.2" &&
+      Boolean(data.package.fileInfo?.structureHash && data.package.workbookBase64));
+    const fresh = (await fetchJson(endpoint("workspace"))).data?.projectDetails?.[current.id];
+    const entries = fresh?.scoreEntries || [];
+    const point = entries.find(entry => entry.isApplicable !== false);
+    checks.maturityTrialEntries = { ok: Boolean(point) && entries.length === workspace.template.stats.scoreItems };
+    if (!checks.maturityTrialEntries.ok) return;
+    point.elements = { organization: "L5", process: "L5", tool: "L5", data: "L5" };
+    point.targetElements = { organization: "L1", process: "L1", tool: "L1", data: "L1" };
+    point.targetLevel = "L1";
+    if (!await command("save", { ...bound(), scoreEntries: entries })) return;
+    checks.maturityIncompleteGate = await postJsonStatus(endpoint("calculate"), auth, bound(), data =>
+      data?.ok && data.summary?.statisticsReady === false && data.summary.targetBelowCurrentCount > 0 &&
+      data.summary.resultAvailability === "incomplete");
+    checks.maturityReport = await postJsonStatus(endpoint("report"), auth, { ...bound(), formal: true }, data =>
+      data?.ok === false && data.dataState === "rejected" && data.message?.includes("试用") && !data.persistence);
+  } finally {
+    await command("delete", { ...bound(), confirmed: true });
+    checks.maturityTrialRemoved = await fetchJsonStatus(endpoint("workspace"), data =>
+      !data?.projectDetails?.[current.id] && data?.projectDetails?.[seed]?.project?.readOnly === true &&
+      data.summary?.total === workspace.summary.total);
+  }
+}
+
 async function lightweightHttpSmoke({ pageName, baseUrl, route, reason }) {
   const rootUrl = new URL("/", baseUrl).toString();
   const pageUrl = new URL(route || "/", rootUrl);
@@ -274,46 +338,52 @@ async function lightweightHttpSmoke({ pageName, baseUrl, route, reason }) {
       { template },
       (data) => data?.valid === true && Boolean(data?.snapshotId),
     );
-    checks.maturityCalculate = await postJsonStatus(
-      new URL("/api/v1/maturity/calculate", rootUrl).toString(),
-      sessionToken,
-      { project: detail?.project, template: detail?.template || template, scoreEntries: completedEntries },
-      (data) => data?.ok === true && data?.summary?.statisticsReady === true && data?.summary?.completionRate === 100 && data?.summary?.targetAchievementRate != null && data?.calculationRun?.algorithmVersion === "sapd-maturity-v2.2.0",
-    );
-    checks.maturityIncompleteGate = await postJsonStatus(
-      new URL("/api/v1/maturity/calculate", rootUrl).toString(),
-      sessionToken,
-      { project: { ...(detail?.project || {}), status: "scoring", readOnly: false }, template: detail?.template || template, scoreEntries: conflictingEntries },
-      (data) => data?.ok === true && data?.summary?.statisticsReady === false && data?.summary?.targetBelowCurrentCount > 0 && data?.summary?.resultAvailability === "incomplete",
-    );
-    checks.maturityUserStateBoundary = {
-      ok: typeof userStatePersistent === "boolean",
-      persistent: userStatePersistent,
-    };
-    if (userStatePersistent === false) {
-      checks.maturityReport = await postJsonStatus(
-        new URL("/api/v1/maturity/report", rootUrl).toString(),
-        sessionToken,
-        { project: { ...(detail?.project || {}), status: "scoring", readOnly: false }, template: detail?.template || template, scoreEntries: completedEntries },
-        (data) =>
-          data?.ok === false &&
-          data?.dataState === "assessment_incomplete" &&
-          data?.error === "assessment_must_be_completed_before_report_generation" &&
-          !Object.hasOwn(data || {}, "persistence"),
-      );
+    if (hasFlag("--maturity-trial") && workspaceData?.persistence !== "isolated_sqlite") {
+      checks.maturityUserStateBoundary = { ok: false, error: "The trial check requires an isolated maturity workspace." };
+    } else if (workspaceData?.persistence === "isolated_sqlite") {
+      await isolatedMaturitySmoke(checks, rootUrl, sessionToken, workspaceData, healthData?.runtime?.user_database);
     } else {
-      checks.maturityReport = {
-        ok: userStatePersistent === true,
-        skipped: true,
-        reason: "Report gate write probe is allowed only when runtime.user_database.persistent is false.",
+      checks.maturityCalculate = await postJsonStatus(
+        new URL("/api/v1/maturity/calculate", rootUrl).toString(),
+        sessionToken,
+        { project: detail?.project, template: detail?.template || template, scoreEntries: completedEntries },
+        (data) => data?.ok === true && data?.summary?.statisticsReady === true && data?.summary?.completionRate === 100 && data?.summary?.targetAchievementRate != null && data?.calculationRun?.algorithmVersion === "sapd-maturity-v2.2.0",
+      );
+      checks.maturityIncompleteGate = await postJsonStatus(
+        new URL("/api/v1/maturity/calculate", rootUrl).toString(),
+        sessionToken,
+        { project: { ...(detail?.project || {}), status: "scoring", readOnly: false }, template: detail?.template || template, scoreEntries: conflictingEntries },
+        (data) => data?.ok === true && data?.summary?.statisticsReady === false && data?.summary?.targetBelowCurrentCount > 0 && data?.summary?.resultAvailability === "incomplete",
+      );
+      checks.maturityUserStateBoundary = {
+        ok: typeof userStatePersistent === "boolean",
+        persistent: userStatePersistent,
       };
+      if (userStatePersistent === false) {
+        checks.maturityReport = await postJsonStatus(
+          new URL("/api/v1/maturity/report", rootUrl).toString(),
+          sessionToken,
+          { project: { ...(detail?.project || {}), status: "scoring", readOnly: false }, template: detail?.template || template, scoreEntries: completedEntries },
+          (data) =>
+            data?.ok === false &&
+            data?.dataState === "assessment_incomplete" &&
+            data?.error === "assessment_must_be_completed_before_report_generation" &&
+            !Object.hasOwn(data || {}, "persistence"),
+        );
+      } else {
+        checks.maturityReport = {
+          ok: userStatePersistent === true,
+          skipped: true,
+          reason: "Report gate write probe is allowed only when runtime.user_database.persistent is false.",
+        };
+      }
+      checks.maturityScoreExport = await postJsonStatus(
+        new URL("/api/v1/maturity/score/export", rootUrl).toString(),
+        sessionToken,
+        { project: detail?.project, template: detail?.template || template, scoreEntries: detail?.scoreEntries || [] },
+        (data) => data?.ok === true && data?.package?.schemaVersion === "maturity-score-exchange-v2.2" && Boolean(data?.package?.fileInfo?.structureHash),
+      );
     }
-    checks.maturityScoreExport = await postJsonStatus(
-      new URL("/api/v1/maturity/score/export", rootUrl).toString(),
-      sessionToken,
-      { project: detail?.project, template: detail?.template || template, scoreEntries: detail?.scoreEntries || [] },
-      (data) => data?.ok === true && data?.package?.schemaVersion === "maturity-score-exchange-v2.2" && Boolean(data?.package?.fileInfo?.structureHash),
-    );
   }
   if (isDeepBusinessRoute(route)) {
     checks.appBaseHref = {

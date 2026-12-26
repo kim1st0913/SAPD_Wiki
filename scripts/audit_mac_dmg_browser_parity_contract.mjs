@@ -368,7 +368,7 @@ add(checks, "dmg_reuses_one_current_source_backend_across_variants", [
   "BACKEND_BUILT_THIS_RUN=1",
 ].every((item) => packageDmg.includes(item)), { file: files.packageDmg });
 add(checks, "app_bundle_version_defaults_to_display_version", [
-  'DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.4.3}}"',
+  'DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-${SAPD_WIKI_APP_VERSION:-0.5.0}}"',
   'BUNDLE_VERSION="${SAPD_WIKI_BUNDLE_VERSION:-$DISPLAY_VERSION}"',
   '<string>$BUNDLE_VERSION</string>',
 ].every((item) => buildAndRun.includes(item)), {
@@ -505,7 +505,15 @@ add(checks, "bundle_runtime_selects_two_case_delivery_profile", [
   'RUNTIME_LABEL == "bundle"',
   'return "delivery"',
   "project_profile=maturity_workspace_project_profile()",
-].every((item) => apiServer.includes(item)) && bundleServer.includes("project_profile=projection_api.maturity_workspace_project_profile()") && [
+  "standard = _maturity_standard()",
+  "return maturity_workspace.load(standard) if maturity_workspace.enabled() else standard",
+].every((item) => apiServer.includes(item)) && [
+  'runtime_label="bundle"',
+  '"/api/v1/maturity/workspace"',
+  'projection_api.maturity_workspace_response()',
+  'projection_api.maturity_summary_response()',
+  'projection_api.maturity_command(parsed.path, payload)',
+].every((item) => bundleServer.includes(item)) && [
   'project_profile: str = "development"',
   'normalized_profile = "delivery" if str(project_profile).strip().lower() == "delivery" else "development"',
   '"projectProfile": normalized_profile',

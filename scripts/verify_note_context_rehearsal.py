@@ -139,7 +139,7 @@ def fixture_bundle(root, port):
         conn.execute("INSERT INTO content_schema_meta VALUES (?, ?)", ("base_database_sha256", parent_hash))
     base_sha = file_hash(base_db)
     write_json(base_db.parent / "base-manifest.json", {
-        "app_version": "0.4.3",
+        "app_version": "0.5.0",
         "bundle_type": "zip-alpha",
         "platform": "mac-arm64",
         "build_time": "2026-12-13T00:00:00Z",

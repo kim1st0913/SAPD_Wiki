@@ -1320,8 +1320,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve_cmd.add_argument(
         "--app-version",
-        default="0.4.3",
-        help="Display version shown in system settings. Defaults to 0.4.3.",
+        default="0.5.0",
+        help="Display version shown in system settings. Defaults to 0.5.0.",
     )
     serve_cmd.add_argument(
         "--runtime-label",

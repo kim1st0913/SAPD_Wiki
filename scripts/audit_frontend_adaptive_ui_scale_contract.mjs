@@ -33,9 +33,18 @@ assert.match(scaleJs, /viewportHeight \/ scale/, "logical height must be derived
 assert.match(scaleJs, /window\.visualViewport\?\.addEventListener\("resize"/, "App and Web visual viewport changes must rescale");
 assert.doesNotMatch(scaleJs, /devicePixelRatio/, "scale must follow CSS viewport rather than display pixel density");
 assert.match(scaleCss, /data-sapd-ui-layout="compact"/, "compact layout must be owned by the shared adaptive layer");
-assert.match(scaleCss, /--app-sidebar-width:\s*76px/, "compact layout must prioritize the icon rail over shell shrinking");
-assert.match(scaleCss, /\.module-tabs\.manifest-navigation \.module-tab span:not\(\.nav-symbol\)/, "compact icon rail must hide navigation labels instead of stacking them vertically");
-assert.match(scaleCss, /width:\s*44px/, "compact icon rail controls must keep a stable touch target");
+const shellCss = await readFile(resolve(root, "frontend/capability-browser/apple-shell.css"), "utf8");
+const shellJs = await readFile(resolve(root, "frontend/capability-browser/components/AppShell.js"), "utf8");
+assert.match(indexHtml, /apple-shell\.css\?v=/, "the approved shell style owner must be loaded");
+assert.match(scaleCss, /--app-sidebar-width:\s*0px/, "compact layout must keep the full workspace width");
+assert.match(scaleCss, /#app \.app-sidebar\s*\{[^}]*position:\s*fixed;[^}]*visibility:\s*hidden;/, "compact navigation starts off canvas");
+assert.match(scaleCss, /#app\.navigation-open \.app-sidebar\s*\{[^}]*visibility:\s*visible;/, "the drawer must expose the complete navigation on demand");
+assert.match(scaleCss, /\.shell-nav-child\s*\{[^}]*min-height:\s*44px/, "compact navigation must keep a stable touch target");
+assert.match(shellCss, /--app-sidebar-collapsed-width:\s*78px/, "the desktop icon rail remains available");
+assert.match(shellJs, /sidebar\.inert = compact && !visible/, "hidden navigation must not receive keyboard focus");
+assert.match(shellJs, /main\.inert = visible/, "the drawer must isolate the background");
+assert.match(shellJs, /event\.key === "Escape"[\s\S]*?close\(\)/, "the drawer must close from the keyboard");
+assert.match(shellJs, /trigger\.focus\(/, "closing the compact drawer must return focus");
 
 const rootStyle = new Map();
 const documentElement = {
@@ -46,8 +55,12 @@ const documentElement = {
     },
   },
 };
+const documentEvents = new Map();
 const browserContext = {
-  document: { documentElement },
+  document: {
+    documentElement, visibilityState: "visible",
+    addEventListener(name, listener) { documentEvents.set(name, listener); },
+  },
   window: {
     innerWidth: 1920,
     innerHeight: 1080,
@@ -63,7 +76,14 @@ const browserContext = {
 };
 vm.runInNewContext(scaleJs, browserContext);
 const adaptiveScale = browserContext.window.sapdComponents.AdaptiveUiScale;
+browserContext.window.innerWidth = 390;
+documentEvents.get("visibilitychange")();
+assert.equal(documentElement.dataset.sapdUiLayout, "compact", "restoring the tab must recompute layout");
 const viewportMatrix = [
+  { width: 390, height: 844, expectedScale: 1, expectedLayout: "compact" },
+  { width: 1180, height: 820, expectedScale: 1, expectedLayout: "compact" },
+  { width: 1181, height: 820, expectedScale: 1, expectedLayout: "desktop" },
+  { width: 2560, height: 800, expectedScale: 1.143, expectedLayout: "wide" },
   { width: 1024, height: 768, expectedScale: 1, expectedLayout: "compact" },
   { width: 1280, height: 720, expectedScale: 1, expectedLayout: "desktop" },
   { width: 1366, height: 768, expectedScale: 1, expectedLayout: "desktop" },

@@ -55,6 +55,8 @@
     userNotesExport: "/api/v1/user/notes/export",
     userMarkdownExport: "/api/v1/user/exports/markdown",
     maturityWorkspace: "/api/v1/maturity/workspace",
+    maturityProject: "/api/v1/maturity/project",
+    maturitySummary: "/api/v1/maturity/summary",
     maturityCalculate: "/api/v1/maturity/calculate",
     maturityTemplateValidate: "/api/v1/maturity/template/validate",
     maturityReport: "/api/v1/maturity/report",
@@ -1996,8 +1998,21 @@
       return createEnvelope(summary || FALLBACKS.dashboardKnowledgeSummary);
     },
 
+    async getMaturitySummary() {
+      return createEnvelope(await fetchUserApi(API_PATHS.maturitySummary));
+    },
+
+    async maturityProject(payload) {
+      const result = await fetchUserApi(API_PATHS.maturityProject, {
+        method: "POST",
+        headers: await userWriteHeaders(),
+        body: JSON.stringify(payload),
+      });
+      return createEnvelope(result);
+    },
+
     async getMaturityWorkspace() {
-      const workspace = await fetchApiData(API_PATHS.maturityWorkspace);
+      const workspace = await fetchApiData(API_PATHS.maturityWorkspace, { timeoutMs: 30000 });
       return createEnvelope(
         workspace || {
           dataState: "api_unavailable",
@@ -2091,11 +2106,11 @@
       return createEnvelope(result);
     },
 
-    async importMaturityTemplateExchange(exchange = {}) {
+    async importMaturityTemplateExchange(exchange = {}, options = {}) {
       const result = await fetchUserApi(API_PATHS.maturityTemplateImport, {
         method: "POST",
         headers: await userWriteHeaders(),
-        body: JSON.stringify({ exchange }),
+        body: JSON.stringify({ exchange, confirmAllScopes: options.confirmAllScopes === true }),
       });
       return createEnvelope(result);
     },

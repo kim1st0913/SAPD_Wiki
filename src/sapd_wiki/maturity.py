@@ -353,6 +353,8 @@ def _allowed_levels_for_template_item(template: dict[str, Any] | None, item: dic
 def _effective_template_item_metadata(template: dict[str, Any] | None, item: dict[str, Any] | None) -> dict[str, Any]:
     item = item if isinstance(item, dict) else {}
     capability = _template_capability_for_item(template, item)
+    if item.get("rubricSourceType") == "CUSTOM_GENERIC_FALLBACK":
+        return item
     if capability and _text(capability.get("rubricSourceType")) == "CAPABILITY_V1_6":
         allowed = _allowed_levels_for_item(capability)
         dedicated_entries = [
@@ -856,6 +858,24 @@ def build_maturity_base_template(capability_workbench: dict[str, Any]) -> dict[s
     }
 
 
+def _template_semantics(template: dict[str, Any]) -> dict[str, Any]:
+    """Stable scoring identity excludes presentation and priority-only changes."""
+    fields = ("id", "code", "parentId", "capabilityLevel", "categoryId", "topCategoryId", "focusId",
+              "capabilityId", "itemType", "serviceId", "serviceRole", "scopeCode", "weight",
+              "elementWeights", "isCritical", "included", "includedInOverall", "required", "allowedLevels",
+              "minimumLevel", "maximumLevel", "rubricSourceType", "rubricSourceVersion", "rubricEntries",
+              "assessmentRubricEntries", "sourceType", "sourceMappingId", "description")
+    return {
+        "algorithm": ALGORITHM_VERSION, "criticalRules": template.get("criticalRules"),
+        "elementWeights": template.get("elementWeights"), "rubricVersion": template.get("rubricVersion"),
+        **{
+            key: [{field: row[field] for field in fields if field in row}
+                  for row in sorted(_list(template.get(key)), key=lambda row: str(row.get("id")))]
+            for key in ("categories", "capabilities", "focuses", "services", "scopes", "focusServiceMappings", "scoreItems")
+        },
+    }
+
+
 def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
@@ -1019,6 +1039,10 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
             source_mapping = mapping_by_id.get(source_mapping_id, {})
             if _text(source_mapping.get("serviceRole")) != "ASSESSMENT_POINT":
                 errors.append({"code": "score_item_mapping_role_invalid", "objectId": item_id, "message": "服务评估点只能来自 ASSESSMENT_POINT 映射。"})
+        if focus_id in focus_by_id and item.get("capabilityId") != focus_by_id[focus_id].get("capabilityId"):
+            errors.append({"code": "score_item_parent_invalid", "objectId": item_id, "message": "评估点与关注点所属能力不一致。"})
+        if item_type == "SERVICE" and (focus_id, _text(item.get("scopeCode")), _text(item.get("serviceId")), "ASSESSMENT_POINT") not in mapping_keys:
+            errors.append({"code": "score_mapping_mismatch", "objectId": item_id, "message": "服务、关注点和作用域必须与评估映射一致。"})
         if _float(item.get("weight"), 1.0) <= 0:
             errors.append({"code": "score_item_weight_invalid", "objectId": item_id, "message": "评估点权重必须大于 0。"})
         element_weights = {**{key: 0.25 for key in ELEMENT_KEYS}, **_dict(item.get("elementWeights"))}
@@ -1026,7 +1050,7 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
             errors.append({"code": "dimension_weight_invalid", "objectId": item_id, "message": "评估点四维权重必须非负且合计为 1。"})
         effective_item = _effective_template_item_metadata(template, item)
         rubric_entries = (
-            _rubric_entries_for_item(item_id, _allowed_levels_for_template_item(template, item))
+            _list(effective_item.get("assessmentRubricEntries"))
             if _text(effective_item.get("rubricSourceType")) == "CAPABILITY_V1_6"
             else [entry for entry in _list(item.get("rubricEntries")) if isinstance(entry, dict)]
         )
@@ -1040,7 +1064,7 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
             for dimension in ELEMENT_KEYS
             for level in _allowed_levels_for_template_item(template, item)
         }
-        if not expected_rubric_keys.issubset(rubric_keys):
+        if len(rubric_keys) != len(rubric_entries) or not expected_rubric_keys.issubset(rubric_keys):
             allowed_label = "、".join(_allowed_levels_for_template_item(template, item))
             errors.append({"code": "rubric_missing", "objectId": item_id, "message": f"评估点必须具备四个维度各 {allowed_label} 的完整评分标准。"})
         assessment_rubric_entries = [entry for entry in _list(effective_item.get("assessmentRubricEntries") or item.get("assessmentRubricEntries")) if isinstance(entry, dict)]
@@ -1084,7 +1108,15 @@ def validate_maturity_template(template: dict[str, Any]) -> dict[str, Any]:
     if template.get("type") == "custom" and not any(item.get("isCustom") for item in capabilities):
         warnings.append({"code": "custom_template_without_custom_capability", "objectId": _text(template.get("id")), "message": "当前自定义模板尚未新增模板内能力，仅调整了基础模板。"})
 
+    for record in [*categories, *capabilities, *focuses, *score_items, *focus_service_mappings]:
+        weight = _float(record.get("weight", 1), -1)
+        if not math.isfinite(weight) or weight <= 0:
+            errors.append({"code": "weight_invalid", "objectId": record.get("id"), "message": "有效权重必须为正数。"})
+    for focus_id, scope, service, role in mapping_keys:
+        if role == "ASSESSMENT_POINT" and (focus_id, "SERVICE", scope, service) not in item_keys:
+            errors.append({"code": "mapping_point_missing", "objectId": focus_id, "message": "技术服务映射缺少对应作用域的评估点。"})
     validation_basis = {
+        "semantics": _template_semantics(template),
         "template": (
             _text(template.get("id")),
             _text(template.get("name")),
@@ -1291,7 +1323,10 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     evidence_counts = Counter({item["id"]: 0 for item in EVIDENCE_LEVELS})
     score_status_counts = Counter()
     four_element_rows: list[dict[str, Any]] = []
-    enforce_target_floor = _text(project.get("status")) not in {"completed", "reported", "archived"}
+    # Historical projections keep their locked conclusion. New finalizations and reports request a strict calculation.
+    enforce_target_floor = payload.get("strict") is True or project.get("status") not in {"completed", "reported", "archived"}
+    if project.get("status") not in {"completed", "reported", "archived"}:
+        entries = {key: {**row, "reviewElements": {}} for key, row in entries.items()}
 
     for item in score_items:
         focus_id = _text(item.get("focusId"))
@@ -1343,7 +1378,7 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         is_complete = True if not is_applicable else current_index is not None and target_index is not None and not target_below_current and not current_range_violations and not target_range_violations
         if is_applicable and current_index is not None:
             has_review = all(maturity_level_index(_dict(entry.get("reviewElements")).get(key)) is not None for key in ELEMENT_KEYS)
-            status = "invalid_range" if current_range_violations or target_range_violations else "invalid_target" if target_below_current else "confirmed" if has_review or entry.get("status") == "confirmed" else "scored" if is_complete else "incomplete"
+            status = "invalid_range" if current_range_violations or target_range_violations else "invalid_target" if target_below_current else "confirmed" if has_review and is_complete else "scored" if is_complete else "incomplete"
         elif is_applicable:
             status = "invalid_range" if current_range_violations or target_range_violations else "incomplete"
         evidence_level = _text(entry.get("evidenceLevel") or "E0").upper()
@@ -1778,7 +1813,7 @@ def calculate_maturity_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         "templateSnapshotId": template.get("snapshotId"),
         "knowledgeSnapshotId": summary.get("knowledgeSnapshotId"),
         "algorithmVersion": ALGORITHM_VERSION,
-        "entries": _list(payload.get("scoreEntries")),
+        "entries": [dict(row, lastUpdatedAt=None) for row in entries.values()],
     }
     response = {
         "ok": True,
@@ -2061,7 +2096,7 @@ def _template_structure_basis(template: dict[str, Any]) -> dict[str, Any]:
 
 
 def _template_structure_hash(template: dict[str, Any]) -> str:
-    return _stable_hash(_template_structure_basis(template), 32)
+    return _stable_hash(_template_semantics(template), 32)
 
 
 def _normalized_level(value: Any) -> str | None:
@@ -2078,7 +2113,7 @@ def _business_cell(value: Any) -> str:
 
 
 def _business_service_names(value: Any) -> list[str]:
-    names = [_business_cell(item) for item in re.split(r"[\n；;]+", _text(value))]
+    names = [_business_cell(item) for item in _text(value).splitlines()]
     return [name for name in names if name]
 
 
@@ -2108,17 +2143,15 @@ def _template_business_rows(template: dict[str, Any], score_entries: list[dict[s
         l0 = categories.get(_text(capability.get("topCategoryId") or l1.get("parentId")), {})
         item_type = _text(item.get("itemType")) or "FOCUS"
         if item_type == "SERVICE":
-            service_names = [_text(services.get(_text(item.get("serviceId")), {}).get("name"))]
+            pairs = [(_text(item.get("serviceId")), _text(item.get("scopeCode")))]
         else:
-            reference_ids = [
-                _text(mapping.get("serviceId"))
-                for mapping in sorted(mappings_by_focus.get(_text(focus.get("id")), []), key=lambda row: (_float(row.get("sortOrder")), _text(row.get("id"))))
+            pairs = [
+                (_text(mapping.get("serviceId")), _text(mapping.get("scopeCode")))
+                for mapping in sorted(mappings_by_focus.get(_text(focus.get("id")), []),
+                                      key=lambda row: (_float(row.get("sortOrder")), _text(row.get("id"))))
                 if _text(mapping.get("serviceRole")) == "PLATFORM_EVIDENCE_REFERENCE"
             ]
-            if not reference_ids:
-                reference_ids = [_text(value) for value in _list(focus.get("platformEvidenceServiceIds"))]
-            service_names = [_text(services.get(service_id, {}).get("name")) for service_id in reference_ids]
-        service_names = [name for name in service_names if name]
+        service_names = [_text(services.get(service_id, {}).get("name")) for service_id, scope in pairs]
         entry = entries.get(_text(item.get("id")), {})
         applicable = entry.get("isApplicable") is not False
         elements = _dict(entry.get("elements"))
@@ -2127,16 +2160,19 @@ def _template_business_rows(template: dict[str, Any], score_entries: list[dict[s
         target_dimension_notes = _dict(entry.get("targetDimensionNotes")) if "targetDimensionNotes" in entry else {
             key: _text(entry.get("targetReason")) for key in ELEMENT_KEYS
         }
-        note = _text(entry.get("naReason")) if not applicable else _text(entry.get("note") or entry.get("evidenceSummary"))
+        if not applicable:
+            elements, dimension_notes, target_elements, target_dimension_notes = {}, {}, {}, {}
+        note = _text(entry.get("naReason")) if not applicable else _text(entry.get("note"))
         rows.append(
             {
                 "itemId": _text(item.get("id")),
-                "l0": _text(l0.get("name")) or "未分组能力分类",
+                "l0": _text(l0.get("name")),
                 "l1": _text(l1.get("name")) or "未分组高阶能力",
                 "l2": _text(capability.get("name")) or "未命名安全能力",
                 "focusNo": _text(focus.get("code")) or str(int(_float(focus.get("sortOrder"), 0)) + 1),
                 "focus": _text(focus.get("name")) or "未命名关注点",
                 "services": "\n".join(service_names),
+                "scope": "\n".join(scope for service_id, scope in pairs),
                 "granularity": "安全技术服务" if item_type == "SERVICE" else "关注点",
                 "applicability": "不适用" if score_entries is not None and not applicable else "适用" if score_entries is not None else "",
                 "organization": _normalized_level(elements.get("organization")) or "" if score_entries is not None else "",
@@ -2167,7 +2203,7 @@ def _workbook_row_values(row: dict[str, Any]) -> list[str]:
         *[row["currentNotes"].get(key, "") for key in ELEMENT_KEYS],
         *[row["targets"].get(key, "") for key in ELEMENT_KEYS],
         *[row["targetNotes"].get(key, "") for key in ELEMENT_KEYS],
-        row["note"],
+        row["note"], row["scope"],
     ]
 
 
@@ -2178,8 +2214,9 @@ def _business_row_key(row: dict[str, Any]) -> tuple[str, ...]:
         _business_cell(row.get("l2")),
         _business_cell(row.get("focusNo")),
         _business_cell(row.get("focus")),
-        "\n".join(sorted(_business_service_names(row.get("services")))),
+        "\n".join(_business_service_names(row.get("services"))),
         _business_cell(row.get("granularity")),
+        _business_cell(row.get("scope")),
     )
 
 
@@ -2254,6 +2291,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
         info.cell(row_index, 1, label)
         info.merge_cells(start_row=row_index, start_column=2, end_row=row_index, end_column=4)
         info.cell(row_index, 2, value)
+        info.cell(row_index, 2).data_type = "s"
         for column in range(1, 5):
             cell = info.cell(row_index, column)
             cell.border = border
@@ -2292,7 +2330,8 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
     assessment.merge_cells(start_row=1, start_column=9, end_row=1, end_column=16)
     assessment.merge_cells(start_row=1, start_column=17, end_row=1, end_column=24)
     assessment.merge_cells(start_row=1, start_column=25, end_row=2, end_column=25)
-    first_row = ("安全能力分类", "L1 高阶战略能力", "L2 安全能力", "安全关注点", "", "安全技术服务", "评分粒度", "适用性", "当前状态", "", "", "", "", "", "", "", "目标状态", "", "", "", "", "", "", "", "其他说明")
+    assessment.merge_cells("Z1:Z2")
+    first_row = ("安全能力分类", "L1 高阶战略能力", "L2 安全能力", "安全关注点", "", "安全技术服务", "评分粒度", "适用性", "当前状态", "", "", "", "", "", "", "", "目标状态", "", "", "", "", "", "", "", "其他说明", "作用域")
     second_row = ("", "", "", "序号", "关注点", "", "", "", "组织与角色", "制度与流程", "平台与工具", "数据与信息", "组织说明", "流程说明", "工具说明", "数据说明", "组织与角色", "制度与流程", "平台与工具", "数据与信息", "组织说明", "流程说明", "工具说明", "数据说明", "")
     for column, value in enumerate(first_row, start=1):
         if value:
@@ -2301,7 +2340,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
         if value:
             assessment.cell(2, column, value)
     for row_index in (1, 2):
-        for column in range(1, 26):
+        for column in range(1, 27):
             cell = assessment.cell(row_index, column)
             cell.fill = header_fill
             cell.font = header_font
@@ -2317,7 +2356,9 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
             cell.font = body_font
             cell.border = border
             cell.alignment = center if column in {4, 7, 8, 9, 10, 11, 12, 17, 18, 19, 20} else left
-            if column >= 8:
+            if isinstance(value, str):
+                cell.data_type = "s"
+            if 8 <= column <= 25:
                 cell.fill = input_fill if score_entries is None else PatternFill("solid", fgColor="FFFDF5")
         assessment.row_dimensions[row_index].height = 38
     _merge_business_hierarchy(assessment, business_rows)
@@ -2327,7 +2368,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
                 cell.border = border
                 cell.alignment = center
 
-    widths = (22, 24, 26, 12, 30, 34, 16, 12, 15, 15, 15, 15, 26, 26, 26, 26, 15, 15, 15, 15, 26, 26, 26, 26, 28)
+    widths = (22, 24, 26, 12, 30, 34, 16, 12, 15, 15, 15, 15, 26, 26, 26, 26, 15, 15, 15, 15, 26, 26, 26, 26, 28, 21)
     for index, width in enumerate(widths, start=1):
         assessment.column_dimensions[get_column_letter(index)].width = width
     last_row = max(3, len(business_rows) + 2)
@@ -2340,7 +2381,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
     level_validation.add(f"Q3:T{last_row}")
     assessment.freeze_panes = "H3"
     assessment.sheet_view.showGridLines = False
-    assessment.auto_filter.ref = f"A2:Y{last_row}"
+    assessment.auto_filter.ref = f"A2:Z{last_row}"
     assessment.print_title_rows = "1:2"
     assessment.print_options.horizontalCentered = True
     assessment.page_setup.orientation = "landscape"
@@ -2371,6 +2412,14 @@ def _load_maturity_workbook(exchange: dict[str, Any]) -> tuple[Any | None, list[
     required = {MATURITY_INFO_SHEET, MATURITY_ASSESSMENT_SHEET}
     if set(workbook.sheetnames) != required or len(workbook.sheetnames) != 2:
         return None, [{"row": 0, "code": "sheet_contract_invalid", "message": "工作簿必须且只能包含“模板基础信息”和“评估模板”两张工作表。"}]
+    if any(sheet.sheet_state != "visible" or any(col.hidden for col in sheet.column_dimensions.values())
+           or any(row.hidden for row in sheet.row_dimensions.values()) for sheet in workbook):
+        return None, [{"row": 0, "code": "hidden_fields", "message": "请移除隐藏的工作表、行或列。"}]
+    info = workbook[MATURITY_INFO_SHEET]
+    if info.max_column > 4 or info.max_row > 8 or any(
+        info.cell(i, 1).value != label for i, label in enumerate(
+            ("模板名称", "模板类型", "模板版本", "模板说明", "评分维度", "等级范围", "填写说明"), 2)):
+        return None, [{"row": 0, "code": "info_fields", "message": "模板基础信息应只保留约定的业务字段。"}]
     return workbook, []
 
 
@@ -2429,6 +2478,19 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
             (1, 13): "目标等级",
         }
     )
+    scoped = modern_targets and sheet.max_column >= 26
+    if modern_targets:
+        header_checks[1, 25] = "其他说明"
+        if scoped:
+            header_checks[1, 26] = "作用域"
+        for start in (13, 21):
+            for offset, label in enumerate(("组织说明", "流程说明", "工具说明", "数据说明")):
+                header_checks[2, start + offset] = label
+    if sheet.max_column > 26 or sheet.max_row > 10000:
+        return [], [{"row": 0, "code": "header_invalid", "message": "工作表超出约定的行列范围。"}]
+    for merged in sheet.merged_cells.ranges:
+        if merged.max_row > 2 and (merged.min_row < 3 or merged.max_col > 5 or merged.min_col != merged.max_col):
+            return [], [{"row": merged.min_row, "code": "merge_invalid", "message": "数据区域只能在前五列按业务层级纵向合并。"}]
     for (row, column), expected in header_checks.items():
         if _business_cell(sheet.cell(row, column).value) != expected:
             return [], [{"row": row, "code": "header_invalid", "message": f"评估模板第 {column} 列表头应为“{expected}”。"}]
@@ -2436,19 +2498,46 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for row_number in range(3, sheet.max_row + 1):
-        column_count = 25 if modern_targets else 14
+        column_count = 26 if scoped else 25 if modern_targets else 14
         values = [merged_values.get((row_number, column), sheet.cell(row_number, column).value) for column in range(1, column_count + 1)]
         if not any(_text(value) for value in values):
             continue
+        raw_names = str(values[5] or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if scoped:
+            raw_scopes = str(values[25] or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            pairs = [(i + 1, _business_cell(raw_names[i]) if i < len(raw_names) else "",
+                      _business_cell(raw_scopes[i]) if i < len(raw_scopes) else "")
+                     for i in range(max(len(raw_names), len(raw_scopes)))]
+            if len(raw_names) != len(raw_scopes):
+                line = min(len(raw_names), len(raw_scopes)) + 1
+                errors.append({"row": row_number, "line": line, "code": "scope_count_mismatch",
+                               "message": f"服务与作用域行数不符，请核对格内第 {line} 行。"})
+                continue
+            while pairs and not any(pairs[0][1:]):
+                pairs.pop(0)
+            while pairs and not any(pairs[-1][1:]):
+                pairs.pop()
+            seen = set()
+            for line, name, scope in pairs:
+                if not name or not scope or (name, scope) in seen:
+                    errors.append({"row": row_number, "line": line, "code": "scope_pair_invalid",
+                                   "message": f"格内第 {line} 行服务和作用域必须成对填写，不能重复或有内部空行。"})
+                seen.add((name, scope))
+            if _business_cell(values[6]) == "安全技术服务" and len(pairs) != 1:
+                errors.append({"row": row_number, "line": 2 if pairs else 1, "code": "scope_pair_invalid",
+                               "message": "服务评分每行只能填写一条服务及其作用域。"})
+        else:
+            pairs = [(idx, _business_cell(name), "") for idx, name in enumerate(raw_names, 1) if _business_cell(name)]
         row = {
             "row": row_number,
             "l0": _business_cell(values[0]),
             "l1": _business_cell(values[1]),
             "l2": _business_cell(values[2]),
-            "focusNo": _business_cell(values[3]) or str(row_number - 2),
+            "focusNo": _business_cell(values[3]),
             "focus": _business_cell(values[4]),
-            "services": _text(values[5]).strip(),
-            "granularity": _business_cell(values[6]) or ("安全技术服务" if _business_cell(values[5]) else "关注点"),
+            "services": "\n".join(name for _, name, scope in pairs),
+            "scope": "\n".join(scope for _, name, scope in pairs),
+            "granularity": _business_cell(values[6]),
             "applicability": _business_cell(values[7]),
             "organization": values[8],
             "process": values[9],
@@ -2467,9 +2556,9 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
                 for index, key in enumerate(ELEMENT_KEYS)
             },
             "note": _text(values[24]).strip() if modern_targets else _text(values[13]).strip(),
-            "workbookSchema": "v2.2" if modern_targets else "v2.1",
+            "workbookSchema": "v2.3" if scoped else "v2.2" if modern_targets else "v2.1",
         }
-        missing = [label for label, value in (("安全能力分类", row["l0"]), ("L1 高阶战略能力", row["l1"]), ("L2 安全能力", row["l2"]), ("安全关注点", row["focus"])) if not value]
+        missing = [label for label, value in (("关注点序号", row["focusNo"]), ("L1 高阶战略能力", row["l1"]), ("L2 安全能力", row["l2"]), ("安全关注点", row["focus"])) if not value]
         if missing:
             errors.append({"row": row_number, "code": "business_path_incomplete", "message": f"缺少业务结构字段：{'、'.join(missing)}。"})
             continue
@@ -2502,14 +2591,14 @@ def _custom_template_from_business_rows(metadata: dict[str, str], rows: list[dic
 
     for row in rows:
         l0_key = (row["l0"],)
-        if l0_key not in category_by_key:
+        if row["l0"] and l0_key not in category_by_key:
             category = {
                 "id": f"custom:l0:{_stable_hash(l0_key, 16)}", "code": f"L0-{len([item for item in categories if item['capabilityLevel'] == 'L0']) + 1:02d}",
                 "name": row["l0"], "level": 1, "capabilityLevel": "L0", "parentId": None, "weight": 1, "sortOrder": len(categories), "includedInOverall": True, "sourceType": "WORKBOOK_IMPORT",
             }
             categories.append(category)
             category_by_key[l0_key] = category
-        l0 = category_by_key[l0_key]
+        l0 = category_by_key.get(l0_key, {"id": None})
         l1_key = (row["l0"], row["l1"])
         if l1_key not in category_by_key:
             category = {
@@ -2556,31 +2645,32 @@ def _custom_template_from_business_rows(metadata: dict[str, str], rows: list[dic
             focus_by_key[focus_key] = focus
             capability["focusIds"].append(focus_id)
         focus = focus_by_key[focus_key]
-        for service_name in service_names:
+        for service_name, scope in zip(service_names, _business_service_names(row["scope"]), strict=True):
+            scope_name = "全部作用域" if scope == "ALL" else scope
             if service_name not in service_by_name:
                 service = {
                     "id": f"custom:service:{_stable_hash(service_name, 16)}", "code": f"SVC-{len(services) + 1:03d}", "name": service_name,
-                    "scopeCode": "ALL", "scopeName": "全部作用域", "sourceType": "WORKBOOK_IMPORT", "isCustom": True,
+                    "scopeCode": scope, "scopeName": scope_name, "sourceType": "WORKBOOK_IMPORT", "isCustom": True,
                 }
                 services.append(service)
                 service_by_name[service_name] = service
             service = service_by_name[service_name]
-            item_key = (*focus_key, granularity, service_name)
+            item_key = (*focus_key, granularity, service_name, scope)
             if item_key in seen_items:
                 if granularity == "安全技术服务":
                     row_errors.append({"row": row["row"], "code": "assessment_point_duplicate", "message": "同一关注点下的安全技术服务评估点重复。"})
                 continue
             seen_items.add(item_key)
             role = "ASSESSMENT_POINT" if granularity == "安全技术服务" else "PLATFORM_EVIDENCE_REFERENCE"
-            mapping_id = f"custom:mapping:{_stable_hash((focus['id'], service['id'], role), 16)}"
-            mapping = {"id": mapping_id, "focusId": focus["id"], "scopeCode": "ALL", "scopeName": "全部作用域", "serviceId": service["id"], "serviceRole": role, "weight": 1, "sortOrder": len(mappings), "sourceType": "WORKBOOK_IMPORT"}
+            mapping_id = f"custom:mapping:{_stable_hash((focus['id'], service['id'], role, scope), 16)}"
+            mapping = {"id": mapping_id, "focusId": focus["id"], "scopeCode": scope, "scopeName": scope_name, "serviceId": service["id"], "serviceRole": role, "weight": 1, "sortOrder": len(mappings), "sourceType": "WORKBOOK_IMPORT"}
             mappings.append(mapping)
             focus["serviceMappingIds"].append(mapping_id)
             if role == "PLATFORM_EVIDENCE_REFERENCE":
                 focus["platformEvidenceServiceIds"].append(service["id"])
             else:
-                item_id = f"custom:score:{_stable_hash((focus['id'], service['id']), 16)}"
-                score_items.append({"id": item_id, "itemType": "SERVICE", "capabilityId": capability["id"], "focusId": focus["id"], "serviceId": service["id"], "scopeCode": "ALL", "scopeName": "全部作用域", "weight": 1, "sortOrder": len(score_items), "required": True, "elementWeights": {key: 0.25 for key in ELEMENT_KEYS}, "rubricEntries": _custom_generic_rubric_entries_for_item(item_id), "sourceType": "WORKBOOK_IMPORT", "serviceRole": "ASSESSMENT_POINT", "sourceMappingId": mapping_id})
+                item_id = f"custom:score:{_stable_hash((focus['id'], service['id'], scope), 16)}"
+                score_items.append({"id": item_id, "itemType": "SERVICE", "capabilityId": capability["id"], "focusId": focus["id"], "serviceId": service["id"], "scopeCode": scope, "scopeName": scope_name, "weight": 1, "sortOrder": len(score_items), "required": True, "elementWeights": {key: 0.25 for key in ELEMENT_KEYS}, "rubricEntries": _custom_generic_rubric_entries_for_item(item_id), "sourceType": "WORKBOOK_IMPORT", "serviceRole": "ASSESSMENT_POINT", "sourceMappingId": mapping_id})
                 focus["scoreItemIds"].append(item_id)
 
     for focus_key, focus in focus_by_key.items():
@@ -2592,13 +2682,14 @@ def _custom_template_from_business_rows(metadata: dict[str, str], rows: list[dic
         focus["scoreItemIds"].append(item_id)
 
     template_name = metadata.get("模板名称") or "导入的自定义成熟度模板"
-    structure_basis = [(row["l0"], row["l1"], row["l2"], row["focusNo"], row["focus"], tuple(_business_service_names(row["services"])), row["granularity"]) for row in rows]
+    structure_basis = [(row["l0"], row["l1"], row["l2"], row["focusNo"], row["focus"], tuple(_business_service_names(row["services"])), row["granularity"], row["scope"]) for row in rows]
     template = {
         "id": f"custom-template-import-{_stable_hash(structure_basis, 16)}", "snapshotId": f"custom-template-snapshot-{_stable_hash(structure_basis, 20)}",
-        "name": template_name, "version": metadata.get("模板版本") or "V2.1", "type": "custom", "status": "validated", "readOnly": False,
+        "name": template_name, "version": metadata.get("模板版本") or "V2.1", "type": "custom", "status": "draft", "readOnly": False,
         "structureMutable": True, "weightMutable": True, "description": metadata.get("模板说明") or "由业务 XLSX 导入的自定义成熟度模板。", "rubricVersion": CUSTOM_GENERIC_RUBRIC_VERSION,
         "categories": categories, "capabilities": capabilities, "focuses": focuses, "services": services, "focusServiceMappings": mappings,
-        "scopes": [{"id": "scope:ALL", "code": "ALL", "name": "全部作用域", "sourceType": "WORKBOOK_IMPORT", "isCustom": True}],
+        "scopes": [{"id": "scope:" + scope, "code": scope, "name": "全部作用域" if scope == "ALL" else scope,
+                    "sourceType": "WORKBOOK_IMPORT", "isCustom": True} for scope in sorted({v["scopeCode"] for v in mappings})],
         "scoreItems": score_items, "criticalRules": [], "elementWeights": {key: 0.25 for key in ELEMENT_KEYS},
         "stats": {"topCategories": sum(1 for item in categories if item["capabilityLevel"] == "L0"), "domains": sum(1 for item in categories if item["capabilityLevel"] == "L1"), "capabilities": len(capabilities), "focuses": len(focuses), "services": len(services), "serviceMappings": len(mappings), "scoreItems": len(score_items)},
     }
@@ -2911,6 +3002,33 @@ def _legacy_import_maturity_template_exchange(payload: dict[str, Any]) -> dict[s
     }
 
 
+def _workbook_roundtrip_check(workbook_bytes, template, *, structure):
+    workbook, errors = _load_maturity_workbook({"workbookBase64": base64.b64encode(workbook_bytes).decode("ascii")})
+    if errors:
+        return errors
+    rows, errors = _read_assessment_rows(workbook)
+    original = _template_business_rows(template)
+    keys = [_business_row_key(row) for row in original]
+    if errors or keys != [_business_row_key(row) for row in rows] or len(set(keys)) != len(keys):
+        return errors or [{"code": "ambiguous_path", "message": "业务路径不能逐行唯一还原，请在线核对。"}]
+    if structure:
+        categories = {v["id"]: v for v in template["categories"]}
+        owners = {v["id"]: v for v in template["capabilities"]}
+        points = {v["id"]: v for v in template["scoreItems"]}
+        for row, source in zip(rows, original, strict=True):
+            cap = owners[points[source["itemId"]]["capabilityId"]]
+            expected = _template_capability_kind(cap, categories)
+            observed = _capability_kind_token(row["l0"], row["l1"], row["l2"]) or "T"
+            if observed != expected:
+                return [{"row": row["row"], "code": "kind_not_representable",
+                         "message": "业务名称不能还原能力类型，请在模板管理中创建副本。"}]
+        recreated, errors = _custom_template_from_business_rows(_workbook_metadata(workbook), rows)
+        if errors or keys != [_business_row_key(row) for row in _template_business_rows(recreated)]:
+            return errors or [{"code": "structure_not_representable",
+                               "message": "业务表无法还原层级和粒度，请在模板管理中创建副本。"}]
+    return []
+
+
 def export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     project = _dict(payload.get("project"))
     template = _dict(payload.get("template"))
@@ -2918,6 +3036,9 @@ def export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     if not validation["valid"]:
         return {"ok": False, "dataState": "invalid_template", "validation": validation}
     workbook_bytes = _build_maturity_workbook(template, purpose="项目评分", score_entries=_list(payload.get("scoreEntries")))
+    errors = _workbook_roundtrip_check(workbook_bytes, template, structure=False)
+    if errors:
+        return {"ok": False, "dataState": "invalid_structure", "message": errors[0]["message"], "rowErrors": errors}
     structure_hash = _template_structure_hash(template)
     workbook_base64 = base64.b64encode(workbook_bytes).decode("ascii")
     package = {
@@ -2952,38 +3073,60 @@ def import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         for item in _list(payload.get("scoreEntries"))
         if isinstance(item, dict) and _text(item.get("scoreItemId"))
     }
-    batch_id = f"maturity-score-import-{_stable_hash((_text(project.get('id')), _text(exchange.get('fileName')), len(_text(exchange.get('workbookBase64')))), 20)}"
+    batch_id = f"maturity-score-import-{_stable_hash((project.get('id'), project.get('binding'), project.get('revision'), exchange.get('workbookBase64')), 24)}"
     workbook, file_errors = _load_maturity_workbook(exchange)
     if file_errors:
         return {"ok": False, "dataState": "invalid_file", "batch": {"id": batch_id, "direction": "IMPORT", "exchangeType": "SCORE_DATA", "status": "failed", "successCount": 0, "failureCount": len(file_errors)}, "rowErrors": file_errors, "scoreEntries": list(existing_entries.values())}
     metadata = _workbook_metadata(workbook)
     rows, row_errors = _read_assessment_rows(workbook)
-    if metadata.get("模板名称") and metadata.get("模板名称") != _text(template.get("name")):
+    original_name = metadata.get("模板名称")
+    if original_name != _text(template.get("name")) and original_name not in _list(project.get("aliases")):
         row_errors.insert(0, {"row": 0, "code": "template_name_mismatch", "message": "评分文件的模板名称与当前项目不一致。"})
+    if (metadata.get("模板版本") != (_text(template.get("version")) or "V2.1")
+            or metadata.get("模板类型") != ("标准模板" if template.get("type") == "base" else "自定义模板")):
+        row_errors.insert(0, {"row": 0, "code": "template_version_mismatch", "message": "模板类型或版本不匹配，请重新下载评分表。"})
     expected_rows = _template_business_rows(template)
-    expected_by_key = {_business_row_key(row): row for row in expected_rows}
+    scoped = bool(rows and rows[0]["workbookSchema"] == "v2.3")
+    def row_key(row):
+        path = _business_row_key(row)
+        return path if scoped else path[:-1]
+    expected_by_key = {row_key(row): row for row in expected_rows}
+    if len(expected_rows) != len(expected_by_key):
+        row_errors.append({"row": 0, "code": "scope_ambiguous", "message": "当前业务路径存在多个作用域，请使用新版评分表或在线填写。"})
     received_by_key: dict[tuple[str, ...], dict[str, Any]] = {}
-    for row in rows:
-        key = _business_row_key(row)
+    for position, row in enumerate(rows):
+        key = row_key(row)
         if key in received_by_key:
             row_errors.append({"row": row["row"], "code": "assessment_row_duplicate", "message": "评分文件包含重复的业务评估行。"})
         else:
             received_by_key[key] = row
+        if position < len(expected_rows) and row_key(expected_rows[position]) != key:
+            expected = expected_rows[position]
+            names = _business_service_names(row["services"])
+            scopes = _business_service_names(row["scope"])
+            correct = list(zip(_business_service_names(expected["services"]), _business_service_names(expected["scope"])))
+            line = next((n for n, pair in enumerate(zip(names, scopes), 1)
+                         if n > len(correct) or correct[n - 1] != pair), 1)
+            row_errors.append({"row": row["row"], "line": line, "code": "path_mismatch",
+                               "message": f"业务路径、行序或服务作用域不匹配，请核对格内第 {line} 行。"})
     missing_keys = set(expected_by_key) - set(received_by_key)
     unexpected_keys = set(received_by_key) - set(expected_by_key)
     if missing_keys:
         row_errors.append({"row": 0, "code": "assessment_rows_missing", "message": f"评分文件缺少 {len(missing_keys)} 个当前模板评估点，不能用于裁剪标准模板。"})
     if unexpected_keys:
         row_errors.append({"row": 0, "code": "assessment_rows_changed", "message": f"评分文件包含 {len(unexpected_keys)} 个当前模板之外的业务评估点。"})
-    structural_codes = {"header_invalid", "business_path_incomplete", "granularity_invalid", "service_missing", "assessment_rows_empty", "template_name_mismatch", "assessment_row_duplicate", "assessment_rows_missing", "assessment_rows_changed"}
-    if any(error.get("code") in structural_codes for error in row_errors):
+    if row_errors:
         return {"ok": False, "dataState": "invalid_structure", "batch": {"id": batch_id, "direction": "IMPORT", "exchangeType": "SCORE_DATA", "status": "failed", "rowCount": len(rows), "successCount": 0, "failureCount": len(row_errors), "structureHash": _template_structure_hash(template)}, "rowErrors": row_errors, "scoreEntries": list(existing_entries.values())}
 
     valid_items = {_text(item.get("id")): item for item in _list(template.get("scoreItems")) if isinstance(item, dict)}
     imported_entries: list[dict[str, Any]] = []
+    changes, note_checks, skipped = [], [], 0
     for key, expected in expected_by_key.items():
         row = received_by_key[key]
         raw_applicability = _business_cell(row.get("applicability")).upper()
+        if payload.get("partial") is True and not any(_text(v) for v in _workbook_row_values(row)[7:25]):
+            skipped += 1
+            continue
         if raw_applicability in {"", "适用", "是", "Y", "YES", "TRUE"}:
             is_applicable = True
         elif raw_applicability in {"不适用", "否", "N", "NO", "FALSE"}:
@@ -3043,32 +3186,55 @@ def import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         target_index = _entry_target_index(valid_items.get(expected["itemId"], {}), {"targetElements": target_elements}, template) if is_applicable else None
         derived_target_level = maturity_level_from_index(target_index)
         legacy_target_reason = next((_text(target_notes.get(key_name)) for key_name in ELEMENT_KEYS if _text(target_notes.get(key_name))), "")
-        entry = existing_entries.get(expected["itemId"], {"scoreItemId": expected["itemId"], "reviewElements": {}, "dimensionNotes": {}, "targetElements": {}, "targetDimensionNotes": {}})
-        entry.update(
-            {
-                "scoreItemId": expected["itemId"],
-                "isApplicable": is_applicable,
-                "elements": normalized_elements if is_applicable else {},
-                "dimensionNotes": current_notes if is_applicable else {},
-                "targetElements": target_elements if is_applicable else {},
-                "targetDimensionNotes": target_notes if is_applicable else {},
-                "targetLevel": derived_target_level if is_applicable else None,
-                "targetReason": legacy_target_reason if is_applicable else "",
-                "targetConfirmed": bool(is_applicable and target_index is not None),
-                "naReason": _text(row.get("note")) if not is_applicable else "",
-                "status": "scored" if is_applicable else "not_applicable",
-                "lastUpdateScope": "XLSX_IMPORT",
-                "lastUpdatedAt": _now(),
-            }
-        )
+        previous = existing_entries.get(expected["itemId"], {"scoreItemId": expected["itemId"],
+                                            "elements": {}, "dimensionNotes": {}, "targetLevel": None,
+                                            "targetElements": {}, "targetDimensionNotes": {}, "reviewElements": {}})
+        entry = deepcopy(previous)
+        # Existing values are inactive personal drafts while N/A. Never import residue from that row.
+        if is_applicable:
+            entry.update(elements=normalized_elements, dimensionNotes=current_notes, targetElements=target_elements,
+                         targetDimensionNotes=target_notes, targetLevel=derived_target_level, targetReason=legacy_target_reason)
+        entry.update(isApplicable=is_applicable, reviewElements={}, targetConfirmed=False,
+                     status="scored" if is_applicable else "not_applicable", lastUpdateScope="XLSX_IMPORT")
+        field = "note" if is_applicable else "naReason"
+        note = _text(row.get("note"))
+        ambiguous = (not scoped or (previous.get("isApplicable", True) != is_applicable)
+                     or (note and note == _text(previous.get("evidenceSummary"))) or (not note and previous.get(field)))
+        if ambiguous:
+            note_checks.append({"row": row["row"], "note": _text(previous.get("note")),
+                                "naReason": _text(previous.get("naReason")), "fileText": note, "field": field})
+        policy = payload.get("notePolicy", "keep") if ambiguous else "replace"
+        if policy == "replace" and note:
+            entry[field] = note
+        elif policy == "clear":
+            entry[field] = ""
+        def comparable(e):
+            return {"isApplicable": e.get("isApplicable") is not False,
+                    **{k: _text(e.get(k)) for k in ("note", "naReason")},
+                    **{k: {dim: _text(_dict(e.get(k)).get(dim)) for dim in ELEMENT_KEYS}
+                       for k in ("elements", "dimensionNotes", "targetElements", "targetDimensionNotes")}}
+        before, after = comparable(previous), comparable(entry)
+        if before != after:
+            changes.append({"row": row["row"], "itemInstanceId": expected["itemId"],
+                            "path": " / ".join(filter(None, _business_row_key(expected))),
+                            "manual": bool(previous.get("l2CurrentIndividuallyAdjusted") or previous.get("l2TargetIndividuallyAdjusted")),
+                            "before": before, "after": after})
+            entry["lastUpdatedAt"] = _now()
+        else:
+            entry = previous
         imported_entries.append(entry)
 
-    status = "success" if not row_errors else "partial_success" if imported_entries else "failed"
+    status = "success" if imported_entries and not row_errors else "partial_success" if imported_entries else "failed"
     merged_entries = {**existing_entries, **{item["scoreItemId"]: item for item in imported_entries}}
     return {
-        "ok": bool(imported_entries) or not row_errors,
-        "dataState": "ready" if status != "failed" else "invalid_rows",
-        "batch": {"id": batch_id, "direction": "IMPORT", "exchangeType": "SCORE_DATA", "status": status, "rowCount": len(rows), "successCount": len(imported_entries), "failureCount": len(row_errors), "structureHash": _template_structure_hash(template)},
+        "ok": bool(imported_entries),
+        "dataState": "ready" if imported_entries else "invalid_rows",
+        "batch": {"id": batch_id, "direction": "IMPORT", "exchangeType": "SCORE_DATA", "status": status,
+                  "rowCount": len(rows), "successCount": len(imported_entries), "failureCount": len(row_errors),
+                  "changedCount": len(changes), "written": 0, "skippedCount": skipped, "sourceVerified": False,
+                  "fileTemplateName": original_name, "templateName": template.get("name"),
+                  "structureHash": _template_structure_hash(template)},
+        "changes": changes, "noteChecks": note_checks,
         "rowErrors": row_errors,
         "scoreEntries": list(merged_entries.values()),
     }
@@ -3080,6 +3246,9 @@ def export_maturity_template_exchange(payload: dict[str, Any]) -> dict[str, Any]
     if template.get("type") not in {"base", "custom"} or not validation["valid"]:
         return {"ok": False, "dataState": "invalid_template", "validation": validation, "message": "只有校验通过的标准或自定义模板可以导出。"}
     workbook_bytes = _build_maturity_workbook(template, purpose="模板配置", score_entries=None)
+    errors = _workbook_roundtrip_check(workbook_bytes, template, structure=True)
+    if errors:
+        return {"ok": False, "dataState": "invalid_structure", "message": errors[0]["message"], "rowErrors": errors}
     workbook_base64 = base64.b64encode(workbook_bytes).decode("ascii")
     package = {
         "schemaVersion": TEMPLATE_EXCHANGE_SCHEMA,
@@ -3105,6 +3274,12 @@ def import_maturity_template_exchange(payload: dict[str, Any]) -> dict[str, Any]
     elif metadata.get("模板名称") == "SAPD标准能力成熟度模板" or metadata.get("模板说明") == "基于当前稳定能力、关注点、安全技术服务和作用域关系生成的只读评估模板。":
         row_errors.insert(0, {"row": 0, "code": "custom_template_metadata_unchanged", "message": "切换为自定义模板后，必须重新填写模板名称和模板说明，不能沿用标准模板信息。"})
     for row in rows:
+        if row["workbookSchema"] != "v2.3":
+            if row["l0"] == "未分组能力分类":
+                row_errors.append({"row": row["row"], "code": "legacy_l0", "message": "请在新版模板中核对未分组能力分类是真实名称还是空白。"})
+            if row["services"] and payload.get("confirmAllScopes") is not True:
+                row_errors.append({"row": row["row"], "code": "legacy_scope", "message": "旧结构缺少作用域。请逐行补全或明确选择全部新建为 ALL。"})
+            row["scope"] = "\n".join("ALL" for name in _business_service_names(row["services"]))
         populated_fields = [label for label, key in (("适用性", "applicability"), ("组织与角色", "organization"), ("制度与流程", "process"), ("平台与工具", "tool"), ("数据与信息", "data"), ("其他说明", "note")) if _text(row.get(key))]
         populated_fields.extend(f"当前{ELEMENT_LABELS[key]}说明" for key in ELEMENT_KEYS if _text(_dict(row.get("currentNotes")).get(key)))
         populated_fields.extend(f"目标{ELEMENT_LABELS[key]}" for key in ELEMENT_KEYS if _text(_dict(row.get("targets")).get(key)))
@@ -3419,6 +3594,23 @@ def _legacy_create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str
     }
 
 
+REPORT_SECTIONS = {
+    "executiveSummary": "评估概况", "keyFindings": "关键发现",
+    "managementRecommendations": "提升建议", "nextSteps": "下一步计划",
+}
+
+
+def missing_report_sections(narrative: dict[str, Any]) -> list[str]:
+    missing = []
+    for key in REPORT_SECTIONS:
+        value = narrative.get(key)
+        compact = re.sub(r"[\s\u200b\ufeff]+", "", value) if isinstance(value, str) else ""
+        if (not compact or compact == "待填写"
+                or re.search(r"[\[【]待填写(?:[:：][^\]】]*)?[\]】]", compact)):
+            missing.append(key)
+    return missing
+
+
 def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     """Create one immutable, self-contained assessment report from the backend result.
 
@@ -3433,7 +3625,7 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     score_entries = _list(payload.get("scoreEntries"))
     narrative = _dict(payload.get("narrative"))
     result = calculate_maturity_assessment(
-        {"project": project, "template": template, "scoreEntries": score_entries}
+        {"project": project, "template": template, "scoreEntries": score_entries, "strict": True}
     )
     if not result.get("ok"):
         return {
@@ -3491,6 +3683,12 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "summary": summary,
         }
+
+    missing = missing_report_sections(narrative)
+    if missing and (payload.get("formal") is True or payload.get("operation") in {"create", "update", "formal"}):
+        return {"ok": False, "formal": False, "dataState": "narrative_incomplete", "missingSections": missing,
+                "message": "正式报告尚缺" + "、".join(REPORT_SECTIONS[key] for key in missing) + "。请补齐或导出草稿。"}
+    is_formal = not missing and payload.get("operation") != "draft" and payload.get("formal") is not False
 
     def narrative_value(key: str, label: str) -> str:
         return _text(narrative.get(key)) or f"[待填写：{label}]"
@@ -3732,9 +3930,7 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
                 "reviewElements": deepcopy(_dict(entry.get("reviewElements"))),
                 "dimensionNotes": deepcopy(_dict(entry.get("dimensionNotes"))),
                 "targetElements": deepcopy(_entry_target_levels(entry)),
-                "targetDimensionNotes": deepcopy(
-                    _dict(entry.get("targetDimensionNotes")) if "targetDimensionNotes" in entry else {key: _text(entry.get("targetReason")) for key in ELEMENT_KEYS}
-                ),
+                "targetDimensionNotes": deepcopy(row["targetDimensionNotes"]),
             }
         )
 
@@ -3842,6 +4038,7 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
         "resultSnapshot": deepcopy(result),
     }
     snapshot_basis = deepcopy(report_model)
+    snapshot_basis["resultSnapshot"].pop("calculatedAt", None)
     snapshot_basis["improvementRoadmap"] = improvement_roadmap
     report_model_hash = _stable_hash(snapshot_basis, 32)
     snapshot_id = f"maturity-report-{report_model_hash[:20]}"
@@ -3949,7 +4146,7 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
         elif section_id == "improvement_roadmap":
             lines.append(md_table(["排名", "优先级", "L2 能力", "当前 / 目标", "差距", "改进行动", "负责人", "资源投入", "依赖事项", "状态"], [[item.get("rank"), item.get("priority"), f"{item.get('capabilityCode')} {item.get('capabilityName')}", f"{item.get('currentLevel')} → {item.get('targetLevel')}", item.get("gapIndex"), item.get("action") or "待明确", item.get("owner") or "待指定", item.get("resources") or "待评估", item.get("dependencies") or "无", item.get("status")] for item in _list(data)]))
         elif section_id == "score_appendix":
-            lines.append(md_table(["关注点 / 评估点", "类型 / 作用域", "组织", "流程", "工具", "数据", "当前", "目标", "达成率", "评估说明", "不适用说明", "证据等级", "证据摘要", "状态"], [[f"{item.get('focusCode')} {item.get('focusName')} / {item.get('serviceCode')} {item.get('serviceName')}", f"{item.get('itemType')} / {item.get('scopeCode')}", _dict(item.get("dimensionResults")).get("organization"), _dict(item.get("dimensionResults")).get("process"), _dict(item.get("dimensionResults")).get("tool"), _dict(item.get("dimensionResults")).get("data"), f"{item.get('currentLevel')} / {value_or_dash(item.get('currentIndex'))}", f"{item.get('targetLevel')} / {value_or_dash(item.get('targetIndex'))}", f"{value_or_dash(item.get('targetAchievementRate'))}%", item.get("targetReason") or item.get("note"), item.get("naReason"), item.get("evidenceLevel"), item.get("evidenceSummary"), item.get("status")] for item in _list(data)]))
+            lines.append(md_table(["关注点 / 评估点", "类型 / 作用域", "组织", "流程", "工具", "数据", "当前", "目标", "达成率", "适用性"], [[f"{item.get('focusCode')} {item.get('focusName')} / {item.get('serviceCode')} {item.get('serviceName')}", f"{item.get('itemType')} / {item.get('scopeCode')}", _dict(item.get("dimensionResults")).get("organization"), _dict(item.get("dimensionResults")).get("process"), _dict(item.get("dimensionResults")).get("tool"), _dict(item.get("dimensionResults")).get("data"), f"{item.get('currentLevel')} / {value_or_dash(item.get('currentIndex'))}", f"{item.get('targetLevel')} / {value_or_dash(item.get('targetIndex'))}", f"{value_or_dash(item.get('targetAchievementRate'))}%", "适用" if item.get("isApplicable") else "不适用"] for item in _list(data)]))
         elif section_id == "traceability":
             trace = _dict(data)
             trace_summary = _dict(trace.get("summary"))
@@ -3963,7 +4160,7 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             )
         return "\n".join(lines).rstrip()
 
-    report_notice = "正式评估报告；全部适用评估点已完成，评估结果已锁定。" if is_formal else f"草稿报告预览；仍有 {summary.get('notScoredCount')} 条适用项待完成，当前结果不是正式结论。"
+    report_notice = "正式评估报告。全部适用评估点已完成，评估结果已锁定。" if is_formal else "草稿报告预览。评估结果已锁定，报告文字待确认，仅供核对。"
     markdown = "\n\n".join(
         [
             f"# {project_name}｜评估报告",
@@ -4183,8 +4380,8 @@ def create_maturity_report_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             body = section_heading("07", "风险与改进登记册", "优先能力差距、建议行动、责任安排与推进状态")
             body += html_table(["排名", "优先级", "L2 能力", "当前 / 目标", "差距", "改进行动", "负责人", "资源", "依赖", "状态"], [[item.get("rank"), f"{item.get('priority')} / {item.get('priorityScore')}", f"{item.get('capabilityCode')} {item.get('capabilityName')}", f"{item.get('currentLevel')} / {item.get('targetLevel')}", item.get("gapIndex"), item.get("action") or "待明确", item.get("owner") or "待指定", item.get("resources") or "待评估", item.get("dependencies") or "无", item.get("status")] for item in _list(data)], "dense")
         elif section_id == "score_appendix":
-            body = section_heading("A6", "完整评分明细附录", "关注点、评估点、四维评分、证据与状态")
-            body += html_table(["关注点 / 评估点", "类型 / 作用域", "组织", "流程", "工具", "数据", "当前", "目标", "达成率", "评估说明", "不适用说明", "证据等级", "证据摘要", "状态"], [[f"{item.get('focusCode')} {item.get('focusName')} / {item.get('serviceCode')} {item.get('serviceName')}", f"{item.get('itemType')} / {item.get('scopeCode')}", _dict(item.get("dimensionResults")).get("organization"), _dict(item.get("dimensionResults")).get("process"), _dict(item.get("dimensionResults")).get("tool"), _dict(item.get("dimensionResults")).get("data"), f"{item.get('currentLevel')} / {value_or_dash(item.get('currentIndex'))}", f"{item.get('targetLevel')} / {value_or_dash(item.get('targetIndex'))}", f"{value_or_dash(item.get('targetAchievementRate'))}%", item.get("targetReason") or item.get("note"), item.get("naReason"), item.get("evidenceLevel"), item.get("evidenceSummary"), item.get("status")] for item in _list(data)], "dense appendix")
+            body = section_heading("A6", "完整评分明细附录", "关注点、评估点、四维评分与适用性")
+            body += html_table(["关注点 / 评估点", "类型 / 作用域", "组织", "流程", "工具", "数据", "当前", "目标", "达成率", "适用性"], [[f"{item.get('focusCode')} {item.get('focusName')} / {item.get('serviceCode')} {item.get('serviceName')}", f"{item.get('itemType')} / {item.get('scopeCode')}", _dict(item.get("dimensionResults")).get("organization"), _dict(item.get("dimensionResults")).get("process"), _dict(item.get("dimensionResults")).get("tool"), _dict(item.get("dimensionResults")).get("data"), f"{item.get('currentLevel')} / {value_or_dash(item.get('currentIndex'))}", f"{item.get('targetLevel')} / {value_or_dash(item.get('targetIndex'))}", f"{value_or_dash(item.get('targetAchievementRate'))}%", "适用" if item.get("isApplicable") else "不适用"] for item in _list(data)], "dense appendix")
         elif section_id == "traceability":
             trace_summary = _dict(_dict(data).get("summary"))
             body = section_heading("A7", "评估口径说明", "仅保留对管理决策有意义的范围与口径")
@@ -4302,12 +4499,19 @@ html{scroll-behavior:smooth}body{background:#e6ebf0;color:#183148;-webkit-font-s
 @media(max-width:820px){{main{{padding-top:0}}.report-page{{width:100%;min-height:0;margin:0;border:0;border-bottom:10px solid #e8edf1}}.report-masthead{{grid-template-columns:1fr;padding:24px}}.report-meta{{display:none}}.report-status,.page-content{{padding-left:22px;padding-right:22px}}.brief-masthead{{padding:22px;flex-direction:column}}.executive-grid,.scorecard-main,.scorecard-lower,.transition-panel,.metric-strip,.narrative-grid,.distribution-grid,.ranking-grid,.dimension-rankings,.evaluation,.method-note{{grid-template-columns:1fr}}.transition-panel{{gap:8px}}.transition-arrow{{transform:rotate(90deg)}}.transition-gap{{padding:10px;border-left:0;border-top:1px solid var(--line)}}.scorecard-main .capability-radar,.scorecard-lower>section+figure,.scorecard-lower>figure+section{{border-left:0;border-right:0;padding-left:0;padding-right:0}}.capability-radar{{border-left:0;border-right:0;padding-left:0;padding-right:0}}.report-footer{{position:static;margin:24px 22px 16px}}}}
 @page{{size:A4 landscape;margin:0}}@media print{{html{{background:#fff}}body{{font-size:10pt}}main{{padding:0}}.report-page{{width:297mm;min-height:210mm;margin:0;border:0;break-after:page;page-break-after:always;overflow:visible}}.report-page:last-child{{break-after:auto;page-break-after:auto}}.page-content{{padding:8mm 10mm 14mm}}.report-masthead{{padding:8mm 10mm}}.report-status{{padding:2.5mm 10mm}}.report-section{{break-inside:auto}}.section-heading,.maturity-comparison,.metric-strip,.radar-grid,.narrative-grid article,figure,table{{break-inside:avoid}}.table-wrap{{overflow:visible}}table.appendix{{min-width:0;font-size:6.6pt}}table.dense{{font-size:6.8pt}}.editable:hover{{background:transparent}}.report-footer{{left:10mm;right:10mm;bottom:4mm}}}}
 {executive_report_css}
-</style></head><body><main data-report-model='sapd-maturity-report-model-v2'>
+</style></head><body><main data-report-model='sapd-maturity-report-model-v3'>
 <article class="report-page page-one"><header class="brief-masthead"><div><p class="kicker">SAPD WIKI · MATURITY ASSESSMENT REPORT</p><h1>{h(project_name)}｜评估报告</h1><p class="meta">{report_meta}</p></div><span class="report-badge">{'正式评估报告' if is_formal else '草稿预览'}</span></header><div class="page-content">{render_sections('overall', 'radars')}</div><footer class="report-footer"><span>{report_footer}</span><span>第 1 页</span></footer></article>
 <article class="report-page page-two"><div class="page-content"><header class="page-intro"><div><span>MANAGEMENT JUDGEMENT</span><h2>管理层研判与改进安排</h2></div><p>人工填写内容与正式评估结果共同构成报告正文</p></header>{render_sections('narratives', 'improvement_roadmap')}</div><footer class="report-footer"><span>{report_footer}</span><span>第 2 页</span></footer></article>
 <article class="report-page page-three is-appendix"><div class="page-content"><header class="page-intro"><div><span>APPENDIX · PAGE THREE</span><h2>维度数据与完整评估附录</h2></div><p>各维度统计、能力结果、排名与评分明细</p></header>{render_sections('hierarchy_statistics', 'evaluation', 'dimension_rankings', 'capability_results', 'overall_rankings', 'score_appendix', 'traceability')}</div><footer class="report-footer"><span>{report_footer}</span><span>第 3 页 · 附录</span></footer></article>
 </main>{executive_report_script}</body></html>"""
 
+    if not is_formal:
+        snapshot_id = "草稿-" + snapshot_id
+        markdown = "> **草稿 · 仅供核对**\n\n" + markdown
+        html_report = html_report.replace("<title>", "<title>草稿 · ", 1).replace(
+            '<div class="page-content">', '<div class="page-content"><strong>草稿 · 仅供核对</strong>')
+    elif any(re.search(r"[\[【]\s*待填写\s*[:：]", body) for body in (html_report, markdown)):
+        return {"ok": False, "formal": False, "dataState": "narrative_incomplete", "message": "报告正文含待填写占位，不能正式生成。"}
     return {
         "ok": True,
         "dataState": "ready",

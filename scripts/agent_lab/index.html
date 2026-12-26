@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>协作任务 · SAPD Wiki 测试环境</title>
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <header><div class="wrap top"><a href="/">‹ 返回 SAPD Wiki</a><span>隔离测试环境</span></div></header>
+  <main class="wrap">
+    <h1>协作任务</h1>
+    <p>用合成材料演练起草与复核。两种方式均在本机运行。关闭测试服务后清除任务。</p>
+    <div class="grid">
+      <section>
+        <h2>1　选择协作方式</h2>
+        <label for="target">执行方</label>
+        <select id="target" disabled>
+          <option value="acp-local">ACP · 本机测试进程</option>
+          <option value="a2a-loopback">A2A · 本机模拟服务</option>
+        </select>
+        <h3>可用的示例证据</h3>
+        <div id="sources"></div>
+        <p id="sample">正在获取合成知识版本…</p>
+        <button id="create" disabled>预览任务</button>
+        <h3>本次任务</h3>
+        <div id="jobs"><p>还没有创建任务。</p></div>
+      </section>
+      <section>
+        <div class="top"><h2>2　核对材料与结果</h2><span id="state">待创建</span></div>
+        <p id="notice" role="status" aria-live="polite">核对接收方和证据后，点击确认才会执行。</p>
+        <div id="current"></div>
+        <div class="actions">
+          <button id="approve" hidden>确认并执行</button>
+          <button id="deny" class="secondary" hidden>拒绝本次权限请求并继续</button>
+          <button id="cancel" class="secondary" hidden>取消任务</button>
+          <button id="retry" class="secondary" hidden>重试原请求</button>
+          <button id="refresh" class="secondary" hidden>刷新状态</button>
+          <button id="review" class="secondary" hidden>预览复核任务</button>
+          <button id="accept" hidden>保留为草稿</button>
+          <button id="reject" class="secondary" hidden>退回</button>
+        </div>
+        <div id="history"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

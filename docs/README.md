@@ -2,7 +2,7 @@
 
 > 状态：`active / primary documentation index`
 >
-> 更新日期：2026-12-13
+> 更新日期：2026-12-26
 
 从场景进入，不按目录逐个阅读。历史文件只用于追溯，不能覆盖当前合同和代码。
 
@@ -28,13 +28,15 @@
 - [`task_plan.md`](../task_plan.md)：未完成主线和下一步
 - [`00-overview/project-vision.md`](00-overview/project-vision.md)：当前产品定位、业务版图和产品原则
 - [`00-overview/project-roadmap.md`](00-overview/project-roadmap.md)：面向用户的路线说明
+- [0.5.0 开发安排](../task_plan.md)　成熟度迁移演练、真实页面设计、协议隔离测试和数据副本修复
 - [0.4.3 四线实施方案](06-implementation/four-track-plan-0.4.3.md)　成熟度、MCP 与数据结构、Dashboard V7 独立原型、非成熟度业务与动线
-- [0.4.3 四组开发与隔离验收](06-implementation/four-group-acceptance-0.4.3.md)　现行 MCP、知识审批、工作区与 Issue、跨模块定位的改动、复验入口和未决事项
+- [0.4.3 首批开发与隔离验收](06-implementation/four-group-acceptance-0.4.3.md)　现行 MCP、知识审批、工作区与 Issue、跨模块定位的改动、复验入口和未决事项
+- 0.4.3 第二批　[成熟度工作区与 40 项用例](08-maturity/043-isolated-workspace-acceptance.md)、[全应用界面](../DESIGN.md)、[协议与协作样机](../tests/protocol_043/README.md)、[数据历史裁定与缺口](06-implementation/data-quality-audit-0.4.3.md)。跨组结果见[测试矩阵](07-governance/project-test-workflow-and-case-matrix.md)。
 - [`06-implementation/open-issues.md`](06-implementation/open-issues.md)　仍未关闭的问题
 
 ### 架构、API 和 MCP
 
-- [新版 MCP 与 Agent 协作实施方案](06-implementation/protocol-acp-rollout-0.4.3.md)　SDK 2.x、ACP、A2A、客户端验证、工作包及回退。含[可运行的合成验收样例](../spikes/protocol-acp-043/README.md)，当前为实施草案。
+- [新版 MCP 与 Agent 协作实施方案](06-implementation/protocol-acp-rollout-0.4.3.md)　SDK 2.x、ACP、A2A、客户端验证、工作包及回退。含[可运行的合成验收样例](../tests/protocol_043/README.md)，当前为实施草案。
 - [`01-architecture/architecture.md`](01-architecture/architecture.md)
 - [`01-architecture/api-field-contract.md`](01-architecture/api-field-contract.md)
 - [`01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md`](01-architecture/sapd-wiki-local-mcp-requirements-and-prd-v0.5.md)

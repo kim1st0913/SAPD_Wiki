@@ -44,6 +44,7 @@ from .projection_contract import (
     ProjectionManifestError,
     load_projection_identity,
 )
+from . import maturity_workspace
 from .maturity import (
     build_maturity_workspace,
     calculate_maturity_assessment,
@@ -119,7 +120,7 @@ USER_DB_PATH = DEFAULT_USER_DB_PATH
 USER_EXPORT_DIR = DEFAULT_USER_EXPORT_DIR
 USER_IMPORT_DIR = DEFAULT_USER_IMPORT_DIR
 APP_DATA_ROOT = DEFAULT_APP_DATA_ROOT
-APP_DISPLAY_VERSION = "0.4.3"
+APP_DISPLAY_VERSION = "0.5.0"
 USER_STATE_EPHEMERAL = False
 _EPHEMERAL_USER_DB_URI = ""
 _EPHEMERAL_USER_DB_KEEPER: sqlite3.Connection | None = None
@@ -699,6 +700,43 @@ def configure_runtime_paths(
         _BATCH1_PROJECTION_CACHE = None
 
 
+def _maturity_standard():
+    workspace = build_maturity_workspace(read_data_package("capability-workbench"), project_profile=maturity_workspace_project_profile())
+    if maturity_workspace.enabled() and (CONTENT_QUERY_DB_PATH.parent / "base-manifest.json").is_file():
+        knowledge_version = _runtime_projection_identity().knowledge_version
+        workspace["template"]["knowledgeSnapshotId"] = knowledge_version
+        workspace["dictionarySnapshot"]["knowledgeVersion"] = knowledge_version
+    return workspace
+
+
+def maturity_workspace_response():
+    standard = _maturity_standard()
+    return maturity_workspace.load(standard) if maturity_workspace.enabled() else standard
+
+
+def maturity_summary_response():
+    if not maturity_workspace.enabled():
+        return {"dataState": "summary_unavailable"}
+    with maturity_workspace.transaction(maturity_workspace.workspace_root()) as db:
+        return maturity_workspace.dashboard(db)
+
+
+def maturity_command(path, payload):
+    if not maturity_workspace.enabled():
+        return {"ok": False, "dataState": "not_configured", "message": "尚未启用独立成熟度测试工作区。"}
+    actions = {"calculate": "calculate", "score/import": "score_import", "score/export": "score_export",
+               "report": "report", "report/export": "history"}
+    route = path.removeprefix("/api/v1/maturity/")
+    if route == "template/validate":
+        return validate_maturity_template(payload.get("template") or payload)
+    if route == "template/import":
+        return import_maturity_template_exchange(payload)
+    if route == "template/export":
+        return export_maturity_template_exchange(payload)
+    args = payload if route == "project" else {**payload, "action": actions.get(route, "")}
+    return maturity_workspace.command(args, _maturity_standard)
+
+
 def maturity_workspace_project_profile() -> str:
     return "delivery" if RUNTIME_LABEL == "bundle" else "development"
 
@@ -1070,8 +1108,8 @@ def persist_maturity_report_artifact(report: dict[str, Any], payload: dict[str, 
 
 
 def create_and_persist_maturity_report(payload: dict[str, Any]) -> dict[str, Any]:
-    report = create_maturity_report_snapshot(payload)
-    if report.get("ok") is not True:
+    report = create_maturity_report_snapshot({**payload, "formal": payload.get("operation") != "draft"})
+    if report.get("ok") is not True or report.get("formal") is not True:
         return report
     return persist_maturity_report_artifact(report, payload)
 
@@ -4655,6 +4693,9 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        lab = getattr(getattr(self, "server", None), "sapd_agent_lab", None)
+        if lab is not None and lab(self):
+            return
         if parsed.path.startswith("/api/v1/"):
             if not self._require_api_host():
                 return
@@ -4687,6 +4728,9 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        lab = getattr(getattr(self, "server", None), "sapd_agent_lab", None)
+        if lab is not None and lab(self):
+            return
         if parsed.path.startswith("/api/v1/mcp/"):
             self._handle_mcp_control("POST", parsed.path)
             return
@@ -4694,6 +4738,7 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
             "/api/v1/user/favorites",
             "/api/v1/user/notes",
             "/api/v1/user/exports/markdown",
+            "/api/v1/maturity/project",
             "/api/v1/maturity/calculate",
             "/api/v1/maturity/template/validate",
             "/api/v1/maturity/report",
@@ -4716,6 +4761,8 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(create_envelope(upsert_user_favorite(payload)))
             elif parsed.path == "/api/v1/user/exports/markdown":
                 self._send_json(create_envelope(save_markdown_export(payload)))
+            elif parsed.path == "/api/v1/maturity/project" or (parsed.path.startswith("/api/v1/maturity/") and maturity_workspace.enabled()):
+                self._send_json(create_envelope(maturity_command(parsed.path, payload)))
             elif parsed.path == "/api/v1/maturity/calculate":
                 self._send_json(create_envelope(calculate_maturity_assessment(payload)))
             elif parsed.path == "/api/v1/maturity/template/validate":
@@ -5096,15 +5143,8 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
                     offset = 0
                 self._send_json(create_envelope(search_index_payload(query=(query.get("q") or [""])[0], limit=limit, offset=offset, category=(query.get("category") or [""])[0])))
                 return
-            if path == "/api/v1/maturity/workspace":
-                self._send_json(
-                    create_envelope(
-                        build_maturity_workspace(
-                            read_data_package("capability-workbench"),
-                            project_profile=maturity_workspace_project_profile(),
-                        )
-                    )
-                )
+            if path in {"/api/v1/maturity/workspace", "/api/v1/maturity/summary"}:
+                self._send_json(create_envelope(maturity_summary_response() if path.endswith("/summary") else maturity_workspace_response()))
                 return
             if path == "/api/v1/maturity/reports/artifact":
                 self._send_json(
@@ -5311,6 +5351,14 @@ def default_stable_web_mcp_runtime_root() -> Path:
 
 def serve(args: argparse.Namespace) -> None:
     validate_reserved_preview_runtime(args)
+    agent_lab_enabled = os.environ.get("SAPD_AGENT_JOB_LAB") == "1"
+    if agent_lab_enabled and (
+        not getattr(args, "ephemeral_user_state", False)
+        or int(args.port) == RESERVED_STABLE_PREVIEW_PORT
+        or str(args.host) != "127.0.0.1"
+        or getattr(args, "mcp_platform_integration", False)
+    ):
+        raise ValueError("The Agent lab requires an ephemeral loopback test service without platform integration")
     if not is_loopback_host(str(args.host)):
         raise ValueError("SAPD Wiki Web and MCP control services must bind to a loopback host")
     static_dir = resolve_project_path(args.static_dir)
@@ -5405,7 +5453,12 @@ def serve(args: argparse.Namespace) -> None:
             previous_signal_handlers.clear()
             break
     try:
-        server.serve_forever()
+        if agent_lab_enabled:
+            from .agent_lab import attach_isolated_lab
+            with attach_isolated_lab(server, server.sapd_session_token):
+                server.serve_forever()
+        else:
+            server.serve_forever()
     except KeyboardInterrupt:
         print("\nserver stopped")
     finally:

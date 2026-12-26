@@ -1,11 +1,13 @@
 {
-  "version": "frontend-p0-2-apple-shell-layout-2026-07-15.8",
+  "version": "frontend-p0-2-apple-shell-layout-0.4.3",
   "risk_ids": ["FE-R02", "FE-R03", "FE-R44", "FE-R45", "FE-R47"],
   "runtime_surface": "shared_frontend_web_and_macos_app",
   "viewport_case": {
     "width": 1440,
     "height": 1024,
-    "topbar_height": 56,
+    "topbar_height": 66,
+    "foundation_topbar_height": 56,
+    "dashboard_header_height": 83,
     "page_header_height": 96,
     "minimum_main_height": 650
   },

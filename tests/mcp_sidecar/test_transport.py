@@ -2,21 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import tempfile
 import unittest
-from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from mcp.shared.auth import OAuthClientInformationFull
 
-from sapd_wiki.local_mcp.auth import (
-    LocalOAuthProvider,
-    OAuthProviderConfig,
-    SCOPE,
-    pkce_challenge,
-)
-from sapd_wiki.local_mcp.control_store import ControlStore
 from sapd_wiki.local_mcp.transport import (
     PROTOCOL_VERSION,
     TransportContractMiddleware,
@@ -46,30 +35,51 @@ class FakeKnowledgeService:
         }
 
     def search_knowledge(self, **kwargs: object) -> dict[str, object]:
-        return self.result([{"display_name": kwargs["query"]}])
+        payload = self.result([{
+            "display_name": kwargs["query"], "canonical_ref": "fixture://search/1",
+            "object_type": "fixture", "status": "active",
+        }])
+        payload["data"]["total_count"] = 1
+        return payload
 
     def get_knowledge_object(self, **kwargs: object) -> dict[str, object]:
         return self.result([{"canonical_ref": kwargs["canonical_ref"]}])
 
     def get_related_knowledge(self, **kwargs: object) -> dict[str, object]:
-        if kwargs.get("view") != "business":
-            return self.result()
         payload = self.result()
+        if kwargs.get("view") != "business":
+            payload["data"].update(
+                projection="related_object", total_count=0, returned_count=0, coverage="full",
+                relation_summary={"relation_type_counts": [], "related_object_count": 0},
+                framework_summary=[],
+            )
+            return payload
+        relation = {"direction": "incoming", "relation_scope": "via_focus",
+                    "relation_type": "supports_focus"}
+        path = {**relation, "relation_ref": "fixture://relation/1", "relation_owner": "fixture",
+                "confidence": "exact", "via_focus_refs": [
+                    "fixture://focus/identity", "fixture://focus/authentication"]}
         payload["data"] = {
-            "projection": "business_objects",
+            "projection": "business_objects", "pagination_unit": "business_object",
+            "page_limit": 60, "coverage": "full",
+            "anchor": {"canonical_ref": "fixture://anchor", "object_type": "capability",
+                       "name": "锚点", "definition": "测试能力"},
+            "query_context": {"canonical_ref": "fixture://anchor", "knowledge_version": "knowledge-v1"},
             "items": [
                 {
                     "category": "安全服务",
                     "canonical_ref": "fixture://services/identity",
-                    "name": "身份管理服务",
+                    "name": "身份管理服务", "object_type": "security_technical_service", "code": "S1",
                     "relationship_path_count": 1,
                     "associations": [
                         {
+                            **relation, "paths": [path],
                             "focus_refs": ["fixture://focus/identity"],
                             "focus_codes": [],
                             "meaning": "经所列关注点支撑锚点",
                         },
                         {
+                            **relation, "paths": [path],
                             "focus_refs": ["fixture://focus/authentication"],
                             "focus_codes": [],
                             "meaning": "经所列关注点支撑锚点",
@@ -80,11 +90,13 @@ class FakeKnowledgeService:
             "definitions": [
                 {
                     "canonical_ref": "fixture://focus/identity",
+                    "object_type": "capability_focus", "definition": "合成关注点",
                     "code": "T-AS.IA-01",
                     "name": "身份生命周期管理",
                 },
                 {
                     "canonical_ref": "fixture://focus/authentication",
+                    "object_type": "capability_focus", "definition": "合成关注点",
                     "code": "T-AS.IA-02",
                     "name": "访问身份认证",
                 },
@@ -92,8 +104,11 @@ class FakeKnowledgeService:
             "total_count": 1,
             "returned_count": 1,
             "returned_path_count": 1,
-            "business_summary": {"business_object_count": 1},
-            "relation_summary": {"relation_type_counts": []},
+            "business_summary": {"business_object_count": 1, "relationship_path_count": 1,
+                                 "category_counts": [{"category": "安全服务", "object_count": 1,
+                                                      "relationship_path_count": 1}]},
+            "relation_summary": {"relation_type_counts": [{"relation_type": "supports_focus", "count": 1}],
+                                 "related_object_count": 1},
             "framework_summary": [],
         }
         return payload
@@ -153,89 +168,39 @@ class LargeDetailKnowledgeService(FakeKnowledgeService):
 
 class TransportTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(prefix="sapd-mcp-transport-")
-        self.store = ControlStore(
-            Path(self.temp.name) / "control.sqlite3",
-            verifier_key=b"k" * 32,
-        )
-        self.provider = LocalOAuthProvider(
-            self.store,
-            OAuthProviderConfig(
-                issuer_url="https://127.0.0.1:28775",
-                resource_url="https://127.0.0.1:28775/mcp",
-                instance_id="instance-1",
-                runtime_id="runtime-1",
-                policy_version="policy-v1",
-            ),
-            authorization_decider=lambda _request: True,
-        )
-        self.provider.register_pre_registered(
-            OAuthClientInformationFull(
-                client_id="client-a",
-                redirect_uris=["http://127.0.0.1/callback"],
-                token_endpoint_auth_method="none",
-                grant_types=["authorization_code", "refresh_token"],
-                response_types=["code"],
-                scope=SCOPE,
-            )
-        )
         self.app = build_transport_app(
-            provider=self.provider,
             service=FakeKnowledgeService(),
             canonical_host="127.0.0.1:28775",
-            canonical_origin="https://127.0.0.1:28775",
+            canonical_origin="http://127.0.0.1:28775",
         )
 
-    def tearDown(self) -> None:
-        self.store.close()
-        self.temp.cleanup()
-
-    async def token(self, client: httpx.AsyncClient) -> str:
-        verifier = "transport-verifier-" + ("v" * 48)
-        redirect = "http://127.0.0.1:49152/callback"
-        authorized = await client.get(
-            "/oauth/authorize",
-            params={
-                "client_id": "client-a",
-                "redirect_uri": redirect,
-                "response_type": "code",
-                "code_challenge": pkce_challenge(verifier),
-                "code_challenge_method": "S256",
-                "state": "state-1",
-                "scope": SCOPE,
-                "resource": "https://127.0.0.1:28775/mcp",
-            },
-        )
-        code = parse_qs(
-            urlsplit(authorized.headers["location"]).query
-        )["code"][0]
-        issued = await client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "authorization_code",
-                "client_id": "client-a",
-                "code": code,
-                "redirect_uri": redirect,
-                "code_verifier": verifier,
-                "resource": "https://127.0.0.1:28775/mcp",
-            },
-        )
-        self.assertEqual(issued.status_code, 200, issued.text)
-        return issued.json()["access_token"]
+    async def assert_retired_routes_absent(self, client: httpx.AsyncClient) -> None:
+        for method, path in (
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("GET", "/.well-known/oauth-protected-resource/mcp"),
+            ("GET", "/oauth/authorize"), ("POST", "/oauth/token"),
+            ("POST", "/oauth/register"), ("POST", "/oauth/revoke"),
+            ("POST", "/register"), ("POST", "/token"), ("GET", "/authorize"),
+        ):
+            with self.subTest(method=method, path=path):
+                response = await client.request(method, path)
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn("location", response.headers)
+                self.assertNotIn("www-authenticate", response.headers)
+                self.assertNotIn("access_token", response.text)
 
     async def exercise_profile(self) -> None:
         async with self.app.router.lifespan_context(self.app):
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(
                 transport=transport,
-                base_url="https://127.0.0.1:28775",
+                base_url="http://127.0.0.1:28775",
             ) as client:
-                access_token = await self.token(client)
+                await self.assert_retired_routes_absent(client)
                 headers = {
-                    "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                     "MCP-Protocol-Version": PROTOCOL_VERSION,
-                    "Origin": "https://127.0.0.1:28775",
+                    "Origin": "http://127.0.0.1:28775",
                 }
                 initialized = await client.post(
                     "/mcp",
@@ -410,7 +375,7 @@ class TransportTests(unittest.TestCase):
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(
                 transport=transport,
-                base_url="https://127.0.0.1:28775",
+                base_url="http://127.0.0.1:28775",
             ) as client:
                 payload = {
                     "jsonrpc": "2.0",
@@ -418,16 +383,22 @@ class TransportTests(unittest.TestCase):
                     "method": "tools/list",
                     "params": {},
                 }
-                unauthorized = await client.post(
+                anonymous = await client.post(
                     "/mcp",
                     headers={"Accept": "application/json"},
                     json=payload,
                 )
-                self.assertEqual(unauthorized.status_code, 401)
-                self.assertIn(
-                    "resource_metadata",
-                    unauthorized.headers["www-authenticate"],
+                self.assertEqual(anonymous.status_code, 200)
+                self.assertEqual(len(anonymous.json()["result"]["tools"]), 5)
+                self.assertNotIn("www-authenticate", anonymous.headers)
+                self.assertNotIn("set-cookie", anonymous.headers)
+                self.assertNotIn("mcp-session-id", anonymous.headers)
+                self.assertNotIn("resource_metadata", anonymous.text)
+                self.assertFalse(hasattr(self.app.state, "oauth_provider"))
+                oversized_headers = await client.post(
+                    "/mcp", headers={"X-Oversize": "x" * 8192}, json=payload
                 )
+                self.assertEqual(oversized_headers.status_code, 431)
                 wrong_host = await client.post(
                     "/mcp",
                     headers={
@@ -463,7 +434,9 @@ class TransportTests(unittest.TestCase):
                     },
                     json=payload,
                 )
-                self.assertEqual(compatible_protocol.status_code, 401)
+                self.assertEqual(compatible_protocol.status_code, 200)
+                self.assertEqual(compatible_protocol.json()["result"], anonymous.json()["result"])
+                self.assertNotIn("www-authenticate", compatible_protocol.headers)
                 too_large = await client.post(
                     "/mcp",
                     headers={"Accept": "application/json"},
@@ -477,16 +450,19 @@ class TransportTests(unittest.TestCase):
                 )
                 self.assertEqual(sse.status_code, 406)
 
-            insecure_transport = httpx.ASGITransport(app=self.app)
+            retired_transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(
-                transport=insecure_transport,
-                base_url="http://127.0.0.1:28775",
-            ) as insecure:
-                response = await insecure.get(
+                transport=retired_transport,
+                base_url="https://127.0.0.1:28775",
+            ) as retired:
+                response = await retired.get(
                     "/.well-known/oauth-authorization-server"
                 )
                 self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.json()["error"], "TLS_REQUIRED")
+                self.assertEqual(response.json()["error"], "LOOPBACK_HTTP_REQUIRED")
+                request = await retired.post("/mcp", json=payload)
+                self.assertEqual(request.status_code, 400)
+                self.assertEqual(request.json()["error"], "LOOPBACK_HTTP_REQUIRED")
 
     def test_host_origin_tls_protocol_and_limits_fail_closed(self) -> None:
         asyncio.run(self.exercise_security())
@@ -515,7 +491,7 @@ class TransportTests(unittest.TestCase):
         app = TransportContractMiddleware(
             oversized_app,
             canonical_host="127.0.0.1:28775",
-            canonical_origin="https://127.0.0.1:28775",
+            canonical_origin="http://127.0.0.1:28775",
         )
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(

@@ -159,7 +159,71 @@ def main() -> int:
     dimension_error = next((error for error in dimension_target_result["rowErrors"] if error.get("code") == "target_below_current"), {})
     require("组织与角色（当前 L4，目标 L3）" in dimension_error.get("message", ""), "score import must reject a same-dimension target regression even when the weighted target is not lower")
 
-    print(json.dumps({"result": "pass", "checks": 23, "rows": template["stats"]["scoreItems"]}, ensure_ascii=False))
+    # D4: order is a business relationship, including inside multi-line cells.
+    multi = copy.deepcopy(custom_template)
+    service_point = next(point for point in multi["scoreItems"] if point["itemType"] == "SERVICE")
+    service_mapping = next(row for row in multi["focusServiceMappings"] if row["id"] == service_point["sourceMappingId"])
+    second_scope = next(row for row in multi["scopes"] if row["code"] != service_point["scopeCode"])
+    extra = {**service_mapping, "scopeCode": second_scope["code"], "scopeName": second_scope["name"],
+             "id": "synthetic-mapping-second-scope", "sortOrder": 999}
+    multi["focusServiceMappings"].append(extra)
+    multi["scoreItems"].append({**service_point, "id": "synthetic-point-second-scope",
+                                 "sourceMappingId": extra["id"], "scopeCode": second_scope["code"],
+                                 "scopeName": second_scope["name"], "sortOrder": 999})
+    reference = next(row for row in multi["focusServiceMappings"] if row["serviceRole"] == "PLATFORM_EVIDENCE_REFERENCE")
+    reference_service = next(row for row in multi["services"] if row["id"] == reference["serviceId"])
+    reference_service["name"] = "服务；名称;内含分号"
+    extra_ref = {**reference, "id": "synthetic-reference", "scopeCode": "I-AP", "sortOrder": 999}
+    multi["focusServiceMappings"].append(extra_ref)
+    multi_export = export_maturity_template_exchange({"template": multi})
+    require(multi_export["ok"], str(multi_export.get("rowErrors")))
+    book = workbook(multi_export["package"])
+    sheet = book["评估模板"]
+    require(sheet.max_column == 26 and sheet["Z1"].value == "作用域", "visible scope must be the 26th column")
+    ref_row = next(index for index in range(3, sheet.max_row + 1) if "内含分号" in str(sheet.cell(index, 6).value))
+    names = sheet.cell(ref_row, 6).value
+    scopes = sheet.cell(ref_row, 26).value
+    require(names.splitlines() == [reference_service["name"]] * 2 and len(scopes.splitlines()) == 2, "paired reference rows")
+    def alter_pair(book, service_text, scope_text):
+        book["评估模板"].cell(ref_row, 6).value = service_text
+        book["评估模板"].cell(ref_row, 26).value = scope_text
+    common = mutate(multi_export["package"], lambda book: alter_pair(book, "\n" + names + "\n", "\n" + scopes + "\n"))
+    rebuilt = import_maturity_template_exchange({"exchange": common})
+    require(rebuilt["ok"] and rebuilt["template"]["stats"]["scoreItems"] == 186, "multi-scope reconstruction must preserve point grain")
+    require(sum(r["serviceRole"] == "PLATFORM_EVIDENCE_REFERENCE" for r in rebuilt["template"]["focusServiceMappings"]) == 7, "reference roles must not be scored")
+    for bad_names, bad_scopes in (("\n" + names, scopes), (names, scopes + "\n"),
+                                  (names.replace("\n", "\n\n"), scopes.replace("\n", "\n\n")),
+                                  (names, scopes.splitlines()[0] + "\n" + scopes.splitlines()[0])):
+        problem = mutate(multi_export["package"], lambda book: alter_pair(book, bad_names, bad_scopes))
+        errors = import_maturity_template_exchange({"exchange": problem})["rowErrors"]
+        require(any(e["row"] == ref_row and e.get("line") for e in errors), "ambiguous pair must report workbook row and cell line")
+    def old_sheet(book):
+        sheet = book["评估模板"]
+        sheet.unmerge_cells("Z1:Z2")
+        sheet.delete_cols(26)
+    old = mutate(score_export["package"], old_sheet)
+    require(import_maturity_score_exchange({"project": project, "template": template, "exchange": old})["ok"], "unique old paths work")
+    multi_scores = export_maturity_score_exchange({"project": project, "template": multi, "scoreEntries": scored_entries(multi)})
+    require(import_maturity_score_exchange({"project": project, "template": multi, "exchange": multi_scores["package"]})["ok"],
+            "26-column score round-trip must distinguish scopes")
+    ambiguous = import_maturity_score_exchange({"project": project, "template": multi, "exchange": mutate(multi_scores["package"], old_sheet)})
+    require(not ambiguous["ok"] and any(e["code"] == "scope_ambiguous" for e in ambiguous["rowErrors"]), "old paths must not guess scope by order")
+    old_structure = mutate(custom_export["package"], old_sheet)
+    require(not import_maturity_template_exchange({"exchange": old_structure})["ok"], "legacy structure needs explicit scope choice")
+    require(import_maturity_template_exchange({"exchange": old_structure, "confirmAllScopes": True})["ok"], "explicit ALL as new scope is supported")
+    no_l0 = copy.deepcopy(custom_template)
+    category = next(c for c in no_l0["categories"] if c.get("capabilityLevel") == "L1")
+    category["parentId"] = None
+    for c in no_l0["capabilities"]:
+        if c["categoryId"] == category["id"]:
+            c["topCategoryId"] = None
+    no_l0_package = export_maturity_template_exchange({"template": no_l0})
+    require(no_l0_package.get("ok"), "T branch with no L0 can be expressed")
+    restored = import_maturity_template_exchange({"exchange": no_l0_package["package"]})
+    require(restored["ok"] and not next(c for c in restored["template"]["categories"] if c["name"] == category["name"])["parentId"],
+            "blank L0 must not invent a grouping")
+    print(json.dumps({"result": "pass", "rows": template["stats"]["scoreItems"], "scopedRows": 186,
+                      "scopeAmbiguityCases": 4, "legacy": ["14", "25"], "current": 26}, ensure_ascii=False))
     return 0
 
 

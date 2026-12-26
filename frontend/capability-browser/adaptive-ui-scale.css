@@ -51,55 +51,42 @@
   max-height: 100%;
 }
 
-html[data-sapd-ui-layout="compact"] .app-shell.app-shell-integrated {
-  --app-sidebar-expanded-width: 76px;
-  --app-sidebar-collapsed-width: 76px;
-  --app-sidebar-width: 76px;
+/* 0.4.3 keeps the whole logical viewport for the active workspace.
+ * The off-canvas navigation uses the same labels and groups as desktop. */
+html[data-sapd-ui-layout="compact"] #app.app-shell-integrated {
+  --app-sidebar-width: 0px;
+  grid-template-columns: minmax(0, 1fr);
+  transition: none;
 }
 
-html[data-sapd-ui-layout="compact"] .app-shell-integrated .app-sidebar {
-  padding-inline: 0;
+html[data-sapd-ui-layout="compact"] #app .app-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(310px, calc(100vw - 42px));
+  z-index: 1002;
+  visibility: hidden;
+  background: linear-gradient(162deg, #e3f1fffa, #eef3f9fa 54%, #f2f6f9fa);
 }
 
-html[data-sapd-ui-layout="compact"] .app-shell-integrated :where(
-  .shell-sidebar-brand > div:not(.brand-mark),
-  .module-tabs.manifest-navigation .module-tab span:not(.nav-symbol),
-  .module-tabs.manifest-navigation .navigation-parent span:not(.nav-symbol),
-  .app-sidebar .module-tab small,
-  .app-sidebar .navigation-parent small,
-  .secondary-navigation,
-  .sidebar-status
-) {
-  display: none !important;
+html[data-sapd-ui-layout="compact"] #app.navigation-open .app-sidebar {
+  visibility: visible;
+  box-shadow: 8px 0 32px #15273c20;
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
 }
 
-html[data-sapd-ui-layout="compact"] .app-shell-integrated .shell-sidebar-brand {
-  grid-template-columns: 38px 30px;
-  justify-content: center;
-  gap: 8px;
-  padding-inline: 0;
+html[data-sapd-ui-layout="compact"] #app .shell-scrim:not([hidden]) {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  border: 0;
+  border-radius: 0;
+  background: #10243d40;
 }
 
-html[data-sapd-ui-layout="compact"] .app-shell-integrated .module-tabs.manifest-navigation {
-  justify-items: center;
-  padding-inline: 0;
-}
-
-html[data-sapd-ui-layout="compact"] .app-shell-integrated :where(
-  .module-tabs.manifest-navigation .module-tab,
-  .module-tabs.manifest-navigation .navigation-parent
-) {
-  width: 44px;
-  min-width: 44px;
-  max-width: 44px;
+html[data-sapd-ui-layout="compact"] #app .shell-nav-child {
   min-height: 44px;
-  height: 44px;
-  grid-template-columns: 1fr;
-  justify-items: center;
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  margin-inline: auto;
 }
 
 html[data-sapd-ui-layout="compact"] .app-shell-integrated :where(

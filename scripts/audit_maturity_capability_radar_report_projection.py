@@ -27,15 +27,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     workbench = json.loads((ROOT / "frontend/capability-browser/public/data/capability-workbench.json").read_text(encoding="utf-8"))
-    detail = copy.deepcopy(build_maturity_workspace(workbench)["projectDetails"]["demo-project-003"])
+    detail = copy.deepcopy(build_maturity_workspace(workbench)["projectDetails"]["demo-project-002"])
     focuses = {item["id"]: item for item in detail["template"]["focuses"]}
-    excluded_capability = detail["template"]["capabilities"][0]
+    excluded_capability = next(c for c in detail["template"]["capabilities"] if c["code"] == "T-OF.AT")
     excluded_items = {
         item["id"]
         for item in detail["template"]["scoreItems"]
         if item.get("capabilityId") == excluded_capability["id"]
         or focuses.get(item.get("focusId"), {}).get("capabilityId") == excluded_capability["id"]
     }
+    # The completed controlled seed already contains an all-N/A L2. Create a
+    # separate partially applicable L2 by marking one T-AS.AD point as N/A.
+    other = next(c for c in detail["template"]["capabilities"] if c["code"] == "T-AS.AD")
+    excluded_items.add(next(i["id"] for i in detail["template"]["scoreItems"] if i["capabilityId"] == other["id"]))
     for entry in detail["scoreEntries"]:
         if entry.get("scoreItemId") not in excluded_items:
             continue

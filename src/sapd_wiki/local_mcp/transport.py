@@ -47,7 +47,7 @@ REQUEST_TIMEOUT_SECONDS = 30
 _PKCE_VERIFIER = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 
 
-def _is_bounded_native_image_response(response_body: bytes) -> bool:
+def _is_bounded_native_image_response(response_body: bytes, *, wire_size: bool = False) -> bool:
     """Allow one small, explicit MCP image block above the text response cap."""
     if len(response_body) > MAX_NATIVE_IMAGE_RESPONSE_BYTES:
         return False
@@ -81,6 +81,12 @@ def _is_bounded_native_image_response(response_body: bytes) -> bool:
         return False
     if not 0 < len(decoded) <= MAX_NATIVE_VISUAL_BYTES:
         return False
+    if wire_size:
+        # Both SDK 2 serializers emit compact image blocks. Base64 is ASCII.
+        # Discount only this field and its comma, retaining every other wire
+        # byte (including the actual request id, whitespace and UTF-8 escapes).
+        remaining = len(response_body) - len(image_data) - len(b'"data":"",')
+        return 0 < remaining <= MAX_RESPONSE_BYTES
     image.pop("data")
     text_and_metadata = json.dumps(
         envelope,
@@ -124,6 +130,8 @@ async def _json_response(
 
 class TransportContractMiddleware:
     """Enforces the frozen stateless loopback HTTP profile before FastMCP."""
+
+    _measure_image_wire_bytes = False
 
     def __init__(
         self,
@@ -360,7 +368,9 @@ class TransportContractMiddleware:
             response_finished = True
             if response_hard_overflow or (
                 response_overflow
-                and not _is_bounded_native_image_response(bytes(response_body))
+                and not _is_bounded_native_image_response(
+                    bytes(response_body), wire_size=self._measure_image_wire_bytes
+                )
             ):
                 await _json_response(
                     scope,

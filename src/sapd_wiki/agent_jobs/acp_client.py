@@ -58,7 +58,8 @@ class _Wire:
     def request(self, request_id, method, params):
         self.send(id=request_id, method=method, params=params)
         response = self.read(10)
-        if (not response or response.get("id") != request_id or "method" in response
+        if (not response or type(response.get("id")) is not int or response["id"] != request_id
+                or "method" in response
                 or not isinstance(response.get("result"), dict)):
             raise ProtocolViolation()
         return response["result"]
@@ -75,6 +76,8 @@ class AcpClient:
         self.launches = self.denials = self.cancellations = 0
 
     def start(self, job, service, stopping):
+        if stopping.is_set():
+            return "cancelled", "NOT_DISPATCHED", None
         source = Path(__file__).with_name("_fixture_acp.py").read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(source).hexdigest() != PIN:
             return "failed", "ADAPTER_CHANGED", None
@@ -91,7 +94,8 @@ class AcpClient:
             wire = _Wire(child)
             try:
                 initial = wire.request(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-                if (initial.get("protocolVersion") != 1 or initial.get("authMethods") != []
+                if (type(initial.get("protocolVersion")) is not int or initial["protocolVersion"] != 1
+                        or initial.get("authMethods") != []
                         or initial.get("agentCapabilities") != {"loadSession": False}
                         or initial["agentInfo"]["name"] != "sapd-fixture"):
                     raise ProtocolViolation()
@@ -99,7 +103,7 @@ class AcpClient:
                 sid = wire.request(2, "session/new", {"cwd": cwd, "mcpServers": []})["sessionId"]
                 if not isinstance(sid, str) or not sid or len(sid) > 128:
                     raise ProtocolViolation()
-                if not service.authorized(job):
+                if not service.authorized(job) or stopping.is_set():
                     return "cancelled", "NOT_DISPATCHED", None
                 prompt = rfc8785.dumps(job["manifest"]["preview"]).decode()
                 wire.send(id=3, method="session/prompt", params={
@@ -147,7 +151,7 @@ class AcpClient:
             deadline = now + 60
             method = frame.get("method")
             if method is None:
-                if frame.get("id") != 3 or pending:
+                if type(frame.get("id")) is not int or frame["id"] != 3 or pending:
                     raise ProtocolViolation()
                 stop = frame["result"]["stopReason"]
                 if stop == "cancelled":
@@ -172,6 +176,10 @@ class AcpClient:
                     raise ProtocolViolation()
             elif method == "session/request_permission" and type(frame.get("id")) in (int, str):
                 rid = frame["id"]
+                ids = [o["optionId"] for o in params["options"]]
+                if (not all(isinstance(key, str) and key.strip() for key in ids)
+                        or len(ids) != len(set(ids))):
+                    raise ProtocolViolation()
                 choices = [o["optionId"] for o in params["options"] if o["kind"] == "reject_once"]
                 if cancelled:
                     wire.send(id=rid, result={"outcome": {"outcome": "cancelled"}})

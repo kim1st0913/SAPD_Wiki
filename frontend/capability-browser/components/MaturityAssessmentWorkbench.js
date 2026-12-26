@@ -551,7 +551,7 @@
     const prefix = "/workbench/maturity/";
     if (!normalized.startsWith(prefix)) return "";
     const projectId = decodeURIComponent(normalized.slice(prefix.length));
-    return projectId === LEGACY_PROJECT_ROUTE_ID ? "demo-project-001" : projectId;
+    return projectId === LEGACY_PROJECT_ROUTE_ID && !Object.prototype.hasOwnProperty.call(model.details, projectId) ? "demo-project-001" : projectId;
   }
 
   function projectTabStore() {
@@ -670,11 +670,13 @@
   // records stay in their original storage and are never promoted on load.
   const isolated = () => model.workspace?.persistence === "isolated_sqlite";
   const fixedOriginal = (detail) => Boolean(detail?.project?.fixedExample || CONTROLLED_DEMO_PROJECT_IDS.has(detail?.project?.id));
-  const immutable = (detail) => fixedOriginal(detail) || detail?.project?.status === "archived" || detail?.project?.snapshotMissing || detail?.project?.resumePending || detail?.project?.legacyLocked;
+  const archivedOriginal = (detail) => isolated() && Boolean(detail?.project?.browserArchive || detail?.project?.snapshotMissing);
+  const immutable = (detail) => archivedOriginal(detail) || fixedOriginal(detail) || detail?.project?.status === "archived" || detail?.project?.snapshotMissing || detail?.project?.resumePending || detail?.project?.legacyLocked;
   const canScore = (detail) => Boolean(detail?.project && !immutable(detail) && !detail.project.readOnly && !detail.project.templateWorkspace
     && ["scoring", "score_review"].includes(detail.project.status) && (!isolated() || detail.project.binding));
   const writes = new WeakMap();
   const originalRecords = new WeakMap();
+  let archiveRead = null;
   // Browser-local records have no revision counter. Compare only this
   // project's actual persisted representation, before hydration expands it.
   const localProjectVersions = new Map();
@@ -1288,7 +1290,17 @@
 
   function hydrateWorkspace(workspace) {
     if (workspace.persistence === "isolated_sqlite") {
-      model.details = Object.fromEntries(Object.entries(workspace.projectDetails || {}).map(([id, detail]) => [id, prepareDetail(detail)]));
+      archiveRead = null;
+      model.details = Object.fromEntries(Object.entries(workspace.projectDetails || {})
+        .filter(([id, detail]) => id && id === detail?.project?.id)
+        .map(([id, detail]) => {
+          const project = detail.project;
+          if (!project.browserArchive && !project.snapshotMissing) return [id, prepareDetail(detail)];
+          // Keep the archive as supplied. Never synthesize missing target
+          // dimensions or clear a stale indication while preparing the list.
+          const unavailable = project.snapshotMissing || detail.resultStale || project.resultStale;
+          return [id, { ...detail, project: { ...project, readOnly: true }, result: unavailable ? null : detail.result }];
+        }));
       return;
     }
     const localStore = safeStore();
@@ -1538,7 +1550,8 @@
 
   function activeDetail() {
     const id = activeProjectId();
-    return id ? model.details[id] || null : null;
+    const detail = id && Object.prototype.hasOwnProperty.call(model.details, id) ? model.details[id] : null;
+    return detail?.project?.id === id ? detail : null;
   }
 
   function detailList() {
@@ -1548,7 +1561,7 @@
   }
 
   function projectList() {
-    return detailList().filter((detail) => !detail.project.templateWorkspace);
+    return detailList().filter((detail) => !detail.project.templateWorkspace || archivedOriginal(detail));
   }
 
   function isControlledDemoProject(detail) {
@@ -1556,7 +1569,7 @@
   }
 
   function templateWorkspaceList() {
-    return detailList().filter((detail) => detail.project.templateWorkspace);
+    return detailList().filter((detail) => detail.project.templateWorkspace && !archivedOriginal(detail));
   }
 
   function dashboardSnapshot(limit = 3) {
@@ -1975,6 +1988,7 @@
     const records = [];
     if (baseTemplate?.id) records.push({ template: baseTemplate, source: "default", sourceProjectId: "", editDetailId: "", importedAt: "" });
     projectList().forEach((detail) => {
+      if (archivedOriginal(detail)) return;
       if (detail.template?.type !== "custom" || !detail.template?.id || detail.template.status !== "validated" || detail.project.temporaryTrial || detail.project.resumePending) return;
       records.push({ template: detail.template, source: "project", sourceProjectId: detail.project.id, editDetailId: detail.project.id, importedAt: detail.template.publishedAt || detail.project.updatedAt || "" });
     });
@@ -2270,8 +2284,8 @@
   }
 
   function projectPrimaryAction(project) {
+    if (project?.browserArchive || project?.snapshotMissing) return ["查看原记录", "overview"];
     if (project?.resumePending) return ["核对原版本", "overview"];
-    if (project?.snapshotMissing) return ["查看原记录", "overview"];
     const actions = {
       draft: ["继续设置", "overview"],
       template_configuring: ["继续配置", "template"],
@@ -2435,7 +2449,7 @@
                   const project = detail.project;
                   const summary = summaryOf(detail);
                   const completedItems = Math.max(0, Number(summary.applicableItemCount || 0) - Number(summary.notScoredCount || 0));
-                  const totalItems = Number(summary.applicableItemCount ?? activeTemplateData(detail.template).scoreItems.length ?? 0);
+                  const totalItems = Number(summary.applicableItemCount ?? (archivedOriginal(detail) ? list(detail.scoreEntries).length : activeTemplateData(detail.template).scoreItems.length));
                   const expanded = model.expandedProjectId === project.id;
                   const [primaryLabel, primaryTab] = projectPrimaryAction(project);
                   return `<tr class="maturity-v2-project-row maturity-v28-project-row ${expanded ? "is-expanded" : ""}" data-maturity-action="toggle-project-preview" data-project-id="${escapeHtml(project.id)}" tabindex="0" aria-label="${escapeHtml(project.name || "未命名项目")}，${escapeHtml(project.organization || "客户未填写")}，展开项目摘要" aria-expanded="${expanded}">
@@ -2746,26 +2760,150 @@
     }
   }
 
-  function renderOriginalRecord(detail) {
+  // A migrated projection is not the original. In particular, revision 1
+  // locates the browser archive and need not be the revision inside its JSON.
+  function currentArchive(read) {
+    return Boolean(read && read === archiveRead && read.root && read.root === model.root
+      && read.workspace === model.workspace && read.detail === activeDetail() && read.id === activeProjectId()
+      && read.revision === read.detail.project.revision && read.binding === read.detail.project.binding
+      && archivedOriginal(read.detail));
+  }
+
+  // Missing fields are common in browser 2.1 attachments. Check every
+  // explicit reference without deriving an identity from just the result hash.
+  function archiveReferencesMatch(detail, record, report = null) {
+    const model = report?.reportModel;
+    const projects = [detail.project, record?.project, model?.project];
+    const templates = [detail.template, record?.template];
+    const results = [detail.result, record?.result, model?.resultSnapshot];
+    const runs = results.map((result) => result?.calculationRun);
+    const summaries = results.map((result) => result?.summary);
+    const versions = [...runs, ...summaries, model?.resultVersion];
+    const claims = [...projects, ...templates, ...versions, ...results, report?.persistence];
+    const same = (...fields) => {
+      const values = fields.filter((value) => value != null && value !== "");
+      return values.every((value) => typeof value === "string" && value === values[0]);
+    };
+    // The 2.1 wizard stamped its own version on the project. The scoring
+    // algorithm is independently identified by the run, summary and report.
+    return same(...projects.map((p) => p?.id), ...summaries.map((s) => s?.id), ...claims.map((c) => c?.projectId))
+      && same(...templates.map((t) => t?.id), ...claims.map((c) => c?.templateId))
+      && same(...templates.map((t) => t?.type), ...projects.map((p) => p?.templateType))
+      && same(...templates.map((t) => t?.snapshotId), ...claims.map((c) => c?.templateSnapshotId))
+      && same(...claims.flatMap((c) => [c?.knowledgeSnapshotId, c?.knowledgeVersion, c?.knowledge_version]))
+      && same(detail.project.algorithmVersion, record?.project?.algorithmVersion)
+      && same(...versions.map((v) => v?.algorithmVersion))
+      && same(...runs.map((r) => r?.id), model?.resultVersion?.calculationRunId)
+      && same(...claims.map((c) => c?.inputHash))
+      && same(...claims.map((c) => c?.resultHash));
+  }
+
+  function readArchivedOriginal(detail) {
+    if (currentArchive(archiveRead)) return archiveRead;
+    const { id, revision, binding, browserArchive, templateSnapshotId } = detail.project;
+    const read = archiveRead = { id, revision, binding, detail, workspace: model.workspace, root: model.root };
+    read.pending = command(detail, "original_record").then(({ record }) => {
+      if (!currentArchive(read)) return;
+      const owner = record?.project;
+      if (!owner || owner.id !== id || owner.status !== detail.project.status
+          || owner.templateSnapshotId !== templateSnapshotId || !archiveReferencesMatch(detail, record)
+          || (!browserArchive && (owner.revision !== revision || owner.binding !== binding))) {
+        throw new Error("原记录与当前项目或版本不符，请重新载入后核对。");
+      }
+      read.record = record;
+    }).catch((error) => {
+      if (currentArchive(read)) read.error = error.message || "原记录读取失败。";
+    }).finally(() => { if (currentArchive(read)) render(); });
+    return read;
+  }
+
+  function archivedReport(read) {
+    const { project, report } = read.record || {};
+    if (!project || !reportExportReady(report) || !reportBelongsToProject(project, report)
+        || !archiveReferencesMatch(read.detail, read.record, report)
+        || (report.persistence?.reportId && report.persistence.reportId !== report.id)) return null;
+    return report;
+  }
+
+  async function archivedAction(detail, { maturityAction: action, format, artifactId }) {
+    const read = archiveRead;
+    if (action === "exit-legacy") {
+      archiveRead = null;
+      return model.navigate?.("/workbench/maturity");
+    }
+    if (!currentArchive(read) || read.detail !== detail) return;
+    if (action === "retry-original" && read.error) {
+      archiveRead = null;
+      return render();
+    }
+    if (action === "dismiss-feedback") { model.toast = ""; return render(); }
+    const file = safeFileName(detail.project.name);
+    if (action === "download-legacy" && read.record) {
+      return downloadBlob(JSON.stringify(read.record, null, 2), file + "-原记录.json", "application/json");
+    }
+    if (action === "original-report" && ["html", "markdown"].includes(format)) {
+      const report = archivedReport(read);
+      // Keep archived HTML out of the application's DOM and browsing context.
+      if (report) downloadBlob(report[format], file + "-原报告" + (format === "html" ? ".html" : ".md"), "application/octet-stream");
+    }
+    if (action !== "history" || !artifactId || detail.project.browserArchive) return;
+    const job = list(detail.reportHistory).find((row) => row.projectId === read.id && row.artifactId === artifactId);
+    if (!job) return;
+    try {
+      const report = await command(detail, "history", { artifactId });
+      if (!currentArchive(read)) return;
+      if (report.persistence?.artifactId !== artifactId || report.persistence.projectId !== read.id
+          || report.reportModel?.project?.id !== read.id || !report.formal || !reportExportReady(report)
+          || !archiveReferencesMatch({ project: { id: read.id } }, null, report)
+          || (job.reportId && report.id !== job.reportId)) throw new Error("无法核对原报告所属项目和版次。");
+      downloadBlob(report.html, file + "-历史报告.html", "application/octet-stream");
+    } catch (error) {
+      if (currentArchive(read)) showToast(error.message, "error");
+    }
+  }
+
+  function renderOriginalRecord(detail, read = null) {
     const { project, result } = detail;
-    const summary = result?.summary;
+    const original = read?.record;
+    const hasSnapshot = Boolean(project.templateSnapshotId) && !project.snapshotMissing && !original?.resultStale
+      && !original?.project?.resultStale && result?.ok && original?.result?.ok
+      && original.template?.snapshotId === project.templateSnapshotId
+      && result.calculationRun?.templateSnapshotId === project.templateSnapshotId
+      && result.calculationRun.inputHash && result.calculationRun.inputHash === original.result.calculationRun?.inputHash
+      && result.calculationRun.resultHash && result.calculationRun.resultHash === original.result.calculationRun?.resultHash;
+    const summary = read ? (hasSnapshot ? original.result.summary : null) : result?.summary;
+    const entries = list(original?.scoreEntries || detail.scoreEntries);
+    const report = read && archivedReport(read);
+    const history = read && !project.browserArchive ? list(detail.reportHistory)
+      .filter((job) => job.projectId === project.id && job.artifactId)
+      .map((job) => `<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="history" data-artifact-id="${escapeHtml(job.artifactId)}">历史第 ${escapeHtml(job.edition)} 版</button>`).join("") : "";
+    const items = new Map(list(hasSnapshot && detail.template?.scoreItems).map((item) => [item.id, item]));
     const levels = (values) => DIMENSIONS.map(([key, label]) => label + " " + (values?.[key] || "未填")).join(" · ");
-    const rows = list(detail.scoreEntries).map((entry, i) => {
+    const rows = entries.map((entry, i) => {
+      const item = items.get(entry.scoreItemId);
+      const criteria = list(item?.assessmentRubricEntries || item?.rubricEntries).map((row) =>
+        `<p>${escapeHtml(DIMENSIONS.find(([key]) => key === row.dimensionCode)?.[1] || "")} ${escapeHtml(row.level)}　${escapeHtml(row.criteria)}</p>`).join("");
       const notes = [entry.note, entry.naReason, entry.evidenceSummary, entry.evidenceReference, entry.targetReason,
         ...Object.values(entry.dimensionNotes || {}), ...Object.values(entry.targetDimensionNotes || {})].filter(Boolean);
-      return `<details><summary>第 ${i + 1} 项${entry.isApplicable === false ? " · 不适用" : ""}</summary>
+      return `<details${read && entries.length === 1 ? " open" : ""}><summary>第 ${i + 1} 项${entry.isApplicable === false ? " · 不适用" : ""}</summary>
         <p>现状　${escapeHtml(levels(entry.elements))}</p><p>目标　${escapeHtml(entry.targetElements ? levels(entry.targetElements) : entry.targetLevel || "未填")}</p>
-        ${notes.length ? `<p>已填说明与证据　${escapeHtml(notes.join(" · "))}</p>` : ""}</details>`;
+        ${notes.length ? `<p>已填说明与证据　${escapeHtml(notes.join(" · "))}</p>` : ""}
+        ${criteria ? `<details><summary>原评分判据</summary>${criteria}</details>` : ""}</details>`;
     }).join("");
     return `<section class="maturity-v1-page maturity-v43-resume" aria-label="原评估记录"><article>
       <header><h2>${escapeHtml(project.name)}</h2><div class="maturity-v1-toolbar">
         <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="exit-legacy">返回项目列表</button>
-        <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="download-legacy">导出原记录</button></div></header>
-      ${renderFeedback()}<p role="alert">原评估快照不完整，仅可查看和导出已有记录。请找回原快照后再继续。</p>
+        ${read && !original ? (read.error ? '<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="retry-original">重新读取原件</button>' : '<span role="status">正在核对原件…</span>')
+          : '<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="download-legacy">导出原记录</button>'}</div></header>
+      ${renderFeedback()}${read && !original && !read.error ? "" : `<p role="alert">${escapeHtml(read?.error || project.migrationDiagnostic ||
+        (project.browserArchive ? "浏览器原记录只读，仅可查看和导出原件。" : "原评估快照不完整，仅可查看和导出已有记录。"))}</p>`}
       <p>${escapeHtml([project.organization, project.industry, project.companySize, project.templateName, PROJECT_STATUS_NAMES[project.status]].filter(Boolean).join(" · "))} · 只读</p>
       <p>负责人　${escapeHtml(project.owner || "未填写")}　评估人员　${escapeHtml(list(project.assessors).join("、") || "未填写")}</p>
       ${summary ? `<p>原记录现状　${escapeHtml(summary.currentLevel || "—")}　指数 ${escapeHtml(summary.currentIndex ?? "—")}　目标 ${escapeHtml(summary.targetLevel || "—")}</p>` : ""}
-      ${originalReportActions(detail)}<h3>原评分记录 · ${list(detail.scoreEntries).length} 项</h3>
+      ${original?.project.note ? `<p>原项目备注　${escapeHtml(original.project.note)}</p>` : ""}
+      ${read ? (report ? originalReportActions(original) : "") : originalReportActions(detail)}
+      ${history ? `<div class="maturity-v1-toolbar">${history}</div>` : ""}
+      <h3>原评分记录 · ${entries.length} 项</h3>
       ${rows ? `<div class="maturity-v43-differences" tabindex="0" aria-label="逐项查看原评分">${rows}</div>` : ""}
     </article></section>`;
   }
@@ -7383,7 +7521,7 @@
     }
     const scoringStatus = detail && model.activeTab === "scoring" ? model.root.querySelector(".maturity-v3-page-status") || slot.querySelector(".maturity-v3-page-status") : null;
     slot.replaceChildren();
-    if (!detail || detail.project.resumePending || detail.project.snapshotMissing) {
+    if (!detail || detail.project.resumePending || detail.project.snapshotMissing || archivedOriginal(detail)) {
       slot.hidden = true;
       return;
     } else if (detail.project.templateWorkspace) {
@@ -7453,6 +7591,11 @@
       return;
     }
     const detail = activeDetail();
+    if (archivedOriginal(detail)) {
+      model.root.innerHTML = renderOriginalRecord(detail, readArchivedOriginal(detail));
+      syncMaturityShellHeader(detail);
+      return;
+    }
     if (isolated() && detail?.project.resumePending) {
       model.root.innerHTML = renderLegacyAssessment(detail);
       syncMaturityShellHeader(detail);
@@ -10892,6 +11035,8 @@
       return;
     }
     const actionTarget = event.target.closest("[data-maturity-action]");
+    const selected = activeDetail();
+    if (archivedOriginal(selected)) return archivedAction(selected, actionTarget?.dataset || {});
     const tabTarget = event.target.closest("[data-maturity-tab]");
     const leavesBatch = tabTarget || ["select-capability", "select-score-l0", "select-score-l1", "select-focus",
       "select-score-item", "open-project-object-result", "trigger-score-import", "complete-assessment",
@@ -11149,7 +11294,7 @@
     if (action === "toggle-project-preview") { model.expandedProjectId = model.expandedProjectId === actionTarget.dataset.projectId ? "" : actionTarget.dataset.projectId; render(); }
     if (action === "open-project-tab") {
       const targetDetail = model.details[actionTarget.dataset.projectId];
-      if (targetDetail?.project.status === "draft") return openCreateWizard(targetDetail);
+      if (targetDetail?.project.status === "draft" && !archivedOriginal(targetDetail)) return openCreateWizard(targetDetail);
       model.activeTab = actionTarget.dataset.projectTab || "overview";
       rememberProjectTab(model.activeTab, actionTarget.dataset.projectId || "");
       model.navigate?.(`/workbench/maturity/${encodeURIComponent(actionTarget.dataset.projectId || "")}`);
@@ -11802,6 +11947,7 @@
 
   function handleChange(event) {
     const detail = activeDetail();
+    if (archivedOriginal(detail)) return;
     if (immutable(detail) && event.target.matches("[data-maturity-l2-uniform-mode],[data-maturity-roadmap-field],[data-maturity-score-file]")) return;
     if (event.target.matches("[data-maturity-report-field], [data-maturity-report-v2-field], [data-maturity-roadmap-field]")) {
       flushScheduledDetailPersistence();
@@ -12101,6 +12247,7 @@
   }
 
   function handleInput(event) {
+    if (archivedOriginal(activeDetail())) return;
     if (immutable(activeDetail()) && event.target.matches("[data-maturity-report-field],[data-maturity-report-v2-field],[data-maturity-report-v2-preview-field],[data-maturity-roadmap-field],[data-maturity-l2-dimension-note]")) return;
     if (event.target.matches("[data-maturity-l2-dimension-note]")) {
       const detail = activeDetail();
@@ -12898,6 +13045,7 @@
   }
 
   function handleKeydown(event) {
+    if (archivedOriginal(activeDetail())) return;
     if (model.templateMouseDrag?.active && event.key === "Escape") {
       event.preventDefault();
       model.templateMouseDrag.cancel?.();
@@ -13149,6 +13297,7 @@
   }
 
   function unmount() {
+    archiveRead = null;
     const activeTemplateDrag = model.templateMouseDrag;
     model.templateMouseDrag = null;
     activeTemplateDrag?.cancel?.();
@@ -13187,6 +13336,7 @@
         model.toastRoute = "";
       }
       if (nextRoute !== model.route) {
+        archiveRead = null;
         flushScheduledDetailPersistence();
         model.selectedCapabilityId = model.selectedFocusId = model.selectedScoreItemId = "";
         model.selectedScoreViewLevel = model.selectedScoreViewId = "";

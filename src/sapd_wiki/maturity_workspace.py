@@ -1,4 +1,4 @@
-"""Opt-in, isolated maturity workspace. No production database or migration."""
+"""Opt-in maturity workspaces. No default production storage."""
 from __future__ import annotations
 
 import json
@@ -23,20 +23,39 @@ LABELS = {**m.PROJECT_STATUS_LABELS, "template_ready": "模板已保存", "templ
           "draft": "建项草稿", "score_review": "评分检查", "archived": "已归档"}
 SEEDS = {"demo-project-001", "demo-project-002"}
 DATABASE = "maturity-test-v1.sqlite3"
+CANDIDATE_ENV = "SAPD_MATURITY_CANDIDATE_DIR"
 
 
 def enabled() -> bool:
-    return bool(os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip())
+    return any(os.environ.get(key, "").strip() for key in ("SAPD_MATURITY_WORKSPACE_DIR", CANDIDATE_ENV))
+
+
+def protected_upgrade_path(root, *, allow_restored=False):
+    for part in (root, *root.parents):
+        if part.name.startswith(".maturity-v2-"):
+            return True
+        if part.name in {"backup", "candidate", "restored"} or part.name.startswith(".partial-"):
+            if any(part.parent.glob(".maturity-v2-*")):
+                return not (allow_restored and part == root and part.name == "restored"
+                            and (root / DATABASE).is_file())
+    return False
 
 
 def workspace_root() -> Path:
     configured = os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip()
+    candidate = os.environ.get(CANDIDATE_ENV, "").strip()
+    if candidate:
+        from .maturity_upgrade import candidate_root
+        require(not configured, "请只选择一个成熟度工作区，不能混用原版和升级候选。")
+        return candidate_root(Path(candidate))
     if not configured:
         raise ValueError("尚未启用成熟度隔离工作区。")
     root = Path(configured)
     if not root.is_absolute() or root.is_symlink() or (root / DATABASE).is_symlink():
         raise ValueError("成熟度隔离工作区需要独立的绝对目录，不允许使用符号链接。")
     root = root.resolve()
+    # Never let the legacy switch initialize a partial run or mutate a sealed backup.
+    require(not protected_upgrade_path(root, allow_restored=True), "升级副本只能从已回退的工作区打开。")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not (root / DATABASE).exists() and any(root.iterdir()):
         raise ValueError("请指定空的隔离目录或已有的成熟度测试工作区。")
@@ -68,20 +87,31 @@ def require(ok, message):
         raise ValueError(message)
 
 
+WORKSPACE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS objects(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, rev INTEGER, body BLOB NOT NULL, summary TEXT);
+    CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, body BLOB NOT NULL, PRIMARY KEY(id,rev));
+    CREATE TABLE IF NOT EXISTS requests(key TEXT PRIMARY KEY, fingerprint TEXT, receipt BLOB);
+    CREATE TABLE IF NOT EXISTS reports(id TEXT, edition INTEGER, fingerprint TEXT, job BLOB,
+      PRIMARY KEY(id,edition));
+    CREATE TABLE IF NOT EXISTS exports(hash TEXT, id TEXT, binding TEXT, PRIMARY KEY(hash,id,binding));
+    CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY, reason TEXT);
+"""
+
+
 @contextmanager
 def transaction(root):
+    candidate = os.environ.get(CANDIDATE_ENV, "").strip()
+    if candidate:
+        from .maturity_upgrade import candidate_transaction
+        require(not os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip(), "工作区开关冲突。")
+        with candidate_transaction(Path(candidate), root) as db:
+            yield db
+        return
+    require(not protected_upgrade_path(root.resolve(), allow_restored=True), "禁止直接打开升级备份或未完成的副本。")
     db = sqlite3.connect(root / DATABASE, timeout=20)
     try:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS objects(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, rev INTEGER, body BLOB NOT NULL, summary TEXT);
-            CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, body BLOB NOT NULL, PRIMARY KEY(id,rev));
-            CREATE TABLE IF NOT EXISTS requests(key TEXT PRIMARY KEY, fingerprint TEXT, receipt BLOB);
-            CREATE TABLE IF NOT EXISTS reports(id TEXT, edition INTEGER, fingerprint TEXT, job BLOB,
-              PRIMARY KEY(id,edition));
-            CREATE TABLE IF NOT EXISTS exports(hash TEXT, id TEXT, binding TEXT, PRIMARY KEY(hash,id,binding));
-            CREATE TABLE IF NOT EXISTS retired(id TEXT PRIMARY KEY, reason TEXT);
-        """)
+        db.executescript(WORKSPACE_SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         yield db
         db.commit()
@@ -91,10 +121,12 @@ def transaction(root):
 
 def overview(detail):
     p = detail["project"]
-    summary = (detail.get("result") or {}).get("summary", {})
+    result = detail.get("result") or {}
+    unavailable = p.get("snapshotMissing") or detail.get("resultStale") or p.get("resultStale")
+    summary = {} if unavailable else result.get("summary") or {}
     count = summary.get("scoreItemCount", len(detail.get("scoreEntries", [])))
     applicable = summary.get("applicableItemCount", count)
-    ready = bool(summary.get("statisticsReady") and p["status"] in LOCKED)
+    ready = bool(result.get("ok") is True and summary.get("statisticsReady") and p["status"] in LOCKED)
     return {**{k: p.get(k, "") for k in ("id", "name", "organization", "owner", "status", "statusLabel", "updatedAt",
                                            "templateWorkspace", "temporaryTrial", "previousProjectId", "deleted")},
             "customerName": p.get("organization", ""), "completionRate": summary.get("completionRate", 0),
@@ -106,6 +138,11 @@ def overview(detail):
 
 def dashboard(db):
     rows = [json.loads(row[0]) for row in db.execute("SELECT summary FROM records ORDER BY id")]
+    if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        held = {pid for pid, in db.execute("SELECT id FROM records JOIN migration_holds USING (id, rev)")}
+        for row in rows:
+            if row["id"] in held:
+                row.update(resultReady=False, currentLevel="", currentIndex=None)
     rows = [r for r in rows if not (r["templateWorkspace"] or r["temporaryTrial"] or r["deleted"] or r["id"] in SEEDS)]
     rows.sort(key=lambda row: row["updatedAt"], reverse=True)
     active = [r for r in rows if r["status"] in ACTIVE | {"draft", "template_configuring"}]
@@ -178,12 +215,18 @@ def _read(db, pid, rev=None):
             d["project"].update(readOnly=True, snapshotMissing=True)
         else:
             d["template"].update(unpack(data[0]))
+    if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+        hold = db.execute("SELECT reason FROM migration_holds WHERE id=? AND rev=?",
+                          (pid, d["project"]["revision"])).fetchone()
+        if hold:
+            d["project"].update(readOnly=True, snapshotMissing=True, migrationDiagnostic=hold[0])
     return d
 
 
 def _check(d, args):
     p = d["project"]
     require(not p.get("deleted"), "原项目已删除。")
+    require(not p.get("browserArchive"), "浏览器旧记录仅可查看原件。")
     require(not p.get("snapshotMissing"), "原评估依据缺失，请找回原快照。当前记录只读。")
     require(args.get("revision") == p["revision"], "项目已在另一处修改，当前输入已保留。请重新载入并核对。")
     if p.get("binding"):
@@ -334,7 +377,7 @@ def _validate_source(db, source, base, *, adjust=False):
     if pid:
         d = _read(db, pid)
         p, t = d["project"], d["template"]
-        require(not (_unbound_assessment(d) or p.get("deleted") or p.get("snapshotMissing") or p.get("temporaryTrial")) and _available(db, p),
+        require(not (_unbound_assessment(d) or p.get("deleted") or p.get("snapshotMissing") or p.get("browserArchive") or p.get("temporaryTrial")) and _available(db, p),
                 "所选来源已删除、停用或待找回，请重新选择。")
         require((t["status"] == "validated" and p.get("versionId")) or
                 (adjust and p.get("templateWorkspace") and t["status"] == "draft"), "来源尚未校验，不能直接评估。")
@@ -565,7 +608,8 @@ def _complete(d):
 
 def _comparison(d, previous):
     p, pp = d["project"], previous["project"]
-    if p.get("organization") != pp.get("organization") or not previous.get("result") or pp.get("snapshotMissing"):
+    if (p.get("organization") != pp.get("organization") or not previous.get("result")
+            or pp.get("snapshotMissing") or pp.get("browserArchive") or not pp.get("semantics")):
         return {"label": "不可比或待核", "reason": "评估对象不同或原评估结果、依据不足。", "rows": []}
     if p["status"] not in LOCKED or pp["status"] not in LOCKED:
         return {"label": "待核", "reason": "请在完成评估后比较。", "rows": []}
@@ -616,12 +660,13 @@ def _report_basis(d):
 
 def _report_read(root, job):
     key = job["artifactId"]
+    require(re.fullmatch(r"maturity-report-[0-9a-f]{64}", key), "报告标识无效。")
     folder = root / key
     require(not folder.is_symlink() and folder.is_dir(), "找不到原报告文件，请找回原件。")
     raw = {}
     for ext in ("html", "md", "json"):
         path = folder / ("report." + ext)
-        require(not path.is_symlink() and path.is_file(), "报告文件不全，请找回原件。")
+        require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1, "报告文件不全，请找回原件。")
         raw[ext] = path.read_text(encoding="utf-8")
     require(digest(raw) == job.get("fileHash"), "原报告内容已变化，请核对文件。")
     report = json.loads(raw["json"])
@@ -640,7 +685,8 @@ def _publish_job(db, job):
 def _recover_confirmed(db, root, d):
     """Finish an interrupted receipt only when all files match the persisted manifest."""
     p = d["project"]
-    if p.get("snapshotMissing") or p.get("deleted") or p.get("temporaryTrial") or p["status"] == "archived":
+    if (not p.get("binding") or p.get("snapshotMissing") or p.get("deleted")
+            or p.get("temporaryTrial") or p["status"] == "archived"):
         return
     pending = [job for job in _reports(db, p["id"]) if job["state"] == "pending"]
     if not pending:
@@ -746,13 +792,19 @@ def _report(db, root, d, args):
 
 def _present(db, root, d):
     p = d["project"]
+    if p.get("snapshotMissing") or d.get("resultStale") or p.get("resultStale"):
+        d.update(result=None, resultStale=True)
     if _unbound_assessment(d):
         p.update(resumePending=True, statusLabel="待核对原版本", readOnly=True)
-        d["available"] = False
+        d.update(result=None, resultStale=True, available=False)
         return d
     if p["status"] in LOCKED and not p.get("binding"):
         p.update(readOnly=True, legacyLocked=True)
-    if p.get("snapshotMissing") or p["status"] == "draft":
+    if p.get("snapshotMissing") or p.get("browserArchive"):
+        d["available"] = False
+        d["reportHistory"] = [job for job in _reports(db, p["id"]) if job["state"] == "ready"]
+        return d
+    if p["status"] == "draft":
         return d
     if p.get("binding"):
         cards = {}
@@ -800,6 +852,8 @@ def load(workspace):
                 workspace["projectDetails"][pid] = _present(db, root, d)
         workspace.update(persistence="isolated_sqlite", notice="成熟度测试工作区独立保存。不会迁入或修改正式用户数据。",
                          standardSource=reference(workspace["template"], {}), summary=dashboard(db))
+        if os.environ.get(CANDIDATE_ENV, "").strip():
+            workspace.update(storageVersion=2, notice="成熟度升级演练副本。原件和备份不随候选修改。")
         workspace["projects"] = [d["project"] for d in workspace["projectDetails"].values()
                                  if not d["project"].get("templateWorkspace")]
     return workspace
@@ -988,10 +1042,20 @@ def _execute(db, root, args, standard):
         d = _read(db, args["id"])
         p = d["project"]
         if kind == "original_record":
-            require(_unbound_assessment(d) and not p.get("deleted") and p["revision"] == args.get("revision"),
+            require((_unbound_assessment(d) or p.get("snapshotMissing") or p.get("browserArchive"))
+                    and not p.get("deleted") and p["revision"] == args.get("revision")
+                    and p.get("binding") == args.get("binding"),
                     "原项目状态已变化，请重新加载。")
+            if p.get("browserArchive"):
+                original = db.execute("SELECT body FROM browser_originals WHERE id=?", (p["id"],)).fetchone()
+                require(original, "缺少浏览器原件。")
+                return {"ok": True, "record": unpack(original[0])}
             return {"ok": True, "record": d}
-        _check(d, args)
+        if kind == "history" and p.get("snapshotMissing"):
+            require(not p.get("deleted") and p["revision"] == args.get("revision")
+                    and p.get("binding") == args.get("binding"), "请先核对原报告所属项目版本。")
+        else:
+            _check(d, args)
         require(not _unbound_assessment(d) or kind == "resume", "旧评估尚未绑定，请先核对原版本并续评。")
         require(p.get("binding") or p["status"] not in LOCKED or kind == "history", "旧版锁定评估仅可查看历史。")
         if kind == "history":
@@ -1031,6 +1095,6 @@ def command(args, standard):
         root = workspace_root()
         with transaction(root) as db:
             return _execute(db, root, args, standard)
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error, zlib.error) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "保存未完成，请核对工作区可写性、项目和版本后重试。"
         return {"ok": False, "dataState": "rejected", "message": message}

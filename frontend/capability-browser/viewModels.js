@@ -2552,60 +2552,59 @@
     );
   }
 
+  function gartnerRoleProjection(item) {
+    // Only the reviewed API collection is covered by its decision. Legacy
+    // candidate aliases must never be combined with the confirmed set.
+    const links = list(item?.candidate_work_functions);
+    const confirmed = item?.review_status === "已确认"
+      && item.confidence_or_rule === "user_confirmed"
+      && item.candidate_quality === "user_confirmed_mapping"
+      && links.length > 0 && item.candidate_count === links.length
+      && links.every((link) => link?.type === "work_function" && link.status === "已确认"
+        && [link.id, link.code, link.title].every((value) => text(value).trim()))
+      && new Set(links.map((link) => link.id)).size === links.length;
+    return {
+      status: confirmed ? "已确认" : "待复核",
+      functions: confirmed ? links.map((link) => compactEntity(link)) : gartnerCandidateFunctions(item),
+    };
+  }
+
   function buildStandardRoleReferenceViewModel({ management, search }) {
     const query = normalizeSearch(search);
-    const standardPairs = list(management?.gbt_42446_references).map((item, index) => {
-        const row = compactStandardRoleReferenceRow(item, index, "standard");
-        const linked = linkedRowsForGbtReference(management, item);
-        return {
-          item,
-          row: {
-          ...row,
-          linkedSecurityFunctions: linked.linkedSecurityFunctions,
-          linkedProcesses: linked.linkedProcesses,
-          mappingStatus: linked.linkedSecurityFunctions.length || linked.linkedProcesses.length ? "待复核" : "待确认",
-          status: linked.linkedSecurityFunctions.length || linked.linkedProcesses.length ? "待复核" : row.status,
-          },
-        };
-      });
-    const standardRows = standardPairs
-      .map(({ row }) => row)
-      .filter((row) =>
-        includesSearch(
-          query,
-          row.title,
-          row.category,
-          row.description,
-          ...row.linkedSecurityFunctions.map(titleOf),
-          ...row.linkedProcesses.map(titleOf),
-        ),
-      );
-    const rolePairs = list(management?.gartner_roles).map((item, index) => {
-        const candidates = gartnerCandidateFunctions(item);
-        return {
-          item,
-          row: {
-          ...compactStandardRoleReferenceRow(item, index, "role"),
-          candidateSecurityFunctions: candidates,
-          matchEvidence: businessText(item?.match_basis || item?.match_reason || item?.mapping_basis || item?.evidence),
-          mappingStatus: "待复核",
-          reviewStatus: "待复核",
-          status: "待复核",
-          },
-        };
-      });
-    const roleRows = rolePairs
-      .map(({ row }) => row)
-      .filter((row) =>
-        includesSearch(
-          query,
-          row.description,
-          row.category,
-          row.title,
-          row.matchEvidence,
-          ...row.candidateSecurityFunctions.map(titleOf),
-        ),
-      );
+    const sourceEvidenceById = {};
+    function referenceRow(item, index, kind) {
+      const row = compactStandardRoleReferenceRow(item, index, kind);
+      sourceEvidenceById[row.id] = uniqueBy(list(item?.sources), sourceEvidenceKey);
+      return row;
+    }
+    const standardRows = list(management?.gbt_42446_references).map((item, index) => {
+      const row = referenceRow(item, index, "standard");
+      const linked = linkedRowsForGbtReference(management, item);
+      const hasMapping = linked.linkedSecurityFunctions.length || linked.linkedProcesses.length;
+      return {
+        ...row,
+        ...linked,
+        mappingStatus: hasMapping ? "待复核" : "待确认",
+        status: hasMapping ? "待复核" : row.status,
+      };
+    }).filter((row) => includesSearch(
+      query, row.title, row.category, row.description,
+      ...row.linkedSecurityFunctions.map(titleOf), ...row.linkedProcesses.map(titleOf),
+    ));
+    const roleRows = list(management?.gartner_roles).map((item, index) => {
+      const { status, functions } = gartnerRoleProjection(item);
+      return {
+        ...referenceRow(item, index, "role"),
+        candidateSecurityFunctions: functions,
+        matchEvidence: businessText(item?.match_basis || item?.match_reason || item?.mapping_basis || item?.evidence),
+        mappingStatus: status,
+        reviewStatus: status,
+        status,
+      };
+    }).filter((row) => includesSearch(
+      query, row.description, row.category, row.title, row.matchEvidence,
+      ...row.candidateSecurityFunctions.map(titleOf),
+    ));
     const rows = [...standardRows, ...roleRows];
     return {
       rows,
@@ -2620,10 +2619,7 @@
         missingFields: rows.filter((row) => row.status === "待补充").length,
       },
       emptyState: rows.length ? "" : "暂无岗位参考页面数据，请确认 ETL 是否已导出 gbt_42446_references 与 gartner_roles。",
-      sourceEvidenceById: {
-        ...Object.fromEntries(standardPairs.map(({ item, row }) => [row.id, uniqueBy(list(item?.sources), sourceEvidenceKey)])),
-        ...Object.fromEntries(rolePairs.map(({ item, row }) => [row.id, uniqueBy(list(item?.sources), sourceEvidenceKey)])),
-      },
+      sourceEvidenceById,
     };
   }
 
@@ -3606,9 +3602,12 @@
 
   function gartnerReferencesForWorkFunction(management, workFunction) {
     return uniqueBy(
-      list(management?.gartner_roles).filter((role) =>
-        gartnerCandidateFunctions(role).some((candidate) => entityMatchesWorkFunction(workFunction, candidate)),
-      ),
+      list(management?.gartner_roles).filter((role) => {
+        const { status, functions } = gartnerRoleProjection(role);
+        return functions.some((candidate) => status === "已确认"
+          ? candidate.id === workFunction?.id
+          : entityMatchesWorkFunction(workFunction, candidate));
+      }),
       (role) => role?.id || role?.code || role?.title,
     );
   }

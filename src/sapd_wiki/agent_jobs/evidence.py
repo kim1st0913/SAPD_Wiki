@@ -29,8 +29,12 @@ class SyntheticEvidence:
         self._directory.cleanup()
 
     def resolve(self, refs, knowledge_version):
-        if (knowledge_version != self.version or self.path.is_symlink()
-                or hashlib.sha256(self.path.read_bytes()).hexdigest() != self._hash):
+        try:
+            matches = (knowledge_version == self.version and not self.path.is_symlink()
+                       and hashlib.sha256(self.path.read_bytes()).hexdigest() == self._hash)
+        except OSError:
+            matches = False
+        if not matches:
             raise JobError("KNOWLEDGE_CHANGED", 409)
         return asyncio.run(self._resolve(refs))
 

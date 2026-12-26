@@ -22,6 +22,7 @@ from .excel_reader import _load_openpyxl
 from .import_publication import validate_approved_job, validate_base_export
 from .paths import PROJECT_ROOT, resolve_project_path
 from .source_files import sha256_file
+from .reviewed_roles import project_roles, read_decisions
 from .standard_control_mapping import extract_focus_codes
 from .queries import item_counts_by_type, relation_counts_by_type, table_counts
 from .transformers import is_blank_or_placeholder, service_parts, split_multivalue_text, split_scope_values
@@ -754,56 +755,14 @@ def _gbt_42446_task_description(item: dict[str, Any]) -> str | None:
     return GBT_42446_TASK_DESCRIPTIONS.get(task_title)
 
 
-def _split_semicolon_values(value: object) -> list[str]:
-    return [part.strip() for part in str(value or "").replace("；", ";").split(";") if part.strip()]
-
-
-def _candidate_work_function_item(value: str) -> dict[str, Any]:
-    text = " ".join(str(value or "").split()).strip()
-    match = re.match(r"^(\d+)\s+(.+)$", text)
-    if match:
-        code, title = match.groups()
-        return {
-            "id": f"work-function-candidate:{code}",
-            "type": "work_function",
-            "code": code,
-            "title": title.strip(),
-            "status": "待复核",
-        }
-    return {
-        "id": f"work-function-candidate:{text}",
-        "type": "work_function",
-        "title": text,
-        "status": "待复核",
-    }
-
-
-def _load_gartner_work_function_candidates(path: Path = GARTNER_WORK_FUNCTION_CANDIDATES_PATH) -> dict[tuple[str, str], dict[str, Any]]:
-    if not path.exists():
-        return {}
-    candidates: dict[tuple[str, str], dict[str, Any]] = {}
-    with path.open(newline="", encoding="utf-8-sig") as file:
-        for row in csv.DictReader(file):
-            title = " ".join((row.get("gartner_role_name") or "").split()).strip()
-            category = " ".join((row.get("gartner_role_category") or "").split()).strip()
-            if not title:
-                continue
-            candidate_functions = [
-                _candidate_work_function_item(value)
-                for value in _split_semicolon_values(row.get("candidate_work_functions"))
-            ]
-            candidates[(title, category)] = {
-                "gartner_role_candidate_id": row.get("gartner_role_id") or "",
-                "candidate_work_function_layers": _split_semicolon_values(row.get("candidate_work_function_layers")),
-                "candidate_work_function_groups": _split_semicolon_values(row.get("candidate_work_function_groups")),
-                "candidate_work_functions": candidate_functions,
-                "candidate_count": len(candidate_functions),
-                "match_basis": row.get("match_basis") or "",
-                "confidence_or_rule": row.get("confidence_or_rule") or "",
-                "review_status": "待复核",
-                "candidate_quality": row.get("candidate_quality") or "",
-            }
-    return candidates
+def project_gartner_roles(
+    roles: list[dict[str, Any]], functions: list[dict[str, Any]], *, review: Path,
+) -> list[dict[str, Any]]:
+    """Reapply the complete OI-038 review or fail this export without replacing files."""
+    if not roles:
+        return []
+    decisions, extras = read_decisions(review)
+    return project_roles(roles, functions, decisions, extras)
 
 
 def _format_count_table(title: str, counts: dict[str, int]) -> str:
@@ -2808,23 +2767,13 @@ def export_management_knowledge(
         payload_item = _brief_item(item, refs) or {}
         payload_item["description"] = item.get("description") or _gbt_42446_task_description(item)
         gbt_42446_references.append(payload_item)
-    gartner_work_function_candidates = _load_gartner_work_function_candidates()
-    gartner_role_payloads = [
-        {
-            **(_brief_item(item, refs) or {}),
-            **gartner_work_function_candidates.get(
-                (
-                    " ".join((item.get("title") or "").split()).strip(),
-                    " ".join(((item.get("category") or _metadata(item).get("role_category") or "")).split()).strip(),
-                ),
-                {},
-            ),
-        }
-        for item in sorted(
+    gartner_role_payloads = project_gartner_roles(
+        [_brief_item(item, refs) or {} for item in sorted(
             gartner_roles.values(),
             key=lambda item: (*_source_position_key(refs.get(item.get("id") or ""), ("gartner工作岗位参考",)), item.get("title") or ""),
-        )
-    ]
+        )],
+        list(functions.values()), review=GARTNER_WORK_FUNCTION_CANDIDATES_PATH,
+    )
     domain_by_title = {item["title"]: item_id for item_id, item in process_domains.items()}
     group_by_title = {item["title"]: item_id for item_id, item in process_groups.items()}
     process_domain_payloads: dict[str, dict[str, Any]] = {}
@@ -4948,7 +4897,7 @@ def export_standard_frameworks_data(
 ) -> dict[str, Any]:
     rows = conn.execute(
         """
-        SELECT id, code, title, description, metadata_json
+        SELECT id, type, code, title, description, metadata_json
         FROM knowledge_items
         WHERE status = 'active'
           AND type IN ('standard_control', 'standard_tier')
@@ -4976,6 +4925,17 @@ def export_standard_frameworks_data(
         "CRF-MATURITY-MODEL-2026": [],
         "NIST-800-53-REV5": [],
     }
+    seen_source_ids: set[str] = set()
+
+    def source_identity(row: sqlite3.Row, table: str, kind: str, original_id: Any) -> dict[str, str]:
+        original = str(original_id).strip() if type(original_id) in (str, int) else ""
+        key = f"{table}:original:{original}"
+        if not original or key in seen_source_ids or row["type"] != kind:
+            raise ValueError(f"IMPORT_PUBLICATION_BLOCKED: ambiguous or invalid standard ID {key}")
+        seen_source_ids.add(key)
+        field = "tierId" if kind == "standard_tier" else "controlId"
+        return {"id": key, field: original}
+
     for row in rows:
         metadata = _load_json(row["metadata_json"], {})
         framework_code = metadata.get("framework_code")
@@ -4984,6 +4944,7 @@ def export_standard_frameworks_data(
         if framework_code == "GB-T-22239-2019-L3":
             by_framework[framework_code].append(
                 {
+                    **source_identity(row, "mlps-level-3", "standard_control", original_control_id),
                     "sort_key": original_control_id,
                     "等级保护": metadata.get("level") or "",
                     "等保要求": metadata.get("requirement_group") or "",
@@ -5011,6 +4972,7 @@ def export_standard_frameworks_data(
         elif framework_code == "NIST-CSF-2.0" and metadata.get("standard_section") == "core":
             by_framework["NIST-CSF-2.0:core"].append(
                 {
+                    **source_identity(row, "csf-core", "standard_control", original_control_id),
                     "sort_key": metadata.get("display_order") or original_control_id,
                     "功能": metadata.get("function") or "",
                     "分类": metadata.get("category") or "",
@@ -5022,6 +4984,7 @@ def export_standard_frameworks_data(
         elif framework_code == "NIST-CSF-2.0" and metadata.get("standard_section") == "tiers":
             by_framework["NIST-CSF-2.0:tiers"].append(
                 {
+                    **source_identity(row, "csf-tiers", "standard_tier", metadata.get("original_tier_id")),
                     "sort_key": metadata.get("display_order") or metadata.get("original_tier_id") or "",
                     "层级": metadata.get("tier") or row["title"],
                     "网络安全风险治理（Cybersecurity Risk Governance, GV）": metadata.get("cybersecurity_risk_governance") or "",

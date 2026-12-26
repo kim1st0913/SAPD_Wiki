@@ -146,7 +146,7 @@ function maturityHarness(storage = new Map()) {
   };
   const marker = "  components.MaturityAssessmentWorkbench = {";
   assert(component.includes(marker), "maturity test harness injection point missing");
-  const instrumented = component.replace(marker, `  window.__maturityTest = { model, handleClick, handleInput, handleChange, renderFeedback, renderL2ScoreFooter, updateScoreEntry, deleteProjectFromLocalWorkspace, flushWrites, templateImportHistory, openCreateWizard, reportSurfaceDetail, downloadReport, previewTemplateExchange, scoreImportButton, mountMaturityDialog, closeDepartedDialog, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
+  const instrumented = component.replace(marker, `  window.__maturityTest = { model, archivePending: () => archiveRead?.pending, projectPrimaryAction, handleClick, handleInput, handleChange, renderFeedback, renderL2ScoreFooter, updateScoreEntry, deleteProjectFromLocalWorkspace, flushWrites, templateImportHistory, openCreateWizard, reportSurfaceDetail, downloadReport, previewTemplateExchange, scoreImportButton, mountMaturityDialog, closeDepartedDialog, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
   vm.runInNewContext(instrumented, {
     window,
     document,
@@ -1918,4 +1918,236 @@ for (const change of ["unlock", "delete", "during-calculation", "another-project
   }
 }
 
-console.log("result=pass checks=57");
+
+function archiveHarness(record, projectFlags = {}, request = () => ({ data: { ok: true, record } })) {
+  const harness = maturityHarness();
+  const calls = [], files = [];
+  const { id } = record.project;
+  const projection = {
+    project: { ...record.project, readOnly: true, revision: 1, legacyLocked: true,
+      browserArchive: true, snapshotMissing: true, ...projectFlags },
+    template: structuredClone(record.template || {}), result: structuredClone(record.result), resultStale: record.resultStale,
+    scoreEntries: structuredClone(record.scoreEntries), available: false,
+  };
+  const workspace = { persistence: "isolated_sqlite", storageVersion: 2, projectDetails: { [id]: projection } };
+  const root = { innerHTML: "", querySelector() { return null; } };
+  harness.window.sapdDataClient = { maturityProject(args) { calls.push(args); return request(args); } };
+  harness.document.body = { appendChild() {} };
+  harness.document.createElement = () => ({ click() { files.push(fetch(this.href).then(r => r.text())); }, remove() {} });
+  Object.assign(harness.model, { loaded: true, root, workspace, route: "/workbench/maturity/" + encodeURIComponent(id) });
+  harness.hydrateWorkspace(workspace);
+  return { harness, root, projection: harness.model.details[id], calls, files };
+}
+
+{
+  const record = localLockedProject("reported");
+  record.project.revision = 44;
+  record.project.note = '<img src=x onerror="bad()">';
+  record.report.html = "<script>outside()</script>原报告正文";
+  Object.assign(record, { template: null, result: null, resultStale: true });
+  const { harness, root, projection, calls, files } = archiveHarness(record);
+  harness.render();
+  await harness.archivePending();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "original_record");
+  assert.equal(calls[0].id, record.project.id);
+  assert.equal(calls[0].revision, 1, "browser's original revision is not the SQLite lookup revision");
+  assert.match(root.innerHTML, /<details open>.*原说明/s);
+  assert.match(root.innerHTML, /&lt;img/);
+  assert.doesNotMatch(root.innerHTML, /<script|<img|原报告正文|原记录现状|generate-report|edit-project-info|check-legacy/);
+  assert.match(root.innerHTML, /导出原报告 HTML/);
+  await clickMaturity(harness, "download-legacy");
+  await clickMaturity(harness, "original-report", "html");
+  await clickMaturity(harness, "original-report", "markdown");
+  assert.deepEqual(JSON.parse(await files[0]), record);
+  assert.equal(await files[1], record.report.html);
+  assert.equal(await files[2], record.report.markdown);
+  assert.equal(harness.persistDetail(projection), false);
+  assert.equal(harness.storageReadKeys.includes(maturityStoreKey), false);
+  assert.equal(calls.length, 1, "archive export must not generate a report or write the original");
+  harness.runTimers();
+}
+
+for (const status of ["scoring", "draft"]) {
+  const record = localLockedProject(status);
+  record.project.id = status === "draft" ? "project-001" : "old:score";
+  const { harness, projection, calls, root } = archiveHarness(record, { resumePending: true });
+  harness.render();
+  await harness.archivePending();
+  assert.equal(harness.projectPrimaryAction(projection.project)[0], "查看原记录");
+  assert.equal(projection.result, null);
+  assert.equal(projection.scoreEntries[0].targetElements, undefined, "archive acquired a synthetic target");
+  assert.match(root.innerHTML, /原说明/);
+  assert.doesNotMatch(root.innerHTML, /check-legacy|confirm-legacy|create-project|原记录现状/);
+  for (const op of ["check-legacy", "confirm-legacy", "reassess", "generate-report", "request-score-unlock"]) {
+    await clickMaturity(harness, op);
+  }
+  assert.deepEqual(calls.map(args => args.action), ["original_record"]);
+  assert.equal(harness.model.createOpen, false);
+}
+
+{
+  const record = localLockedProject("reported");
+  const { harness, root } = archiveHarness(record, { snapshotMissing: false });
+  harness.render();
+  await harness.archivePending();
+  assert.match(root.innerHTML, /指数 3/);
+  assert.match(root.innerHTML, /原判据/);
+  assert.doesNotMatch(root.innerHTML, /request-score-unlock|edit-project-info|generate-report/);
+  record.resultStale = true;
+  const stale = archiveHarness(record, { snapshotMissing: false });
+  assert.equal(stale.projection.resultStale, true);
+  assert.equal(stale.projection.result, null);
+  stale.harness.render();
+  await stale.harness.archivePending();
+  assert.doesNotMatch(stale.root.innerHTML, /原记录现状|指数 3/);
+}
+
+{
+  const record = localLockedProject("reported");
+  const wrong = structuredClone(record);
+  wrong.project.id = "different";
+  wrong.project.note = "绝不能出现";
+  let first = true;
+  const { harness, root, files } = archiveHarness(record, {}, () => ({ data: { ok: true, record: first ? wrong : record } }));
+  harness.render();
+  await harness.archivePending();
+  assert.match(root.innerHTML, /retry-original/);
+  assert.doesNotMatch(root.innerHTML, /绝不能出现|download-legacy|original-report/);
+  await clickMaturity(harness, "download-legacy");
+  assert.equal(files.length, 0);
+  first = false;
+  record.report.reportModel.project.id = "foreign";
+  await clickMaturity(harness, "retry-original");
+  await harness.archivePending();
+  assert.match(root.innerHTML, /download-legacy/);
+  assert.doesNotMatch(root.innerHTML, /original-report/);
+  await clickMaturity(harness, "original-report", "html");
+  assert.equal(files.length, 0);
+}
+
+for (const leave of ["switch", "revision", "unmount"]) {
+  const record = localLockedProject("reported");
+  const response = deferred();
+  const { harness, root, projection, files } = archiveHarness(record, {}, () => response.promise);
+  harness.render();
+  const pending = harness.archivePending();
+  if (leave === "switch") harness.model.route = "/workbench/maturity/other";
+  if (leave === "revision") projection.project.revision++;
+  if (leave === "unmount") harness.unmount();
+  root.innerHTML = "new view";
+  response.resolve({ data: { ok: true, record } });
+  await pending;
+  assert.equal(root.innerHTML, "new view");
+  if (leave === "revision") await clickMaturity(harness, "download-legacy");
+  assert.equal(files.length, 0);
+}
+
+{
+  const record = localLockedProject("scoring");
+  const { harness, root, calls } = archiveHarness(record, {
+    browserArchive: false, snapshotMissing: false, resumePending: true, legacyLocked: false,
+  });
+  harness.model.workspace.storageVersion = 1;
+  harness.render();
+  assert.match(root.innerHTML, /check-legacy/);
+  assert.equal(calls.length, 0, "the valid SQLite continuation must remain explicit");
+}
+
+{
+  const record = localLockedProject("reported");
+  Object.assign(record.project, { revision: 2, binding: "old" });
+  const { harness, projection, root, files, calls } = archiveHarness(record, {
+    browserArchive: false, revision: 2,
+  }, args => ({ data: args.action === "history" ? record.report : { ok: true, record } }));
+  projection.reportHistory = [{ projectId: record.project.id, edition: 1, artifactId: record.report.persistence.artifactId,
+    reportId: record.report.id }];
+  harness.render();
+  await harness.archivePending();
+  assert.match(root.innerHTML, /历史第 1 版/);
+  const history = artifactId => harness.handleClick({ target: { closest: selector => selector === "[data-maturity-action]"
+    ? { dataset: { maturityAction: "history", artifactId } } : null } });
+  await history("foreign");
+  assert.equal(calls.length, 1);
+  await history(record.report.persistence.artifactId);
+  assert.equal(calls[1].action, "history");
+  assert.equal(calls[1].binding, "old");
+  assert.equal(calls[1].revision, 2);
+  assert.equal(await files[0], record.report.html);
+  harness.runTimers();
+}
+
+
+function browser21Report() {
+  const record = localLockedProject("reported");
+  const { project, result, template, report } = record;
+  const basis = { templateSnapshotId: template.snapshotId, knowledgeSnapshotId: template.snapshotId,
+    algorithmVersion: "sapd-maturity-v2.2.0" };
+  Object.assign(project, basis, { templateId: template.id, algorithmVersion: "sapd-maturity-v2.1.0" });
+  Object.assign(result.summary, basis, { id: project.id });
+  Object.assign(result.calculationRun, basis, { id: "historical-run", status: "formal" });
+  report.reportModel.resultSnapshot = structuredClone(result);
+  Object.assign(report.reportModel.resultVersion, basis, { calculationRunId: result.calculationRun.id });
+  return record;
+}
+
+for (const [field, change] of [
+  ["template.snapshotId", record => { record.template.snapshotId = "other-snapshot"; }],
+  ["template.id", record => { record.template.id = "other-template"; }],
+  ["template.knowledgeVersion", record => { record.template.knowledgeVersion = "other-knowledge"; }],
+  ["result.inputHash", record => { record.result.calculationRun.inputHash = "different-notes"; }],
+  ["summary.id", record => { record.result.summary.id = "different-project"; }],
+]) {
+  const source = browser21Report();
+  const swapped = structuredClone(source);
+  change(swapped);
+  const { harness, root, files } = archiveHarness(source, { snapshotMissing: false }, () => ({ data: { ok: true, record: swapped } }));
+  harness.render();
+  await harness.archivePending();
+  assert.match(root.innerHTML, /原记录与当前项目或版本不符/, field);
+  assert.doesNotMatch(root.innerHTML, /指数 3|download-legacy|original-report/, field);
+  await clickMaturity(harness, "download-legacy");
+  await clickMaturity(harness, "original-report", "html");
+  assert.equal(files.length, 0, field);
+}
+
+for (const [field, change] of [
+  ["inputHash", model => { model.resultSnapshot.calculationRun.inputHash = "other-input-same-result"; }],
+  ["summary.id", model => { model.resultSnapshot.summary.id = "another-project"; }],
+  ["knowledgeSnapshotId", model => { model.resultVersion.knowledgeSnapshotId = "other-knowledge"; }],
+  ["templateSnapshotId", model => { model.resultSnapshot.summary.templateSnapshotId = "other-template"; }],
+  ["calculationRunId", model => { model.resultVersion.calculationRunId = "different-run"; }],
+]) {
+  const source = browser21Report();
+  change(source.report.reportModel);
+  const { harness, root, files } = archiveHarness(source, { snapshotMissing: false });
+  harness.render();
+  await harness.archivePending();
+  assert.match(root.innerHTML, /download-legacy/, field);
+  assert.doesNotMatch(root.innerHTML, /original-report/, field);
+  await clickMaturity(harness, "original-report", "markdown");
+  assert.equal(files.length, 0, field);
+  await clickMaturity(harness, "download-legacy");
+  assert.deepEqual(JSON.parse(await files[0]), source);
+  harness.runTimers();
+}
+
+for (const missing of [false, true]) {
+  const source = browser21Report();
+  if (missing) {
+    source.template = null;
+    source.result = null;
+    source.resultStale = true;
+    delete source.report.reportModel.resultSnapshot.calculationRun.inputHash;
+  }
+  const { harness, root, files } = archiveHarness(source, { snapshotMissing: missing });
+  harness.render();
+  await harness.archivePending();
+  assert.equal(root.innerHTML.includes("指数 3"), !missing);
+  assert.match(root.innerHTML, /导出原报告 HTML/);
+  await clickMaturity(harness, "original-report", "html");
+  assert.equal(await files[0], source.report.html);
+  harness.runTimers();
+}
+
+console.log("result=pass checks=79");

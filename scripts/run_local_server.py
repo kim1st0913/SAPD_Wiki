@@ -2711,6 +2711,9 @@ def run_server(
     root = bundle_root.resolve()
     log_path = root / "logs" / "runtime.log"
     logger = RuntimeLogger(log_path)
+    if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
+        logger.write("error", "maturity upgrade candidates cannot be mounted by a desktop bundle")
+        return 2
     logger.write("info", "starting SAPD Wiki ZIP alpha backend", bundle_root=str(root))
     result = perform_startup_check(root, logger)
     if not result["ok"]:

@@ -20,11 +20,15 @@ class _StandardTable(NamedTuple):
     id_column: str
     section: str = ""
     tier_framework_code: str = ""
+    explicit_id: bool = False
 
 
 # Only columns exported from the source control/tier ID in exports.py qualify.
 # The two DSP tabs describe the same controls. CRF tiers have a separate owner.
 _STANDARD_TABLES = {
+    ("mlps-level-3", "mlps-level-3"): _StandardTable("GB-T-22239-2019-L3", "controlId", explicit_id=True),
+    ("nist-csf-2", "csf-core"): _StandardTable("NIST-CSF-2.0", "controlId", "core", explicit_id=True),
+    ("nist-csf-2", "csf-tiers"): _StandardTable("NIST-CSF-2.0", "tierId", "tiers", "NIST-CSF-2.0", True),
     ("cis-csc-v8", "cis-csc-v8"): _StandardTable("CIS-CSC-V8.1.2", "保护措施编号"),
     ("iso-27001-2022", "iso-27001-2022"): _StandardTable("ISO-IEC-27001-2022", "控制编号"),
     ("dsp-level-2", "dsp-scf-controls-2026"): _StandardTable("DSP-SCF-2026", "SCF编号", "scf_controls"),
@@ -96,6 +100,12 @@ def _standard_id(
     if not selected:
         return ""
     original_id = _original_id(selected, spec.id_column)
+    if spec.explicit_id and (
+        not standards.get("generated_at") or table.get("frameworkCode") != spec.framework_code
+        or (framework_id != table_id and (not framework.get("tabs") or table.get("frameworkId") != framework_id))
+        or selected.get("id") != f"{table_id}:original:{original_id}"
+    ):
+        return ""
     if not original_id or not _only(
         row for row in rows if isinstance(row, dict) and _original_id(row, spec.id_column) == original_id
     ):
@@ -132,6 +142,8 @@ def _standard_owner(service: BaseKnowledgeQueryService, spec: _StandardTable, or
     if len(rows) != 1:
         return ""
     owner, = rows
+    if spec.explicit_id and (owner["section"] or "") != spec.section:
+        return ""
     if spec.section and owner["section"] not in (None, spec.section):
         return ""
     return _identifier(owner["stable_ref"])

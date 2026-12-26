@@ -5242,6 +5242,8 @@ def reserved_preview_port_blockers(args: argparse.Namespace) -> list[str]:
         blockers.append("runtime_label must be stable")
     if bool(getattr(args, "ephemeral_user_state", False)):
         blockers.append("ephemeral user state is test-only")
+    if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
+        blockers.append("maturity upgrade candidates are test-only")
     path_contracts = (
         ("static_dir", getattr(args, "static_dir", None), DEFAULT_FRONTEND_STATIC_DIR),
         ("base_db", getattr(args, "base_db", None) or getattr(args, "db", None), DEFAULT_DB_PATH.resolve()),
@@ -5351,6 +5353,14 @@ def default_stable_web_mcp_runtime_root() -> Path:
 
 def serve(args: argparse.Namespace) -> None:
     validate_reserved_preview_runtime(args)
+    if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
+        if (not getattr(args, "ephemeral_user_state", False)
+                or str(args.host) != "127.0.0.1"
+                or getattr(args, "mcp_platform_integration", False)
+                or os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip()):
+            raise ValueError("A maturity upgrade candidate requires a separate ephemeral loopback test service")
+        # Resolve the active generation before opening any user state or listener.
+        maturity_workspace.workspace_root()
     agent_lab_enabled = os.environ.get("SAPD_AGENT_JOB_LAB") == "1"
     if agent_lab_enabled and (
         not getattr(args, "ephemeral_user_state", False)

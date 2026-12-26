@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from importlib.metadata import version
 import inspect
 import json
@@ -26,6 +27,7 @@ from pydantic_core import to_json
 
 from .base_query_service import BaseKnowledgeQueryService
 from .core_adapter import CoreKnowledgeServiceAdapter
+from .errors import PolicyBlockedError
 from .mcp_tools import SERVER_INSTRUCTIONS, ToolRegistrar
 from .transport import (
     MAX_CONCURRENT_REQUESTS, MAX_REQUEST_BYTES, TransportContractMiddleware, _json_response,
@@ -54,6 +56,8 @@ def _bad_constant(_value):
 
 class DualProtocolTransport(TransportContractMiddleware):
     """Common M1 guards first. Reject mixed-era envelopes before SDK routing."""
+
+    _measure_image_wire_bytes = True
 
     def _accept_version_header(self, version: str) -> bool:
         return True  # Check against the bounded body, including unknown modern versions.
@@ -89,12 +93,17 @@ class DualProtocolTransport(TransportContractMiddleware):
         try:
             request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique,
                                  parse_constant=_bad_constant)
+            # A JSON escape may contain an unpaired surrogate. Never echo it as
+            # an id or let it reach a UTF-8 query, even on the error path.
+            if b"\\u" in body:
+                json.dumps(request, ensure_ascii=False).encode()
         except InvalidEnvelope:
             return await reject(-32600, "Ambiguous or invalid JSON-RPC request")
         except (ValueError, RecursionError):
             return await reject(-32700, "Invalid JSON")
         if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
                 or not isinstance(request.get("method"), str)
+                or "result" in request or "error" in request
                 or ("id" in request and type(request["id"]) not in (str, int))):
             return await reject(-32600, "Invalid JSON-RPC request")
         rid = request.get("id")
@@ -108,6 +117,9 @@ class DualProtocolTransport(TransportContractMiddleware):
         if any(names.count(name) > 1 for name in _ROUTING | {"host", "origin", "content-type"}):
             return await reject(-32020, "Duplicate routing header")
         header_version = headers.get("mcp-protocol-version")
+        if (method == "initialize" and header_version in HANDSHAKE_PROTOCOL_VERSIONS
+                and "protocolVersion" in params and params["protocolVersion"] != header_version):
+            return await reject(-32020, "Routing headers and request do not match")
         modern = (header_version is not None and header_version not in HANDSHAKE_PROTOCOL_VERSIONS
                   or method == "server/discover" or "mcp-method" in headers or "mcp-name" in headers
                   or isinstance(meta, dict) and bool(_META.intersection(meta)))
@@ -116,6 +128,7 @@ class DualProtocolTransport(TransportContractMiddleware):
                     or headers.get("mcp-method") != method
                     or (method == "tools/call" and (
                         "mcp-name" not in headers
+                        or not isinstance(params.get("name"), str)
                         or decode_header_value(headers["mcp-name"]) != params.get("name")))
                     or (method != "tools/call" and "mcp-name" in headers)
                     or (isinstance(meta, dict) and types.PROTOCOL_VERSION_META_KEY in meta
@@ -124,6 +137,10 @@ class DualProtocolTransport(TransportContractMiddleware):
             if (not isinstance(meta, dict) or types.PROTOCOL_VERSION_META_KEY not in meta
                     or not isinstance(meta.get(types.CLIENT_CAPABILITIES_META_KEY), dict)):
                 return await reject(-32602, "Missing or invalid request metadata")
+        if method == "tools/call" and (
+                params.keys() - {"name", "arguments", "_meta"}
+                or not isinstance(params.get("arguments", {}), dict)):
+            return await reject(-32602, "Invalid tool parameters")
         sent = False
         disconnected = anyio.Event()
 
@@ -163,12 +180,43 @@ class ToolSpec:
     outputs: Draft202012Validator
 
 
+class _CheckedService:
+    """Apply candidate-only checks also to explicitly injected fixture readers."""
+
+    def __init__(self, service):
+        self._service = service
+
+    def __getattr__(self, name):
+        return getattr(self._service, name)
+
+    async def get_knowledge_object(self, **identifiers):
+        result = self._service.get_knowledge_object(**identifiers)
+        if inspect.isawaitable(result):
+            result = await result
+        selected = identifiers.get("canonical_ref")
+        if selected and result["data"].get("canonical_ref") != selected.strip():
+            raise PolicyBlockedError("Selected object does not match the response")
+        return result
+
+    def read_visual_asset(self, *, owner_ref, asset_role, asset_hash):
+        mime, raw = self._service.read_visual_asset(
+            owner_ref=owner_ref, asset_role=asset_role, asset_hash=asset_hash)
+        matches = (
+            mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")
+            or mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")
+            or mime == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"
+        )
+        if not matches or sha256(raw).hexdigest() != asset_hash:
+            raise PolicyBlockedError("Invalid linked image")
+        return mime, raw
+
+
 class _Definitions:
     """Project the shared annotated functions into public SDK models, without FastMCP."""
 
     def __init__(self, service, audit):
         self.tools: dict[str, ToolSpec] = {}
-        ToolRegistrar(self, service, audit=audit).register_definitions()
+        ToolRegistrar(self, _CheckedService(service), audit=audit).register_definitions()
         if len(self.tools) != 5:
             raise ValueError("Unexpected SAPD tool count")
 
@@ -199,46 +247,108 @@ class _Definitions:
         return register
 
 
+class _QueryWorker:
+    """Own one SQLite connection on one thread, including its final close."""
+
+    def __init__(self):
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sapd-fixture")
+        self.started = False
+        self.core = self.registrar = None
+        self.handlers = {}
+
+    def tool(self, *, name, **_):
+        def bind(handler):
+            self.handlers[name] = handler
+            return handler
+        return bind
+
+    def execute(self, pool, stop, name, args, audit):
+        if stop.is_set():
+            return
+        pool.check_snapshot()
+        if self.core is None:
+            self.core = BaseKnowledgeQueryService.create(
+                base_database=pool.base_database, cursor_key=pool.cursor_key)
+            service = _CheckedService(CoreKnowledgeServiceAdapter(self.core))
+            self.registrar = ToolRegistrar(self, service)
+            self.registrar.register_definitions()
+        if name is None or stop.is_set():
+            return
+        connection = self.core.runtime.connection
+        connection.set_progress_handler(lambda: int(stop.is_set()), 100)
+        self.registrar.audit = audit
+        try:
+            result = asyncio.run(self.handlers[name](**args))
+            pool.check_snapshot()
+            return result
+        finally:
+            self.registrar.audit = None
+            connection.set_progress_handler(None, 0)
+
+    def close(self):
+        if self.core is not None:
+            self.core.close()
+            self.core = self.registrar = None
+            self.handlers.clear()
+
+
 class IsolatedQueryPool:
-    """The demo owns its connections. Never pass a live SQLite handle between threads."""
+    """One immutable fixture per app. Share cursor keys, never queries or results."""
 
     def __init__(self, base_database: Path):
         self.base_database = base_database
-        self._key = secrets.token_bytes(32)
-        self._pool = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_REQUESTS)
+        self.cursor_key = secrets.token_bytes(32)
+        self._snapshot = self._identity()
+        self._workers = [_QueryWorker() for _ in range(MAX_CONCURRENT_REQUESTS)]
+        self._available = asyncio.LifoQueue()
+        for worker in self._workers:
+            self._available.put_nowait(worker)
+        self._closed = False
+
+    def _identity(self):
+        st = self.base_database.lstat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def check_snapshot(self):
+        if self._identity() != self._snapshot:
+            raise PolicyBlockedError("Fixture changed. Restart the isolated service.")
 
     async def run(self, name, args, audit):
+        if self._closed:
+            raise RuntimeError("Closed query pool")
+        worker = await self._available.get()
         stop = threading.Event()
+        if self._closed:
+            self._available.put_nowait(worker)
+            raise RuntimeError("Closed query pool")
+        worker.started = True
+        future = asyncio.get_running_loop().run_in_executor(
+            worker.executor, worker.execute, self, stop, name, args, audit)
 
-        def query():
-            if stop.is_set():
-                return None
-            core = BaseKnowledgeQueryService.create(base_database=self.base_database,
-                                                    cursor_key=self._key)
-            try:
-                core.runtime.connection.set_progress_handler(lambda: int(stop.is_set()), 100)
-                handlers = {}
+        def release(done):
+            # Disconnecting the HTTP request must not make a still-running
+            # worker available. Consume any discarded exception on completion.
+            if not done.cancelled():
+                done.exception()
+            self._available.put_nowait(worker)
 
-                class Binding:
-                    def tool(self, *, name, **_):
-                        def bind(handler):
-                            handlers[name] = handler
-                            return handler
-                        return bind
-
-                ToolRegistrar(Binding(), CoreKnowledgeServiceAdapter(core),
-                              audit=audit).register_definitions()
-                return asyncio.run(handlers[name](**args))
-            finally:
-                core.close()
-
+        future.add_done_callback(release)
         try:
-            return await asyncio.get_running_loop().run_in_executor(self._pool, query)
+            return await asyncio.shield(future)
         finally:
             stop.set()
 
     def close(self):
-        self._pool.shutdown(wait=True, cancel_futures=True)
+        if self._closed:
+            return
+        self._closed = True
+        for worker in self._workers:
+            try:
+                # A never-used executor has no connection or thread to close.
+                if worker.started:
+                    worker.executor.submit(worker.close).result()
+            finally:
+                worker.executor.shutdown(wait=True, cancel_futures=True)
 
 
 def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, audit=None,
@@ -248,7 +358,7 @@ def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, 
         raise RuntimeError("Use the isolated 2.3.0 environment")
     host, _, port = canonical_host.partition(":")
     if (host != "127.0.0.1" or not port.isdecimal() or not 1024 <= int(port) <= 65535
-            or int(port) in (5173, 28775) or canonical_origin != "http://" + canonical_host):
+            or int(port) in (5173, 28774, 28775, 28776) or canonical_origin != "http://" + canonical_host):
         raise ValueError("A dedicated IPv4 loopback test endpoint is required")
     entries = _Definitions(service, audit).tools
 
@@ -297,6 +407,8 @@ def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, 
     @asynccontextmanager
     async def lifespan(_server):
         try:
+            if isinstance(service, IsolatedQueryPool):
+                await service.run(None, {}, None)  # prepare one reader before declaring readiness
             yield {}
         finally:
             if isinstance(service, IsolatedQueryPool):

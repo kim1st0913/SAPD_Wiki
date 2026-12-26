@@ -33,6 +33,7 @@ class ProjectionIdentity:
     parent_source_db_sha256: str
     projection_contract_version: str
     content_asset_sha256: str
+    role_review_sha256: str = ""
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -42,6 +43,7 @@ class ProjectionIdentity:
             "parent_source_db_sha256": self.parent_source_db_sha256,
             "projection_contract_version": self.projection_contract_version,
             "content_asset_sha256": self.content_asset_sha256,
+            **({"role_review_sha256": self.role_review_sha256} if self.role_review_sha256 else {}),
         }
 
 
@@ -161,6 +163,10 @@ def load_projection_identity(
             "parent_source_db_sha256",
         ),
         projection_contract_version=projection_contract,
+        role_review_sha256=(
+            _required_sha256(payload["role_review_sha256"], "role_review_sha256")
+            if "role_review_sha256" in payload else ""
+        ),
         content_asset_sha256=_required_sha256(
             content_asset_database.get("sha256"),
             "content_asset_database.sha256",

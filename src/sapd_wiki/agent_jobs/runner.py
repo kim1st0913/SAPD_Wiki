@@ -46,6 +46,8 @@ class Runner:
             outcome = ("unknown", "WORKER_INTERRUPTED", None)
         try:
             self.service.finish(job, *outcome)
+        except ProtocolViolation:
+            self.service.finish(job, "quarantined", "PROTOCOL_CONFLICT")
         except JobError as exc:
             if exc.code != "STALE_ATTEMPT":
                 raise

@@ -29,6 +29,7 @@
 - [`00-overview/project-vision.md`](00-overview/project-vision.md)：当前产品定位、业务版图和产品原则
 - [`00-overview/project-roadmap.md`](00-overview/project-roadmap.md)：面向用户的路线说明
 - [0.5.0 开发安排](../task_plan.md)　成熟度迁移演练、真实页面设计、协议隔离测试和数据副本修复
+- 0.5.0 第三批　[成熟度存储演练](08-maturity/050-storage-rehearsal.md)、[界面与跨组验证](07-governance/project-test-workflow-and-case-matrix.md)、[协议与协作](06-implementation/protocol-acp-acceptance-0.5.0.md)、[数据修复与回退](06-implementation/data-repair-rehearsal-0.5.0.md)
 - [0.4.3 四线实施方案](06-implementation/four-track-plan-0.4.3.md)　成熟度、MCP 与数据结构、Dashboard V7 独立原型、非成熟度业务与动线
 - [0.4.3 首批开发与隔离验收](06-implementation/four-group-acceptance-0.4.3.md)　现行 MCP、知识审批、工作区与 Issue、跨模块定位的改动、复验入口和未决事项
 - 0.4.3 第二批　[成熟度工作区与 40 项用例](08-maturity/043-isolated-workspace-acceptance.md)、[全应用界面](../DESIGN.md)、[协议与协作样机](../tests/protocol_043/README.md)、[数据历史裁定与缺口](06-implementation/data-quality-audit-0.4.3.md)。跨组结果见[测试矩阵](07-governance/project-test-workflow-and-case-matrix.md)。

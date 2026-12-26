@@ -204,6 +204,29 @@ class ReservedPreviewPortTests(unittest.TestCase):
     def test_stable_default_runtime_is_allowed_on_5173(self) -> None:
         self.assertEqual(api_server.reserved_preview_port_blockers(serve_args()), [])
 
+    @patch.dict(os.environ, SAPD_MATURITY_CANDIDATE_DIR="/unused/candidate", SAPD_MATURITY_WORKSPACE_DIR="")
+    def test_upgrade_candidate_rejected_before_stable_restart_or_user_state_access(self) -> None:
+        guard = load_dev_server_guard()
+        self.assertIn("maturity upgrade candidates are test-only",
+                      guard.reserved_preview_port_blockers(5173, {}))
+        with patch.object(guard, "run_lsof") as probe, patch("sys.argv", ["guard", "--restart"]), patch("builtins.print"):
+            self.assertEqual(guard.main(), 2)
+            probe.assert_not_called()
+        with patch.object(api_server, "configure_runtime_paths") as paths:
+            with self.assertRaisesRegex(ValueError, "reserved for the stable"):
+                api_server.serve(serve_args(host="127.0.0.1"))
+            for change in ({"ephemeral_user_state": False}, {"host": "0.0.0.0"}, {"mcp_platform_integration": True}):
+                options = {"host": "127.0.0.1", "port": 0, "ephemeral_user_state": True, **change}
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "maturity upgrade candidate"):
+                    api_server.serve(serve_args(**options))
+            with patch.dict(os.environ, SAPD_MATURITY_WORKSPACE_DIR="/unused/workspace"):
+                with self.assertRaisesRegex(ValueError, "maturity upgrade candidate"):
+                    api_server.serve(serve_args(host="127.0.0.1", port=0, ephemeral_user_state=True))
+            with patch.object(api_server.maturity_workspace, "workspace_root", side_effect=ValueError("candidate inactive")):
+                with self.assertRaisesRegex(ValueError, "candidate inactive"):
+                    api_server.serve(serve_args(host="127.0.0.1", port=0, ephemeral_user_state=True))
+            paths.assert_not_called()
+
     def test_dev_runtime_is_blocked_on_5173(self) -> None:
         with self.assertRaisesRegex(ValueError, "reserved for the stable"):
             api_server.validate_reserved_preview_runtime(

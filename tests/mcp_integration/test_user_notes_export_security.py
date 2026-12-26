@@ -17,6 +17,13 @@ from scripts import run_local_server  # noqa: E402
 
 
 class UserNotesExportSecurityTests(unittest.TestCase):
+    def test_inherited_maturity_upgrade_candidate_cannot_mount_in_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict("os.environ", SAPD_MATURITY_CANDIDATE_DIR="/unused/candidate"), \
+                patch.object(run_local_server, "perform_startup_check") as startup:
+            self.assertEqual(run_local_server.run_server(Path(root), no_browser=True), 2)
+            startup.assert_not_called()
+
     def test_bundle_connections_close_when_setup_fails(self) -> None:
         class FailingConnection:
             row_factory = None

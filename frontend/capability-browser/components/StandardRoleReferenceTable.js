@@ -73,6 +73,12 @@
       .join("");
   }
 
+  function roleFunctionCount(row) {
+    const label = row.mappingStatus === "已确认" ? "已确认的安全职能" : "候选安全职能";
+    const functions = utils.list(row.candidateSecurityFunctions);
+    return countBubble(functions.length, tooltipText(label, functions), `${row.title} · ${label}`);
+  }
+
   function renderRoleDetailRows(rows, selectedId) {
     return rows
       .map(
@@ -80,7 +86,7 @@
           <tr class="maintenance-data-row reference-group-detail ${row.id === selectedId ? "active" : ""}" data-maintenance-id="${utils.escapeHtml(row.id)}">
             <td><strong>${utils.escapeHtml(valueText(row.title))}</strong></td>
             <td class="maintenance-description-cell"><span>${utils.escapeHtml(valueText(row.description))}</span></td>
-            <td>${countBubble(utils.list(row.candidateSecurityFunctions).length, tooltipText("候选安全职能", row.candidateSecurityFunctions), `${row.title} 的候选安全职能`)}</td>
+            <td>${roleFunctionCount(row)}</td>
           </tr>
         `,
       )
@@ -147,7 +153,8 @@
                   idPrefix: "gartner-role-category",
                   fallbackLabel: "未分组岗位分类",
                   countUnit: "个角色",
-                  headers: ["角色", "描述", "候选安全职能"],
+                  headers: ["角色", "描述", roles.every((role) => role.mappingStatus === "已确认") ? "关联安全职能"
+                    : roles.some((role) => role.mappingStatus === "已确认") ? "安全职能" : "候选安全职能"],
                   tableClass: "role-reference-maintenance-table",
                   renderDetails: renderRoleDetailRows,
                   search,

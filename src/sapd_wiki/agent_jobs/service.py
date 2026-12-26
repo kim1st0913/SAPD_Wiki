@@ -8,7 +8,7 @@ import time
 
 from .evidence import check_result, manifest
 from .models import (
-    IN_FLIGHT, TERMINAL, JobError, ProtocolViolation, actions, digest, uid, validate_request,
+    A2A, IN_FLIGHT, TERMINAL, JobError, ProtocolViolation, actions, digest, uid, validate_request,
 )
 
 
@@ -151,16 +151,43 @@ class JobService:
             self.store.transition(db, job, "dispatching", "ATTEMPT_RESERVED")
             return job
 
-    def _active(self, db, attempt):
+    @staticmethod
+    def _dispatch_matches(db, job):
+        remote = job["remote"] or {}
+        if not isinstance(remote, dict):
+            return False
+        return db.execute(
+            "SELECT 1 FROM dispatch d JOIN approvals a ON a.id=d.id AND a.consumed_by=d.attempt "
+            "WHERE d.id=? AND d.attempt=? AND d.message=? AND d.target=? AND d.epoch=? "
+            "AND d.remote_id IS ? AND d.context IS ? AND a.owner=? AND a.digest=? "
+            "AND a.expires_at=? AND a.revision=?",
+            (job["job_id"], job["attempt_id"], job["message_id"], job["target_profile_id"],
+             job["epoch"], remote.get("id"), remote.get("context"), job["owner"],
+             job["manifest_sha256"], job["expires_at"], job["manifest"]["approval_revision"]),
+        ).fetchone() is not None
+
+    def _active(self, db, attempt, *, allow_recovery=False):
         job = self.store.load(db, attempt["job_id"], attempt["owner"])
+        recovering = (allow_recovery and job["state"] == "unknown"
+                      and attempt.get("_reconcile_revision") == job["revision"])
         if (job["epoch"] != attempt["epoch"] or job["attempt_id"] != attempt["attempt_id"]
-                or job["state"] not in IN_FLIGHT | {"unknown"}):
+                or (not recovering and job["state"] not in IN_FLIGHT)):
             raise JobError("STALE_ATTEMPT", 409)
         return job
 
     def snapshot(self, attempt):
         with self.store.transaction() as db:
-            return self._active(db, attempt)
+            return self._active(db, attempt, allow_recovery=True)
+
+    def reconciliation_target(self, ticket):
+        """Recheck queued read tickets before even contacting the original peer."""
+        with self.store.transaction() as db:
+            job = self._active(db, ticket, allow_recovery=True)
+            if (job["state"] != "unknown" or job["target_profile_id"] != A2A
+                    or not job["remote"] or not self._dispatch_matches(db, job)):
+                raise ProtocolViolation()
+            self._check(db, job)
+            return job["remote"]
 
     def authorized(self, attempt):
         with self.store.transaction() as db:
@@ -168,12 +195,18 @@ class JobService:
             if job["state"] != "dispatching" or job["cancelled_by_user"]:
                 return False
             self._check(db, job)
+            if (not self._dispatch_matches(db, job)
+                    or digest(attempt["manifest"]) != job["manifest_sha256"]
+                    or attempt["message_id"] != job["message_id"]
+                    or attempt["target_profile_id"] != job["target_profile_id"]):
+                raise ProtocolViolation()
             return True
 
     def bind(self, attempt, remote):
         with self.store.transaction() as db:
             job = self._active(db, attempt)
-            if job["remote"] and job["remote"] != remote:
+            if (job["state"] not in ("dispatching", "cancelling")
+                    or job["remote"] or not self._dispatch_matches(db, job)):
                 raise ProtocolViolation()
             job["remote"] = remote
             db.execute("UPDATE dispatch SET remote_id=?,context=? WHERE attempt=? AND epoch=?",
@@ -186,6 +219,8 @@ class JobService:
             job = self._active(db, attempt)
             if job["cancelled_by_user"]:
                 return
+            if job["state"] != "running" or not job["remote"]:
+                raise ProtocolViolation()
             pending = {"attempt_id": job["attempt_id"], "pending_id": uid(), "kind": kind,
                        "options": options}
             pending["pending_digest"] = digest([job["job_id"], job["revision"], pending, job["expires_at"]])
@@ -199,16 +234,21 @@ class JobService:
             if job["cancelled_by_user"]:
                 return None
             self._check(db, job)
-            if job.get("supplement_id") or not job["answer"]:
+            if (job.get("supplement_id") or not job["answer"] or job["target_profile_id"] != A2A
+                    or job["state"] != "running" or not job["remote"] or not self._dispatch_matches(db, job)):
                 raise ProtocolViolation()
             job.update(supplement_id=uid(), answer=None)
             self.store.transition(db, job, "running", "SUPPLEMENT_RESERVED")
             return job["supplement_id"]
 
     def finish(self, attempt, state, reason, result=None):
+        if state not in {"pending_review", "unknown", "failed", "quarantined", "rejected", "cancelled"}:
+            raise ProtocolViolation()
         with self.store.transaction() as db:
-            job = self._active(db, attempt)
-            if state == "pending_review":
+            job = self._active(db, attempt, allow_recovery=True)
+            if not self._dispatch_matches(db, job):
+                state, reason = "quarantined", "DISPATCH_CONFLICT"
+            elif state == "pending_review":
                 if job["cancelled_by_user"]:
                     state, reason = "quarantined", "LATE_AFTER_CANCEL"
                 else:
@@ -230,9 +270,21 @@ class JobService:
                                   "('dispatching','running','waiting_input','waiting_auth',"
                                   "'cancelling','unknown')").fetchall():
                 job = json.loads(row["doc"])
+                if not self._dispatch_matches(db, job):
+                    job.update(pending=None, answer=None)
+                    self.store.transition(db, job, "quarantined", "DISPATCH_CONFLICT")
+                    continue
                 job.update(epoch=job["epoch"] + 1, pending=None, answer=None)
                 db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
-                self.store.transition(db, job, "unknown", "RECOVERY_READ_ONLY")
-                if job["remote"] and job["manifest"]["target"] == self.profiles[job["target_profile_id"]]:
-                    tickets.append(job)
+                reason = "RECOVERY_READ_ONLY"
+                can_read = bool(job["remote"]) and job["target_profile_id"] == A2A
+                if can_read:
+                    try:
+                        self._check(db, job)
+                    except JobError as exc:
+                        can_read, reason = False, exc.code
+                self.store.transition(db, job, "unknown", reason)
+                if can_read:
+                    # This marker never enters the journal or a web response.
+                    tickets.append({**job, "_reconcile_revision": job["revision"]})
             return tickets

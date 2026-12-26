@@ -41,12 +41,55 @@ async function main() {
         utils: {
           list: (value) => (Array.isArray(value) ? value : value == null ? [] : [value]),
           text: (value) => String(value ?? ""),
+          titleOf: (value) => value?.title || "",
           escapeHtml: (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
         },
       },
     },
   };
   vm.runInNewContext(directorySource, context, { filename: "CapabilityDirectoryMaintenanceTable.js" });
+  for (const name of ["viewModels.js", "components/StandardRoleReferenceTable.js"]) {
+    vm.runInNewContext(read("frontend/capability-browser/" + name), context, { filename: name });
+  }
+  const role = {
+    id: "r1", title: "岗位甲", review_status: "已确认", confidence_or_rule: "user_confirmed",
+    candidate_quality: "user_confirmed_mapping", candidate_count: 1,
+    candidate_work_functions: [{ type: "work_function", status: "已确认", id: "w1", code: "1", title: "职能甲" }],
+    candidate_security_functions: [{ id: "old", title: "旧候选" }],
+  };
+  const roles = (...items) => context.window.sapdViewModels.buildStandardRoleReferenceViewModel({
+    management: { gartner_roles: items }, search: "",
+  });
+  const roleTable = (model) => context.window.sapdComponents.StandardRoleReferenceTable.render({ ...model, activeTab: "gartner" });
+  const confirmed = roles(role);
+  const confirmedHtml = roleTable(confirmed);
+  const reverse = (item) => context.window.sapdViewModels.buildWorkFunctionMaintenanceViewModel({
+    management: {
+      gartner_roles: [item],
+      work_function_layers: [{ groups: [{ functions: [
+        { id: "w1", code: "1", title: "职能甲" },
+        { id: "w2", code: "2", title: "职能甲" },
+      ] }] }],
+    }, search: "",
+  });
+  for (const id of ["w1", "w2"]) {
+    const item = { ...role, candidate_work_functions: [{ ...role.candidate_work_functions[0], id, code: id.slice(1) }] };
+    const inverse = reverse(item);
+    assert(inverse.rows.length === 2 && inverse.summary.gartnerReferences === 1
+      && inverse.rows.every((row) => row.gartnerReferenceCount === Number(row.id === id)),
+    "同名职能反查应只命中已确认的职能 ID", issues);
+  }
+  assert(confirmed.summary.pendingReview === 0 && confirmed.roleRows[0].mappingStatus === "已确认"
+    && confirmedHtml.includes("已确认的安全职能") && confirmedHtml.includes("职能甲")
+    && !confirmedHtml.includes("旧候选") && !confirmedHtml.includes("候选安全职能"), "已确认岗位被降级或混入旧候选", issues);
+  for (const patch of [{ review_status: "" }, { candidate_count: 2 }, { candidate_quality: "" },
+    { candidate_work_functions: [] }, { candidate_work_functions: [{ ...role.candidate_work_functions[0], status: "候选" }] }]) {
+    const mixed = roles(role, { ...role, ...patch, id: "r2", title: "岗位乙" });
+    const rendered = roleTable(mixed);
+    assert(mixed.summary.pendingReview === 1 && mixed.roleRows[1].reviewStatus === "待复核"
+      && rendered.includes("岗位乙 · 候选安全职能") && rendered.includes("岗位甲 · 已确认的安全职能"),
+    "混合清单未区分已确认和待复核的岗位", issues);
+  }
   const directory = context.window.sapdComponents.CapabilityDirectoryMaintenanceTable;
   const html = directory?.render({
     selectedId: "focus-2",

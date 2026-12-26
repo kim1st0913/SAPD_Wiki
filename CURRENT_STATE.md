@@ -8,15 +8,15 @@
 
 ## 当前安排
 
-- 0.5.0 沿用 Web 测试入口 `http://127.0.0.1:5173/`。R3 采用真实页面和部分业务数据。原设计会话与主控达成一致、用户确认后才实施，页面不展示非业务来源、行号或预览信息。
-- 第三批按[分工和验收范围](task_plan.md)推进。所有写入演练仅用隔离副本。协议实验仅在本机合成环境开展，停用真实客户端和代理联调。
+- 0.5.0 沿用 Web 测试入口 `http://127.0.0.1:5173/`。R3.1 采用真实页面和部分业务数据。原设计会话和主控已同意提交用户确认。正式实施等用户决定，页面不展示非业务来源、行号或预览信息。
+- 第二批已推送 GitHub main [`1989f84`](https://github.com/kim1st0913/SAPD_Wiki/commit/1989f84b9d0003882dc7f2d79d37c26ef7175fd5) 并核对远端。第三批按[分工和验收范围](task_plan.md)从同一提交分出并在本地集成，未提交。65 条项目检查和 124 项合并回归通过，详见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。写入演练仅用隔离副本，协议实验使用本机合成对端。暂不调用真实客户端和代理。
 
 - 前置核对完成。评估时的源码集合指纹为 `e86f3fb90ce0`，基于 `f3973d7` 和当时工作树。它早于本轮提交准备和 Windows 检查修正。本地详单在 `artifacts/preflight-20261212/`，系统交接在 `artifacts/session-handoff-20261212/`。
-- 首批已推送 GitHub main [`a9f0df82`](https://github.com/kim1st0913/SAPD_Wiki/commit/a9f0df82a16289f7b84c8ea4234420084a57670c)。[首批验收](docs/06-implementation/four-group-acceptance-0.4.3.md)涵盖现行 MCP、审批、工作区和跨模块回访。第二批延续该基线，纳入 0.5.0。第三批从远端复核后的同一提交分组。
-- A 成熟度已按 A1–A8 和 D1–D5 接入[隔离工作区](docs/08-maturity/043-isolated-workspace-acceptance.md)。模板版本、评分文件预览、报告、归档和试用均有独立测试。正式用户库、旧项目迁移和安装态仍待验。
-- C 协议及协作的[候选实现与复验](tests/protocol_043/README.md)单独使用 SDK 2.3.0，保留现行正式五工具入口。ACP 用合成子进程，A2A 用回环替身。第三方客户端与真实代理尚未接通。OI-200 维持退役。
-- B 全应用含 Dashboard 已在共享前端落地 Apple Shell 和莫兰迪配色。Web 供测试和看效果，正式交付仍是桌面应用。macOS 和 Windows 安装态各自验收，OI-138 继续暂停。
-- D [数据历史与核查](docs/06-implementation/data-quality-audit-0.4.3.md)确认沿用标准、职能、措施和策略行依据。OI-206 跟踪岗位回退，OI-207 跟踪 26 项措施来源缺失。维护包、生命周期包及完整工作台导出预检仍阻断。
+- 首批已推送 GitHub main [`a9f0df82`](https://github.com/kim1st0913/SAPD_Wiki/commit/a9f0df82a16289f7b84c8ea4234420084a57670c)。[首批验收](docs/06-implementation/four-group-acceptance-0.4.3.md)涵盖现行 MCP、审批、工作区和跨模块回访。第二批将已验收的 0.4.3 阶段成果纳入 0.5.0。
+- A 成熟度已按 A1–A8 和 D1–D5 接入[隔离工作区](docs/08-maturity/043-isolated-workspace-acceptance.md)。模板版本、评分文件预览、报告、归档和试用均有独立测试。第三批新增[离线副本迁移、核验和回退](docs/08-maturity/050-storage-rehearsal.md)。正式用户库和安装态仍待验。
+- C 协议及协作的[候选实现与复验](tests/protocol_043/README.md)单独使用 SDK 2.3.0，保留现行正式五工具入口。[第三批协议与任务恢复](docs/06-implementation/protocol-acp-acceptance-0.5.0.md)使用 ACP 合成子进程和 A2A 回环替身。第三方客户端与真实代理尚未接通。OI-200 维持退役。
+- B 第二批共享前端含 Dashboard，沿用 Apple Shell 和莫兰迪配色。第三批 R3.1 的内页、表格和交互为独立设计稿。Web 供测试和看效果，正式交付仍是桌面应用。macOS 和 Windows 安装态各自验收，OI-138 继续暂停。
+- D [数据历史与核查](docs/06-implementation/data-quality-audit-0.4.3.md)确认沿用标准、职能、措施和策略行依据。[第三批隔离副本](docs/06-implementation/data-repair-rehearsal-0.5.0.md)补齐 223 个标准定位，按 46 对既有决定修正 OI-206 的正反查。受保护包未换，OI-207 仍缺 26 项措施的来源和审批凭证。维护包、生命周期包及完整工作台导出预检仍阻断。
 - 正式页面继续走 dataClient 和版本化 API，对象身份以显式选中 ID 或后端同粒度响应为准。共享组件和界面延续 [DESIGN.md](DESIGN.md) 与[前端约束](frontend/capability-browser/AGENTS.md)。
 - OI-201 安全运行 R2.1 维持独立本地 Demo，主版本不提供业务入口。恢复迁移另行决策。
 

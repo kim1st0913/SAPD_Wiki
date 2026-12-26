@@ -8,7 +8,7 @@ import re
 import rfc8785
 
 from .loopback_peer import LoopbackPeer
-from .models import MAX_RESULT, ProtocolViolation, UnknownDelivery, decode, digest
+from .models import MAX_RESULT, JobError, ProtocolViolation, UnknownDelivery, decode, digest
 
 
 class A2AClient:
@@ -74,14 +74,16 @@ class A2AClient:
         })
 
     def start(self, job, service, stopping):
+        if stopping.is_set():
+            return "cancelled", "NOT_DISPATCHED", None
         self._verify_card()
-        if not service.authorized(job):
+        if not service.authorized(job) or stopping.is_set():
             return "cancelled", "NOT_DISPATCHED", None
         reply = self._send(job["message_id"], job["manifest"]["preview"])
         if set(reply) == {"message"}:
             msg = reply["message"]
             if (msg["role"] != "ROLE_AGENT" or set(msg) != {"messageId", "role", "parts"}
-                    or not msg["messageId"]):
+                    or not isinstance(msg["messageId"], str) or not msg["messageId"].strip()):
                 raise ProtocolViolation()
             return "pending_review", "A2A_MESSAGE", self._parts(msg["parts"])
         if set(reply) != {"task"}:
@@ -91,8 +93,16 @@ class A2AClient:
         return self._poll(job, service, stopping, remote, reply["task"], recovery=False)
 
     def reconcile(self, job, service, stopping):
+        if stopping.is_set():
+            raise UnknownDelivery()
+        try:
+            remote = service.reconciliation_target(job)
+        except JobError as exc:
+            if exc.code == "STALE_ATTEMPT":
+                raise
+            return "unknown", exc.code, None
         self._verify_card()
-        return self._poll(job, service, stopping, job["remote"], None, recovery=True)
+        return self._poll(job, service, stopping, remote, None, recovery=True)
 
     def _poll(self, job, service, stopping, remote, task, *, recovery):
         path = "/fixture/tasks/" + remote["id"]
@@ -141,8 +151,11 @@ class A2AClient:
                     if updated["answer"] and not need_auth:
                         self._verify_card()
                         mid = service.reserve_supplement(job)
-                        if mid:
-                            task = self._send(mid, proof, remote)["task"]
+                        if mid and not stopping.is_set():
+                            reply = self._send(mid, proof, remote)
+                            if set(reply) != {"task"}:
+                                raise ProtocolViolation()
+                            task = reply["task"]
                         break
                 continue
             if state not in ("TASK_STATE_WORKING", "TASK_STATE_SUBMITTED"):

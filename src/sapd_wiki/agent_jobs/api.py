@@ -95,7 +95,7 @@ def build_isolated_agent_api(root: Path, *, expected_host: str, session_token: s
                              acp_scenario="normal", a2a_scenario="normal", start_runner=True, peer=None):
     if (not re.fullmatch(r"127\.0\.0\.1:[0-9]{4,5}", expected_host)
             or not 1024 <= int(expected_host.split(":")[1]) <= 65535
-            or expected_host.split(":")[1] in ("5173", "28774", "28775") or not session_token):
+            or int(expected_host.split(":")[1]) in (5173, 28774, 28775, 28776) or not session_token):
         raise ValueError("An isolated loopback host and a local session are required")
     store = Store(Path(root))
     acp = AcpClient(store.root, acp_scenario)

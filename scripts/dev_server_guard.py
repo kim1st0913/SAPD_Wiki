@@ -549,6 +549,8 @@ def reserved_preview_port_blockers(port: int, runtime: dict[str, str]) -> list[s
         blockers.append(f"must be launched from the primary worktree: {primary_root}")
     if runtime.get("ephemeral_user_state") == "1":
         blockers.append("ephemeral user state is test-only")
+    if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
+        blockers.append("maturity upgrade candidates are test-only")
     for key, default_path in DEFAULT_RUNTIME_PATHS.items():
         value = runtime.get(key)
         if value:
@@ -816,6 +818,12 @@ def main() -> int:
     parser.add_argument("--fix-duplicates", action="store_true", help="Stop stale plain http.server processes on the selected port.")
     args = parser.parse_args()
     runtime = expected_runtime(args)
+    if ((args.start or args.restart) and os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip()
+            and (not args.ephemeral_user_state or args.mcp_platform_integration
+                 or os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip())):
+        print(json.dumps({"port": args.port, "result": "blocked",
+                          "error": "A maturity upgrade candidate requires a separate ephemeral loopback test service"}))
+        return 2
     reserved_port_blockers = reserved_preview_port_blockers(args.port, runtime)
     if (args.start or args.restart) and reserved_port_blockers:
         print(json.dumps({

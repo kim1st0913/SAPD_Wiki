@@ -14,9 +14,11 @@ from .local_mcp.readonly_runtime import FormalBaseRuntimeContext
 from .projection_contract import (
     UI_PROJECTION_SUITE_VERSION,
     ProjectionIdentity,
+    ProjectionManifestError,
     SemanticDigestError,
     semantic_digest,
 )
+from .reviewed_roles import project_roles, runtime_decisions
 from .standard_control_mapping import standard_control_mappings
 
 
@@ -262,6 +264,8 @@ class CapabilityMaintenanceProjectionService:
             "ordered_sequence": ordered_sequence,
             "counts": counts,
         }
+        if "gartner_roles" in data and self._identity.role_review_sha256:
+            semantic_payload["role_review_sha256"] = self._identity.role_review_sha256
         return {
             "contract_version": UI_PROJECTION_SUITE_VERSION,
             "identity": self._identity.to_dict(),
@@ -1102,7 +1106,7 @@ class CapabilityMaintenanceProjectionService:
         ]
         return objects, relations, ordered
 
-    def _maintenance_payload(self) -> dict[str, Any]:
+    def _maintenance_payload(self, *, include_role_review: bool = True) -> dict[str, Any]:
         snapshot = self._load_snapshot()
         lookup, _objects, _relations = self._shared_lookup_data()
         service_lookup = {
@@ -1196,6 +1200,14 @@ class CapabilityMaintenanceProjectionService:
             function_layers.append({**_project_object(layer), "groups": groups})
         references = [_project_object(item) for item in snapshot["by_type"]["gbt_42446_task_reference"]]
         roles = [_project_object(item) for item in snapshot["by_type"]["work_role_reference"]]
+        reviewed = runtime_decisions(
+            self._base_database.parent, self._identity.role_review_sha256,
+        ) if include_role_review else None
+        if reviewed is not None:
+            try:
+                roles = project_roles(roles, map(_project_object, snapshot["by_type"]["work_function"]), reviewed)
+            except ValueError as exc:
+                raise ProjectionManifestError("OI-038 role review does not match active objects") from exc
         stats = {
             "scope_types": len(scopes),
             "security_works": len(works),
@@ -1238,7 +1250,7 @@ class CapabilityMaintenanceProjectionService:
         }
 
     def maintenance_index(self) -> dict[str, Any]:
-        payload = self._maintenance_payload()
+        payload = self._maintenance_payload(include_role_review=False)
         sections = [
             ("scopes", "作用域清单"),
             ("services", "安全技术服务清单"),
@@ -1294,7 +1306,7 @@ class CapabilityMaintenanceProjectionService:
         )
 
     def maintenance_section(self, section: str) -> dict[str, Any]:
-        payload = self._maintenance_payload()
+        payload = self._maintenance_payload(include_role_review=section == "references")
         section_fields = {
             "scopes": ("scope_types",),
             "services": ("security_technical_services", "service_module_index"),

@@ -9,17 +9,15 @@
     { key: "supervision", label: "监督层", aliases: ["supervision", "监督层"] },
   ];
 
-  function chipList(items, empty = "暂无", limit = 4) {
+  function chipList(items, empty = "暂无") {
     const rows = utils.list(items).filter(Boolean);
     if (!rows.length) return `<span class="empty-inline">${utils.escapeHtml(empty)}</span>`;
-    const visible = rows.slice(0, limit);
-    const more = rows.length - visible.length;
-    return `${visible
+    return rows
       .map((item) => {
         const title = utils.escapeHtml(utils.titleOf(item));
         return `<span class="relation-chip"${display.annotationValueAttrs?.(utils, utils.titleOf(item)) || ` title="${title}" data-copy-text="${title}"`}><span class="relation-chip-text">${title}</span></span>`;
       })
-      .join("")}${more > 0 ? `<span class="relation-chip muted">+${more}</span>` : ""}`;
+      .join("");
   }
 
   function layerKeyOf(stakeholder) {
@@ -66,19 +64,15 @@
     `;
   }
 
-  function activityList(row) {
-    if (row.hasMissingActivity && !utils.list(row.activities).length) return '<span class="missing-pill">待补充</span>';
-    return chipList(row.activities, "待补充", 4);
-  }
-
   function render({ rows, summary = "" }) {
     const mappingRows = utils.list(rows);
+    const hasActivities = mappingRows.some((row) => utils.list(row.activities).some(Boolean));
     return `
       <section class="semantic-panel management-mapping-section">
         <div class="matrix-section-head">
           <div>
             <h3>管理视角映射矩阵</h3>
-            <p>单一能力归属 L2 流程组；关注点集合关联安全工作与 L3 流程</p>
+            <p>相关安全工作、职能与流程</p>
           </div>
           ${summary ? `<span>${utils.escapeHtml(summary)}</span>` : ""}
         </div>
@@ -89,8 +83,7 @@
                 <th>安全工作</th>
                 <th>安全职能</th>
                 <th>${utils.escapeHtml(display.label?.("l2_process_group", "L2 流程组") || "L2 流程组")}</th>
-                <th>${utils.escapeHtml(display.label?.("l3_process", "L3 流程") || "L3 流程")}</th>
-                <th>${utils.escapeHtml(display.label?.("l4_activity", "L4 活动") || "L4 活动")}</th>
+                <th>${hasActivities ? "L3 流程与 L4 活动" : "L3 流程"}</th>
               </tr>
             </thead>
             <tbody>
@@ -101,12 +94,14 @@
                       <td>${chipList(row.securityWorks, "暂无安全工作")}</td>
                       <td>${functionList(row.stakeholders)}</td>
                       <td>${chipList(row.processGroups, "暂无 L2 流程组")}</td>
-                      <td>${chipList(row.processReferences, "暂无 L3 流程")}</td>
-                      <td>${activityList(row)}</td>
+                      <td>
+                        ${chipList(row.processReferences, "暂无 L3 流程")}
+                        ${hasActivities ? `<div class="r31-activities"><small>L4 活动</small>${chipList(row.activities, "—")}</div>` : ""}
+                      </td>
                     </tr>
                   `,
                 )
-                .join("") || '<tr><td colspan="5"><div class="reference-empty">暂无管理映射</div></td></tr>'}
+                .join("") || '<tr><td colspan="4"><div class="reference-empty">暂无管理映射</div></td></tr>'}
             </tbody>
           </table>
         </div>

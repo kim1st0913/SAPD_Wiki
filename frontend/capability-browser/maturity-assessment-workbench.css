@@ -3204,7 +3204,7 @@
 
 /* 2026-07-13 scoring directory and result visualization */
 .maturity-v4-scoring-shell {
-  --maturity-score-directory-width: 304px;
+  --maturity-score-directory-width: 276px;
   position: relative;
   min-height: calc(100dvh - var(--topbar-height, 72px) - var(--page-header-height, 100px) - 100px);
   display: grid;
@@ -10774,7 +10774,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
   height: clamp(650px, calc(100vh - 235px), 760px);
   min-height: 650px;
   display: grid;
-  grid-template-columns: var(--maturity-score-directory-width, 304px) minmax(560px, 1fr) minmax(300px, 340px);
+  grid-template-columns: var(--maturity-score-directory-width, 276px) minmax(560px, 1fr) minmax(300px, 340px);
   align-items: stretch;
   border: 1px solid var(--maturity-line-strong);
   border-radius: var(--sapd-shell-radius-overlay, 14px);

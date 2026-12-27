@@ -47,13 +47,14 @@ async function main() {
   assert(includesAll(controlHeadSource, ['id="capabilityViewControls"', 'id="capabilitySearchInput"']) && !controlHeadSource.includes('id="capabilityFocusHeader"'), "能力页 Tab 与搜索未形成独立控制头，或对象标题仍被塞入控制头", issues);
   assert(shellSource.split('class="capability-workbench-head"').length - 1 === 1, "能力页仍存在重复对象标题头", issues);
   assert(includesAll(appSource, ["capabilityCatalogNarrowExpanded", "capabilityCatalogWidth", "(max-width: 1099px)", "DIRECTORY_PANE_METRICS.defaultWidth", "clampCapabilityCatalogWidth"]), "能力目录统一默认宽度、宽度记忆与窄屏自动折叠契约不完整", issues);
-  assert(config.capability.defaultDirectoryWidth === 304 && config.capability.directoryRange[0] === 240 && config.capability.directoryRange[1] === 520, "能力目录配置未锁定统一的 304px 默认宽度和 240—520px 范围", issues);
-  assert(includesAll(shellSource, ["DIRECTORY_PANE_METRICS", "defaultWidth: 304", "minWidth: 240", "maxWidth: 520", "directoryPaneMetrics"]), "App Shell 未提供共享目录宽度契约", issues);
+  assert(config.capability.defaultDirectoryWidth === 276 && config.capability.directoryRange[0] === 260 && config.capability.directoryRange[1] === 520, "能力目录配置未锁定统一的 276px 默认宽度和 260—520px 范围", issues);
+  assert(includesAll(shellSource, ["DIRECTORY_PANE_METRICS", "defaultWidth: 276", "minWidth: 260", "maxWidth: 520", "directoryPaneMetrics"]), "App Shell 未提供共享目录宽度契约", issues);
   assert(includesAll(appSource, ["CAPABILITY_WORKBENCH_MIN_WIDTH", "availableMaximum", "adaptiveScale", "adjustWorkspaceResizeFromKeyboard", "shell-directory-resizer"]), "能力目录拖拽未执行共享边界、宽屏坐标换算、键盘调整或主画布宽度保护", issues);
   assert(includesAll(maturitySource, ["components.AppShell?.directoryPaneMetrics", "shell-directory-pane shell-directory-pane-has-meta", "shell-directory-resizer"]), "评分目录未复用 App Shell 目录宽度和结构框架", issues);
   assert(includesAll(directoryShellSource, ["shell-directory-head", "shell-directory-title", "shell-directory-action", "shell-directory-tree", "shell-directory-resizer"]), "共享目录框架缺少统一外框、头部、操作、滚动体或拖动条 owner", issues);
-  assert(!stylesSource.includes("grid-template-columns: 320px 6px minmax(0, 1fr) !important"), "宽屏能力目录仍以 !important 固定 320px，阻塞分隔条调整", issues);
-  assert(includesAll(cssSource, ["grid-template-columns: 304px 6px minmax(760px, 1fr)", "calc(100dvh - 258px)"]), "能力目录 / resizer / 主画布轨道或可用高度不完整", issues);
+  assert(!/\.capability-workspace\s*\{[^{}]*grid-template-columns:[^;{}]*px[^;{}]*!important/.test(stylesSource),
+    "能力目录不应以 !important 强制固定宽度，阻塞分隔条调整", issues);
+  assert(includesAll(cssSource, ["grid-template-columns: 276px 6px minmax(0, 1fr)", "calc(100dvh - 258px)"]), "能力目录 / resizer / 主画布轨道或可用高度不完整", issues);
   assert(
     includesAll(cssSource, [
       ".capability-tree-pane {\n  container-type: inline-size;",
@@ -126,7 +127,7 @@ async function main() {
         fetchText(baseUrl, "components/EnvironmentBasemapViewer.js?v=p1-2-canvas-workbench-20260714-2"),
       ]);
       assert(liveIndex.includes("p1-canvas-workbench.css?v=p1-2-canvas-workbench-20260720-4"), "5173 未加载 P1-2 V12 样式", issues);
-      assert(liveCss.includes("P1-2 V11") && liveCss.includes("grid-template-columns: 304px 6px minmax(760px, 1fr)"), "5173 双画布基础样式未加载统一目录默认宽度", issues);
+      assert(liveCss.includes("P1-2 V11") && liveCss.includes("grid-template-columns: 276px 6px minmax(0, 1fr)"), "5173 双画布基础样式未加载统一目录默认宽度", issues);
       assert(liveCss.includes("position: static") && liveCss.includes("border: 1px solid rgba(53, 63, 76, 0.72)") && liveCss.includes(".capability-overview-summary-grid:has(.capability-overview-children-pane.has-sliding-scale)"), "5173 未加载参考图实际图片盒四边框与根能力全宽适应修复", issues);
       assert(!liveStyles.includes(".app-shell-integrated #appPageHeader .maintenance-section-tabs"), "5173 仍以标题区局部规则压缩全局胶囊导航", issues);
       assert(!liveCss.includes(".environment-title-tabs .environment-page-tabs"), "5173 仍加载环境线型局部覆盖", issues);

@@ -1,0 +1,105 @@
+#app #sourceList:has(.r4-cap-list) :is(.maintenance-table-endcap,.r4-cap-aside[hidden]){display:none!important}
+#app #maintenanceWorkspace #sourceList:has(.r4-cap-list) .source-local-search-body{padding:0;grid-template-rows:minmax(0,1fr)!important;overflow:hidden}
+#app #sourceList .r4-cap-list,#app #sourceList .r4-cap-commands{--mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;--line:#dbe3ec;--accent:#0068cc;font:normal 13px/1.45 var(--r3font);color:#172c46}
+#app #sourceList :is(.r4-cap-list,.r4-cap-commands) button{appearance:none;box-sizing:border-box;display:flex;align-items:center;justify-content:flex-start;width:auto;height:auto;min-height:0;padding:0;border:0;color:inherit;font:inherit;cursor:pointer;background:none;box-shadow:none;transition:background .09s}
+#app #sourceList :is(.r4-cap-list,.r4-cap-commands) :focus-visible{outline:2px solid #1682ea;outline-offset:-2px}
+#app #sourceList .r4-cap-commands,#app #sourceList .r4-segs{display:flex;align-items:center;gap:10px}
+#app #sourceList .r4-segs{background:#e5eaf1;border-radius:9px;gap:2px;box-shadow:inset 0 1px 2px #30476013;padding:2px}
+#app #sourceList .r4-cap-commands button{justify-content:center;color:#435771;font-size:12.5px;line-height:1;white-space:nowrap;font-weight:540;height:26px;border-radius:7px;padding:0 13px}
+#app #sourceList .r4-cap-commands button[aria-pressed=true]{color:#075da9;background:white;box-shadow:0 1px 3px #28486822,0 0 0 1px #59789a0f}
+#app #sourceList .r4-cap-commands button:hover{background:#f5f9ff}
+#app #sourceList .r4-cap-commands [data-rail]{height:30px;width:31px;padding:0}
+#app #sourceList .r4-depth select{border-radius:8px;border:1px solid #cdd8e5;background:linear-gradient(white,#fafcfe);font:520 12.5px var(--r3font);color:#294866;cursor:pointer;box-shadow:0 1px 2px #092a4f0a;width:105px;height:29px;padding-left:9px}
+#app #sourceList .r4-cap-list{--nav:240px;--panel:368px;display:flex;min-width:0;min-height:0;overflow:hidden;position:relative;isolation:isolate}
+#app #sourceList .r4-tree{background:linear-gradient(150deg,#f8fbff,#f2f6fa);width:var(--nav);flex:none;overflow-y:auto;overscroll-behavior:contain;border-right:1px solid var(--line);box-sizing:border-box;padding-bottom:16px}
+#app #sourceList .r4-cap-list[data-rail-open=false] .r4-tree{display:none}
+#app #sourceList .r4-rail-head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-inline:17px;font-size:12px;font-weight:610;color:#486080;height:34px;box-sizing:border-box;background:#f0f5fb}
+#app #sourceList .r4-rail-head span{font-size:11.5px;color:#657891;font-weight:470}
+#app #sourceList .r4-tree section{padding:12px 9px 10px}
+#app #sourceList .r4-tree section+section{border-top:1px solid #dfe7ef}
+#app #sourceList .r4-tree button{padding:7px 8px;width:100%;border-radius:8px;gap:7px;text-align:left;font-weight:490;color:#314966;min-height:34px;line-height:1.35}
+#app #sourceList .r4-tree .r4-parent{font-size:13.5px;font-weight:630;color:#162b45}
+#app #sourceList .r4-tree b{background:var(--tone);color:white;border-radius:6px;text-align:center;font:640 13px/21px var(--mono);width:21px;box-shadow:inset 0 1.5px 1px #ffffff38,0 1px 2px #1f3a5f24}
+#app #sourceList .r4-tree button:hover{background:#e9f1fa}
+#app #sourceList .r4-tree button[aria-current=true]{background:#dfedff;color:#005cbd}
+#app #sourceList .r4-tree code{font:555 11.5px var(--mono);color:var(--tone);width:41px;flex:none}
+#app #sourceList .r4-tree small{margin-left:auto;color:#506985;font-size:12px;font-variant-numeric:tabular-nums}
+#app #sourceList .r4-cap-list .r4-scroll{container-type:inline-size;border:0!important;border-radius:0!important;box-shadow:none!important;overflow:auto;overscroll-behavior:contain;flex:1;min-width:0;min-height:0;height:auto;max-height:none;background:white}
+#app #sourceList .r4-scroll table.r4-ledger{width:100%!important;min-width:0!important;table-layout:fixed;border:0;border-collapse:separate;border-spacing:0}
+#app #sourceList .r4-ledger col:first-child{width:154px}
+#app #sourceList .r4-ledger col:nth-child(2){width:clamp(190px,25cqw,270px)}
+#app #sourceList .r4-ledger col:last-child{width:102px}
+#app #sourceList table.r4-ledger tr[hidden]{display:none!important}
+#app #sourceList table.r4-ledger tr{cursor:pointer;outline:0;--bg:white;background:var(--bg);color:#162c46}
+#app #sourceList table.r4-ledger tr.depth-0{--bg:#eff5fc}
+#app #sourceList table.r4-ledger tr.depth-1{--bg:#f8fafd}
+#app #sourceList table.r4-ledger tr.depth-3{--bg:#fbfcff}
+#app #sourceList table.r4-ledger tr:is(:hover,:focus-visible){--bg:#f0f7ff}
+#app #sourceList table.r4-ledger tr[aria-selected=true]{--bg:#e6f2ff}
+#app #sourceList table.r4-ledger tr :is(th,td){height:45px;position:relative;vertical-align:middle;padding:8px 10px;color:inherit;font:450 13px/1.5 var(--r3font);text-align:left;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;border:0;border-bottom:1px solid #e4eaf1;background:var(--bg);transition:background-color 90ms}
+#app #sourceList table.r4-ledger tr th{background:#f4f7fb;color:#475b75;position:sticky;top:0;z-index:2;font-weight:600;font-size:12.5px;white-space:nowrap;cursor:default;border-bottom-color:#dbe3ec;height:34px;padding-block:4px}
+#app #sourceList table.r4-ledger tr th:first-child{padding-left:18px}
+#app #sourceList table.r4-ledger tr th:last-child{text-align:right;padding-right:28px}
+#app #sourceList table.r4-ledger tr.depth-0 td:first-child{box-shadow:inset 3px 0 var(--tone)}
+#app #sourceList table.r4-ledger tr[aria-selected=true] td:first-child{box-shadow:inset 3px 0 #007aff!important}
+#app #sourceList table.r4-ledger :is(.depth-0,.depth-1) td{padding-block:6px;height:40px}
+#app #sourceList .r4-ledger .r4-coding{display:flex;align-items:center;gap:3px;white-space:nowrap}
+#app #sourceList .r4-ledger .r4-coding code,#app #sourceList .r4-child code{color:var(--tone);font:580 12.5px/1.45 var(--mono);white-space:nowrap}
+#app #sourceList .r4-ledger .depth-1 .r4-coding{margin-left:9px}
+#app #sourceList .r4-ledger .depth-2 .r4-coding{margin-left:17px;border-left:1px solid var(--line)}
+#app #sourceList .r4-ledger .depth-3 .r4-coding{margin-left:33px;gap:8px}
+#app #sourceList .r4-ledger .depth-3 code{color:#655292;font-size:11.9px}
+#app #sourceList .r4-coding i{background:#9374c8;border-radius:100%;width:5px;height:5px;flex:none}
+#app #sourceList .r4-ledger .r4-coding .standard-group-toggle{display:grid;place-items:center;min-width:0;width:23px;height:24px;color:#6a819f;border-radius:6px}
+#app #sourceList .r4-ledger .standard-group-toggle:hover{color:#0577de;background:#dcecff}
+#app #sourceList .r4-ledger .standard-group-toggle svg{transition:transform .18s cubic-bezier(.22,1,.36,1)}
+#app #sourceList .r4-ledger .standard-group-toggle[aria-expanded=true] svg{transform:rotate(90deg)}
+#app #sourceList .r4-name{font-size:13.5px;font-weight:590;line-height:1.48}
+#app #sourceList .depth-0 .r4-name{font-size:14px;font-weight:660}
+#app #sourceList .depth-3 .r4-name{font-size:13px;font-weight:480}
+#app #sourceList .r4-name small.hierarchy-level-label{display:inline-block;min-width:0;width:auto;letter-spacing:normal;vertical-align:1px;font:550 10.5px/16px var(--mono);color:#326aa2;padding:0 4px;border-radius:4px;background:#e9f3ff;margin-right:6px}
+#app #sourceList .r4-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.57;color:#53657a;overflow:hidden;max-width:66ch}
+#app #sourceList :is(.depth-0,.depth-1) .r4-desc{-webkit-line-clamp:1}
+#app #sourceList .depth-3 .r4-desc{display:block}
+#app #sourceList .r4-count{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:12px;color:#536885;font-variant-numeric:tabular-nums;white-space:nowrap}
+#app #sourceList .r4-count svg{width:12px;color:#9aabbd}
+#app #sourceList tr[aria-selected=true] .r4-count svg{color:#0576dc}
+#app #sourceList .r4-cap-aside{width:var(--panel);background:linear-gradient(170deg,#f0f7ff,#fff 43%);border-left:1px solid var(--line);overflow:auto;display:flex;flex-direction:column;animation:r4-in .22s ease-out}
+#app #sourceList .r4-cap-aside .r4-info-label{display:flex;justify-content:space-between;align-items:center;padding:12px 17px;font-size:13px;font-weight:600;color:#436384;position:sticky;top:0;background:#f2f8ffed;backdrop-filter:blur(12px);border-bottom:1px solid #d9e7f6}
+#app #sourceList .r4-info-label button{background:#e5edf5;border-radius:99px;width:24px;height:24px;justify-content:center;color:#415878;font-size:18px}
+#app #sourceList .r4-cap-aside article{padding:24px 20px;animation:r4-fade .11s ease-out}
+#app #sourceList .r4-cap-aside h2{font-size:19px;font-weight:660;line-height:1.36;margin:12px 0}
+#app #sourceList .r4-cap-aside p{line-height:1.8;color:#3b536e;font-size:14px}
+#app #sourceList .r4-cap-aside h3{display:flex;justify-content:space-between;border-left:3px solid var(--tone);padding-left:9px;font-size:14px;margin:24px 0 9px}
+#app #sourceList .r4-cap-aside h3 small{font-weight:470;font-size:12px;color:#546988}
+#app #sourceList .r4-cap-aside .r4-trail{display:flex;align-items:center;gap:4px;flex-wrap:wrap;color:#637a98;font:500 12px var(--mono)}
+#app #sourceList .r4-cap-aside .r4-trail b{color:var(--tone)}
+#app #sourceList .r4-cap-aside .r4-child{width:100%;gap:10px;padding:12px 3px;line-height:1.5;border-bottom:1px solid #e3ebf2;text-align:left}
+#app #sourceList .r4-cap-aside .r4-child svg{margin-left:auto;color:#7892b0;flex:none}
+#app #sourceList .r4-cap-aside .r4-child:hover{background:#eef6ff}
+#app #sourceList .r4-map{margin:auto 17px 18px;text-decoration:none;text-align:center;background:linear-gradient(#1486f0,#0164cc);padding:10px;color:white;font-weight:590;border-radius:10px}
+@media(min-width:1650px){#app #sourceList .r4-cap-list{--nav:266px;--panel:400px}}
+@media(max-width:1649px){#app #sourceList .r4-cap-list[data-inspect=true] .r4-tree{display:none}}
+@media(max-width:1350px){#app #sourceList .r4-cap-list{--nav:216px;--panel:336px}}
+@media(max-width:1279px){#app #sourceList .r4-cap-aside{position:absolute;inset:0;width:100%;z-index:4;border:0}#app #sourceList .r4-cap-aside article{max-width:780px;width:100%;margin-inline:auto}#app #sourceList .r4-map{align-self:center;width:300px}}
+@media(max-width:1150px){#app #sourceList .r4-cap-list[data-rail-open=true] .r4-tree{position:absolute;inset:0 auto 0 0;z-index:3;box-shadow:6px 0 20px #0d33551c}}
+@container (max-width:790px){#app #sourceList .r4-ledger col:first-child{width:144px}#app #sourceList .r4-ledger col:nth-child(2){width:175px}#app #sourceList .r4-ledger col:last-child{width:96px}}
+#app #sourceList .r4-cap-aside button.r4-map{margin:auto 17px 18px;justify-content:center;background:linear-gradient(#1486f0,#0164cc);padding:10px;color:white;font-weight:590;border-radius:10px;flex:none}
+#app #sourceList .r4-tree button>span{text-wrap:balance}
+#app #sourceList .r4-cap-aside article{padding-bottom:16px}
+#app #sourceList .r4-ledger .r4-desc mark{display:inline}
+#app #maintenanceWorkspace #sourceList:has(.r4-cap-list) .source-local-search-body{align-items:stretch!important;align-content:stretch!important;min-height:0!important;height:100%!important;grid-template-columns:minmax(0,1fr)!important;box-sizing:border-box!important}
+#app #maintenanceWorkspace #sourceList .r4-cap-list{align-self:stretch!important;min-height:0!important;max-height:100%!important;height:100%!important;contain:size layout}
+#app #maintenanceWorkspace #sourceList .r4-cap-list .r4-scroll{min-height:0!important;height:100%!important;align-self:stretch!important;max-height:100%!important;overflow:auto!important}
+#app #maintenanceWorkspace #sourceList .r4-cap-list .r4-cap-aside{height:100%!important;max-height:100%!important;box-sizing:border-box;overflow-y:auto}
+#app #maintenanceWorkspace #sourceList .r4-cap-aside button.r4-map{margin:4px 20px 24px;align-self:stretch}
+#app #maintenanceWorkspace #sourceList .r4-cap-aside article p{margin-bottom:0}
+@media(max-width:1279px){#app #maintenanceWorkspace #sourceList .r4-cap-aside button.r4-map{align-self:center;max-width:65%;width:auto;padding-inline:26px}}
+#app #sourceList .r4-ledger tr.page-search-current-match>td{background-color:#f1f7ff!important}
+#app #sourceList .r4-ledger tr.page-search-current-match mark{background:#ffda7b;color:#322706;border-radius:3px}
+#app #sourceList .r4-ledger tr.page-search-current-match[aria-selected=true]>td{background-color:#dcecff!important}
+#app #sourceList table.r4-ledger tr:focus-visible{outline:2px solid #1682ea;outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){
+  #app #sourceList :is(.r4-cap-list,.r4-cap-commands),
+  #app #sourceList :is(.r4-cap-list,.r4-cap-commands) *{animation:none!important;transition:none!important}
+}

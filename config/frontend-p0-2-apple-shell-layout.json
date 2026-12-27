@@ -1,14 +1,16 @@
 {
-  "version": "frontend-p0-2-apple-shell-layout-0.4.3",
+  "version": "frontend-p0-2-native-r3.1-0.5.0",
   "risk_ids": ["FE-R02", "FE-R03", "FE-R44", "FE-R45", "FE-R47"],
   "runtime_surface": "shared_frontend_web_and_macos_app",
   "viewport_case": {
     "width": 1440,
     "height": 1024,
-    "topbar_height": 66,
-    "foundation_topbar_height": 56,
-    "dashboard_header_height": 83,
-    "page_header_height": 96,
+    "topbar_height": 52,
+    "page_header_height": 72,
+    "title_size": 24,
+    "shell_radius": 16,
+    "short_layout": { "max_height": 790, "min_width": 960, "topbar_height": 47, "page_header_height": 63 },
+    "fallback": { "foundation_topbar_height": 56, "topbar_height": 66, "dashboard_header_height": 83, "page_header_height": 96 },
     "minimum_main_height": 650
   },
   "title_contract": {
@@ -26,6 +28,7 @@
   "auxiliary_contract": {
     "maximum_resident_layers_per_ordinary_page": 1,
     "second_layer_mode": "overlay",
+    "maintenance_inspector": { "split_min_width": 1280, "compact_placement": "below-local-search" },
     "overlay_dismiss_event": "sapd:shell-auxiliary-dismiss",
     "ordinary_workspace_layouts": {
       "overviewWorkspace": "main-resident-auxiliary",
@@ -40,6 +43,7 @@
   },
   "directory_contract": {
     "shared_class": "shell-directory-pane",
+    "default_width": 276,
     "contour_owner": "outer-pane-only",
     "surface_radius": 10,
     "header_min_height": 40,

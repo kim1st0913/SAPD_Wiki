@@ -1,0 +1,204 @@
+/* Dictionary columns and presentation of contiguous business groups. */
+#app #sourceList :is(.scope-maintenance-table:not(.scope-subclass-table), .process-maintenance-table, .security-work-table, .application-system-directory-table) {
+  --r4-mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+  width:100%; min-width:0; table-layout:fixed;
+}
+#app #maintenanceWorkspace #sourceList table:where(.scope-maintenance-table:not(.scope-subclass-table), .process-maintenance-table, .security-work-table, .application-system-directory-table) tr > :is(th,td) {
+  min-width:0; max-width:none; text-align:left;
+  overflow-wrap:anywhere; white-space:normal;
+}
+/* During a saved Issue visit, show the original column and its header.
+   Keep the focused cell visible while the marker index is repainted. */
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table):not(:has(
+  tr[data-maintenance-id] > td:nth-child(3):is(:focus-within,[data-user-note-anchor-active],[data-user-note-anchor-cell-active]),
+  tr[data-maintenance-id] > td:nth-child(3) [data-user-note-anchor-active]
+)) tr:not(.r4-table-group) > :nth-child(3) { display:none }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table):has(
+  tr[data-maintenance-id] > td:nth-child(3):is(:focus-within,[data-user-note-anchor-active],[data-user-note-anchor-cell-active]),
+  tr[data-maintenance-id] > td:nth-child(3) [data-user-note-anchor-active]
+) tr.r4-table-group { display:none }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table:not(:has(
+  tr[data-maintenance-id] > td:nth-child(-n+2):is(:focus-within,[data-user-note-anchor-active],[data-user-note-anchor-cell-active]),
+  tr[data-maintenance-id] > td:nth-child(-n+2) [data-user-note-anchor-active]
+)) tr:not(.r4-table-group) > :nth-child(-n+2) { display:none }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table:has(
+  tr[data-maintenance-id] > td:nth-child(-n+2):is(:focus-within,[data-user-note-anchor-active],[data-user-note-anchor-cell-active]),
+  tr[data-maintenance-id] > td:nth-child(-n+2) [data-user-note-anchor-active]
+) tr.r4-table-group { display:none }
+#app #maintenanceWorkspace #sourceList table.security-work-table:not(:has(
+  tr[data-maintenance-id] > td:first-child:is(:focus-within,[data-user-note-anchor-active],[data-user-note-anchor-cell-active]),
+  tr[data-maintenance-id] > td:first-child [data-user-note-anchor-active]
+)) tr:not(.r4-table-group) > :first-child { display:none }
+#app #maintenanceWorkspace #sourceList table.maintenance-data-table tbody tr.r4-table-group > td {
+  width:auto; padding:5px 14px; height:30px; background:#eef4fb;
+  border:0; border-bottom:1px solid #dce6f0; box-shadow:none;
+}
+#app #sourceList .r4-group-title {
+  display:flex; gap:8px; align-items:center; font-size:12px;
+  line-height:1.45; letter-spacing:0; color:#435e7d;
+}
+#app #sourceList .r4-group-title strong { font-size:12.5px; color:inherit; font-weight:650 }
+#app #sourceList .r4-group-count { font-variant-numeric:tabular-nums; color:#67829e }
+#app #sourceList .r4-domain { margin-left:auto; color:#647c95; font-weight:450; text-align:right }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table tbody tr.r4-table-group > td {
+  position:sticky; top:var(--r4-head-height,36px); z-index:2;
+}
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table tr > :nth-child(3) { width:auto }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table tr > :nth-child(4) { width:17%; color:#768599 }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table tr > :nth-child(5) { width:130px; text-align:right !important }
+#app #maintenanceWorkspace #sourceList table.process-maintenance-table tr[data-maintenance-id] > td { height:41px; padding-block:7px }
+#app #maintenanceWorkspace #sourceList table:is(.process-maintenance-table,.security-work-table) tr.active > :is(td:nth-child(3):has(strong),td:has(.security-work-code-list)) {
+  box-shadow:inset 3px 0 #1684e4;
+}
+
+/* The count columns override the shared left-aligned table headers. */
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) thead tr > th {
+  white-space:nowrap; overflow-wrap:normal; padding-inline:12px;
+}
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr > :first-child { width:max(96px,12%) }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr > :nth-child(2) { width:max(110px,16%) }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr > :nth-child(4) { width:auto }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr > :nth-child(5) { width:116px; text-align:right !important }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr > :nth-child(6) { width:104px; text-align:right !important }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) tr[data-maintenance-id] > td { height:44px; padding-block:7px }
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) td:first-child strong,
+#app #maintenanceWorkspace #sourceList table.security-work-table .security-work-code-list > span {
+  font:650 12.5px/1.5 var(--r4-mono); background:none; color:#233b55;
+  padding:0; border:none; border-radius:0; box-shadow:none;
+}
+#app #maintenanceWorkspace #sourceList table:is(.scope-maintenance-table:not(.scope-subclass-table),.process-maintenance-table) button.maintenance-count-bubble[data-tooltip] {
+  font:550 13px/1.4 var(--r4-mono); font-variant-numeric:tabular-nums; color:#3f5571;
+  display:inline-flex; align-items:center; justify-content:flex-end; gap:10px;
+  min-width:28px; min-height:28px; width:auto; border:none;
+  box-shadow:none; padding:0; background:transparent;
+}
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table .r4-meter::after {
+  content:""; display:block; width:44px; height:3px;
+  border-radius:3px; background:linear-gradient(to right,#599de5 var(--r4-fill),#e3ebf5 var(--r4-fill));
+}
+#app #maintenanceWorkspace #sourceList table.scope-maintenance-table:not(.scope-subclass-table) button.maintenance-count-bubble.r4-zero[data-tooltip] { color:#8a99ad }
+#app #sourceList .r4-unfilled {
+  display:inline-block; color:#758499; background:#f0f3f7;
+  padding:2px 7px; border-radius:5px; font-size:12px;
+}
+
+/* Static scope references retain the business text color, without a button surface. */
+#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs .source-chip-row {
+  align-items:flex-start; gap:7px 14px;
+}
+#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip {
+  display:inline-flex; align-items:baseline; gap:7px;
+  background:none; border:0; box-shadow:none; border-radius:0;
+  margin:0; padding:0; cursor:text; user-select:text;
+}
+#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip::before {
+  content:""; display:block; width:4px; flex:0 0 4px; height:4px; border-radius:50%;
+  background:currentColor; opacity:.52; transform:translateY(-3px);
+}
+#app #maintenanceWorkspace #sourceList:has(:is(.scope-maintenance-table,.technical-service-maintenance-table)) .source-catalog-tools:has(.page-search-match-status:empty) {
+  grid-template-columns:minmax(0,1fr) 0 28px 28px;
+}
+
+/* The whole shortcut set fits, or only the full scope selector is shown. */
+#app #maintenanceWorkspace #sourceCatalogPane:has(.r4-scope-filter),
+#app #maintenanceWorkspace #sourceList:has(.r4-scope-filter),
+#app #maintenanceWorkspace #sourceList:has(.r4-scope-filter) .source-local-search-body {
+  grid-template-columns:minmax(0,1fr); max-width:100%; min-width:0;
+}
+#app #maintenanceWorkspace #sourceList .source-local-search-toolbar:has(.r4-scope-filter) {
+  display:grid; grid-template-columns:minmax(0,1fr) clamp(250px,22vw,324px); width:100%; box-sizing:border-box;
+}
+#app #maintenanceWorkspace #sourceList:has(.r4-scope-filter) .source-catalog-tools {
+  width:100%; max-width:none;
+}
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table { min-width:0 }
+#app #maintenanceWorkspace #sourceCatalogPane #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :is(td,th) {
+  padding-inline:9px; min-width:0; overflow-wrap:anywhere;
+}
+#app #sourceList .source-local-toolbar-leading:has(.r4-scope-filter) { display:block; min-width:0; overflow:hidden }
+#app #sourceList .r4-scope-filter {
+  position:relative; display:flex; align-items:center; gap:5px;
+  overflow:visible; max-width:100%; padding:4px 1px;
+}
+#app #sourceList .r4-scope-filter button.r4-scope-tab {
+  display:inline-flex; align-items:center; flex:none; justify-content:center;
+  gap:5px; border:0; box-shadow:none; min-width:0; min-height:29px;
+  font-size:12px; font-weight:590; padding:4px 9px; background:#f1f4f8;
+  color:#465c73; border-radius:14px; white-space:nowrap; cursor:pointer;
+}
+#app #sourceList .r4-scope-tab span { font-size:11.5px; font-variant-numeric:tabular-nums; opacity:.83 }
+#app #sourceList .r4-scope-filter button.r4-scope-tab:hover { background:#e3edf8 }
+#app #sourceList .r4-scope-filter button.r4-scope-tab[aria-pressed=true] { background:#0875d9; color:white }
+#app #sourceList .r4-scope-filter .r4-scope-select {
+  box-sizing:border-box; width:210px; max-width:100%; min-width:0; flex:none; height:29px;
+  font:530 12px var(--r3font); border:1px solid #d8e1ed; border-radius:8px; background:white;
+  color:#30567c; padding-inline:7px; cursor:pointer;
+}
+#app #sourceList .r4-scope-filter .r4-scope-select.has-choice { background:#ebf5ff; color:#005fae }
+#app #sourceList .r4-scope-filter.is-compact button.r4-scope-tab { display:none }
+
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr.r4-filter-out { display:none }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :nth-child(1) { width:20% }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :nth-child(2) { width:28% }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :nth-child(3) { width:20% }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :nth-child(4) { width:84px }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:not(.standard-group-row) > :nth-child(5) { width:auto }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr.maintenance-data-row td { padding-block:6px; height:52px }
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table .r3-links.env > span {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  overflow:hidden; line-height:1.45; min-width:0; white-space:normal;
+}
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table .r3-more {
+  color:#728297; background:#f1f4f8; border:0; padding:3px 5px;
+}
+#app #maintenanceWorkspace #sourceList table.technical-service-maintenance-table tr:is(:hover,.active,:focus-within) .r3-more { color:#076bc2; background:#deeeff }
+
+/* Security work. Retain each separate association. */
+#app #maintenanceWorkspace #sourceList table.security-work-table tr > :nth-child(2) { width:18% }
+#app #maintenanceWorkspace #sourceList table.security-work-table tr > :nth-child(3) { width:24% }
+#app #maintenanceWorkspace #sourceList table.security-work-table tr > :nth-child(4) { width:25% }
+#app #maintenanceWorkspace #sourceList table.security-work-table tr > :nth-child(5) { width:auto }
+#app #maintenanceWorkspace #sourceList table.security-work-table :is(.security-work-code-list,.security-work-relation-list) { display:grid; gap:5px; justify-content:start }
+#app #maintenanceWorkspace #sourceList table.security-work-table span.security-work-map-pill {
+  display:block; background:none; border:0; border-radius:0;
+  padding:0; color:#243449; font-size:13px; line-height:1.6; font-weight:430;
+}
+#app #sourceList .security-work-map-pill > .r4-short-code {
+  display:inline-block; background:#e9f3ff; color:#256597; border-radius:4px;
+  padding:1px 4px; margin-right:6px; font:550 11.5px/1.4 var(--r4-mono);
+}
+
+/* Each lane mirrors the component order in one real system row. */
+#app #sourceList .application-system-directory-scroll { display:block; overflow:auto; container-type:inline-size }
+#app #maintenanceWorkspace #sourceList table.application-system-directory-table tr > :first-child { width:17% }
+#app #maintenanceWorkspace #sourceList table.application-system-directory-table tr > :nth-child(2) { width:43% }
+#app #maintenanceWorkspace #sourceList table.application-system-directory-table tr > :nth-child(3) { width:auto }
+#app #maintenanceWorkspace #sourceList table.application-system-directory-table tr[data-maintenance-id] td { padding:15px 14px; line-height:1.65; height:74px }
+#app #sourceList .application-component-preview { display:flex; flex-wrap:wrap; gap:5px }
+#app #sourceList :is(.r4-component,.r4-arch-title,.r4-arch-component) {
+  cursor:pointer; min-width:0; min-height:26px; border:none;
+  font-size:12.5px; font-weight:530; line-height:1.4;
+  background:#e9f5f8; color:#23627b; box-shadow:none; border-radius:8px;
+  white-space:normal; padding:4px 9px;
+}
+#app #sourceList .r4-architecture { padding:22px 20px 24px; background:#fbfcfe; border-top:1px solid #dfe7f0 }
+#app #sourceList .r4-arch-head { display:flex; align-items:center; gap:12px; margin-bottom:14px }
+#app #sourceList .r4-arch-head h3 { font-size:15px; font-weight:650; color:#1e344b; margin:0 }
+#app #sourceList .r4-arch-head span { font-size:12px; color:#62758b }
+#app #sourceList .r4-arch-track {
+  --tint:#e9f2fc; --ink:#285d98; display:grid; grid-template-columns:16% minmax(0,1fr);
+  align-items:center; padding:12px 0; border-top:1px solid #e6ecf4;
+}
+#app #sourceList .r4-arch-track:nth-child(3) { --tint:#e3f5f3; --ink:#146968 }
+#app #sourceList .r4-arch-track:nth-child(4) { --tint:#f0edfd; --ink:#5d5292 }
+#app #sourceList button.r4-arch-title { justify-self:start; text-align:left; font-size:13px; font-weight:630; background:none; color:var(--ink) }
+#app #sourceList .r4-arch-lane { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px }
+#app #sourceList button.r4-arch-component { min-height:42px; background:var(--tint); color:var(--ink) }
+#app #sourceList button:is(.r4-component,.r4-arch-component,.r4-arch-title):is(:hover,:focus-visible) {
+  color:#075eac; background:#d9eeff; box-shadow:inset 0 0 0 1px #8bc3fc;
+}
+@container (max-width:780px) {
+  #app #sourceList .r4-arch-track { grid-template-columns:1fr; gap:6px }
+  #app #sourceList .r4-arch-lane { display:flex; flex-wrap:wrap }
+  #app #sourceList button.r4-arch-component { flex:1 1 84px }
+}

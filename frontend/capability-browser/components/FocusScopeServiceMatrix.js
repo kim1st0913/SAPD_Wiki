@@ -57,7 +57,7 @@
         const link = isService && context.focusId && context.relationType === "security_technical_service"
           && item.navigationId && item.id === item.navigationId;
         const tag = link ? "button" : "span";
-        const action = link ? ` type="button" data-shell-service-id="${utils.escapeHtml(item.navigationId)}" title="打开服务定义"` : "";
+        const action = link ? ` type="button" data-shell-service-id="${utils.escapeHtml(item.navigationId)}" data-shell-scope-id="${utils.escapeHtml(context.scopeId || "")}" title="查看服务详情"` : "";
         return `<${tag}${action} class="relation-chip ${technicalChipClass(kind)}"${annotationAttrs(annotationText)}${serviceScopeAttrs(item, kind)} ${capabilityRelationAnchorAttrs(item, kind, context)}>${kind && !isService ? `<em>${utils.escapeHtml(kind)}</em>` : ""}<span class="relation-chip-text">${utils.escapeHtml(label)}</span></${tag}>`;
       })
       .join("")}${more > 0 ? `<span class="relation-chip muted">+${more}</span>` : ""}`;
@@ -70,7 +70,7 @@
         <details>
           <summary>候选服务 ${utils.list(row.candidateServices).length}</summary>
           <div class="source-chip-row">${chipList(row.candidateServices, "暂无候选服务", 8, "安全技术服务")}</div>
-          <p>${utils.escapeHtml(row.exceptionMessage || "需要后端/ETL确认")}</p>
+          <p>${utils.escapeHtml(row.exceptionMessage || "关联关系尚未确认")}</p>
         </details>
       </div>
     `;
@@ -82,7 +82,7 @@
         <div class="matrix-section-head">
           <div>
             <h3>技术视角映射矩阵</h3>
-            <p>当前关注点 → 作用域 → 安全技术服务 → 安全技术模块/措施</p>
+            <p>按作用域查看服务及对应的技术模块和措施</p>
           </div>
           <span>0 服务</span>
         </div>
@@ -115,7 +115,7 @@
         <div class="matrix-section-head">
           <div>
             <h3>技术视角映射矩阵</h3>
-            <p>关注点 × 作用域 → 安全技术服务 → 安全技术模块/措施</p>
+            <p>按作用域查看服务及对应的技术模块和措施</p>
           </div>
           ${summary ? `<span>${utils.escapeHtml(summary)}</span>` : ""}
         </div>
@@ -134,8 +134,8 @@
                   (row) => `
                     <tr>
                       <td><strong>${utils.escapeHtml(row.scope.code || "")}</strong><span>${utils.escapeHtml(row.scope.title)}</span></td>
-                      <td>${row.status === "ambiguous_service_mapping" ? `<span class="missing-pill">${utils.escapeHtml(display.state?.("mapping_exception") || "映射异常")}</span>${exceptionDetails(row)}` : chipList(row.services, display.state?.("no_applicable_service") || "无适用服务", Infinity, "安全技术服务", { focusId: row.focus?.id, relationType: "security_technical_service" })}</td>
-                      <td>${row.status === "ambiguous_service_mapping" ? `<span class="empty-inline">${utils.escapeHtml(display.state?.("pending_review") || "待确认")}</span>` : chipList(row.modules, row.status === "no_service" ? display.state?.("not_applicable") || "不适用" : display.state?.("no_module_or_measure") || "/", Infinity, "", { focusId: row.focus?.id })}</td>
+                      <td>${row.status === "ambiguous_service_mapping" ? `<span class="missing-pill">${utils.escapeHtml(display.state?.("mapping_exception") || "映射异常")}</span>${exceptionDetails(row)}` : chipList(row.services, display.state?.("no_applicable_service") || "无适用服务", Infinity, "安全技术服务", { focusId: row.focus?.id, scopeId: row.scope?.id || row.scope?.code, relationType: "security_technical_service" })}</td>
+                      <td>${row.status === "ambiguous_service_mapping" ? `<span class="empty-inline">${utils.escapeHtml(display.state?.("pending_review") || "待确认")}</span>` : chipList(row.modules, row.status === "no_service" ? display.state?.("not_applicable") || "不适用" : "—", Infinity, "", { focusId: row.focus?.id })}</td>
                     </tr>
                   `,
                 )

@@ -139,7 +139,7 @@
     const standards = utils.list(standardRows);
     const roles = utils.list(roleRows);
     if (!standards.length && !roles.length) {
-      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无岗位参考页面数据，请确认 ETL 是否已导出 gbt_42446_references 与 gartner_roles。")}</div>`;
+      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无岗位参考页面。")}</div>`;
     }
     const normalizedTab = activeTab === "gartner" ? "gartner" : "gbt";
     return `
@@ -204,7 +204,7 @@
           .map(
             (item) => `
               <span class="security-work-map-pill">
-                ${utils.escapeHtml([item.code, utils.titleOf(item, "")].filter(Boolean).join(" "))}
+                ${item.code ? `<span class="r4-short-code">${utils.escapeHtml(item.code)}</span> ` : ""}${utils.escapeHtml(utils.titleOf(item, ""))}
               </span>
             `,
           )

@@ -2612,7 +2612,8 @@ def build_handler(
                     self.send_json(200, runtime.delete_export_profile(export_profile_parts[4]))
                 else:
                     params = parse_qs(parsed.query)
-                    target_ref = unquote((params.get("target_ref") or [""])[0])
+                    # parse_qs decoded the URL once. Escapes inside the key are literal.
+                    target_ref = (params.get("target_ref") or [""])[0]
                     self.send_json(200, runtime.delete_favorite(target_ref))
             except ValueError as error:
                 self.send_json(400, {"ok": False, "error": str(error)})

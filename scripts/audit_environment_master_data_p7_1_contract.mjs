@@ -290,7 +290,24 @@ assert.equal(
 for (const count of environmentContextCounts) {
   assert.ok(html.includes(`展开关联（${count}）`));
 }
-assert.ok(html.includes("保留所属信息化环境与环境子类的精确上下文"));
+assert.doesNotMatch(html, /兼容目录|环境主数据字典分类操作|保留所属信息化环境|environment-directory-compatibility-notice/);
+assert.match(html, /aria-label="环境分类"/);
+const contextRows = [...html.matchAll(/<tr class="environment-master-context-row"[\s\S]*?<\/tr>/g)];
+const contexts = master.masterCategories.flatMap((category) => category.records.flatMap((record) => record.contexts));
+assert.equal(contextRows.length, contexts.length);
+contexts.forEach((context, index) => {
+  const row = contextRows[index][0];
+  const escape = componentSandbox.window.sapdComponents.utils.escapeHtml;
+  assert.ok(row.includes(escape(context.contextPath.join(" / "))));
+  for (const [attribute, value] of [
+    ["data-context-ref", context.contextRef],
+    ["data-environment-id", context.routeParams.environment_id],
+    ["data-environment-segment-id", context.routeParams.segment_id],
+    ["data-environment-object-id", context.routeParams.object_id],
+  ]) {
+    assert.ok(row.includes(`${attribute}="${escape(value || "")}"`), `${context.contextRef} ${attribute}`);
+  }
+});
 assert.ok(html.includes("<th>编号</th>"));
 assert.ok(!html.includes("编号 / 状态"));
 assert.ok(!html.includes("environment-master-status"));
@@ -316,16 +333,9 @@ assert.ok(
   ),
   "interactive controls inside master rows must not trigger row-selection rerenders",
 );
-assert.ok(
-  styles.includes("grid-template-rows: auto auto minmax(0, 1fr)"),
-  "directory must keep notice, toolbar and table in top-aligned tracks",
-);
-assert.ok(
-  styles.includes(
-    ".source-local-search-body:has(.environment-object-directory-table.is-master)",
-  ),
-  "environment directory layout override must outrank the later shared hierarchical selector",
-);
+const inspection = readFileSync(resolve(root, "frontend/capability-browser/native-inspection.css"), "utf8");
+assert.match(inspection, /\.source-local-search-body:has\(\.environment-object-directory-table\.is-master\)\s*\{\s*grid-template-rows:auto minmax\(0,1fr\)/);
+assert.match(inspection, /\.source-local-search-body:has\(\.environment-directory-compatibility-notice \+ \.capability-directory-toolbar\)\s*\{\s*grid-template-rows:auto auto minmax\(0,1fr\)/);
 assert.ok(
   componentSource.includes('`展开关联（${contexts.length}）`'),
   "expand button count must come from the rendered context collection",

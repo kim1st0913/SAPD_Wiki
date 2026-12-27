@@ -36,7 +36,8 @@ const activation = snippet(appJs, "function activateGlobalSearchResult(result)",
 const searchInputHandler = snippet(appJs, '$("searchInput")?.addEventListener("input"', '$("capabilitySearchInput")?.addEventListener("input"');
 const capabilityInputHandler = snippet(appJs, '$("capabilitySearchInput")?.addEventListener("input"', 'document.addEventListener("input", (event) => {');
 const environmentInputHandler = snippet(appJs, 'if (event.target?.id !== "environmentSearchInput") return;', '$("devLifecycleStageSearch")?.addEventListener');
-const sourceInputHandler = snippet(appJs, 'if (event.target?.id !== "sourceSearchInput") return;', "renderMaintenance();");
+const sourceInputHandler = snippet(appJs, 'if (event.target?.id !== "sourceSearchInput") return;', "  });");
+const sourceInputAction = snippet(appJs, "function applySourceSearchInput(input)", "\nfunction ");
 const devLifecycleInputHandler = snippet(appJs, '$("devLifecycleStageSearch")?.addEventListener("input"', '$("dataLifecycleStageSearch")?.addEventListener("input"');
 const dataLifecycleInputHandler = snippet(appJs, '$("dataLifecycleStageSearch")?.addEventListener("input"', '$("environmentTree")?.addEventListener("click"');
 const relationFilterHandler = snippet(appJs, 'const input = event.target.closest("[data-relation-filter]");', '$("detail")?.addEventListener("pointerdown"');
@@ -72,7 +73,12 @@ const checks = [
   },
   {
     id: "source_search_uses_scoped_search",
-    ok: sourceInputHandler.includes("setScopedSearch(event.target.value)"),
+    ok: sourceInputHandler.includes("applySourceSearchInput(event.target)") &&
+      sourceInputAction.includes("const { value, selectionStart } = input") &&
+      sourceInputAction.includes("deferIssueNavigation(apply") &&
+      sourceInputAction.includes("state.selectedMaintenanceId = null") &&
+      sourceInputAction.includes("setScopedSearch(value)") &&
+      !sourceInputAction.includes("state.globalSearch"),
     message: "source table search must use scoped page search.",
   },
   {
@@ -482,7 +488,10 @@ const checks = [
       appJs.includes("function revealPageSearchTarget") &&
       appJs.includes("function flushPageSearchReveal") &&
       appJs.includes("page-search-target-highlight") &&
-      appJs.includes("queuePageSearchReveal(event.target.value)") &&
+      sourceInputAction.includes("queuePageSearchReveal(value)") &&
+      sourceInputAction.includes("renderMaintenance();") &&
+      sourceInputAction.includes("flushPageSearchReveal();") &&
+      sourceInputAction.includes('restoreSearchInputFocus("sourceSearchInput", selectionStart)') &&
       appJs.includes("queuePageSearchReveal(event.target.value, \"development-security\")") &&
       appJs.includes("queuePageSearchReveal(event.target.value, \"data-security\")") &&
       stylesCss.includes(".page-search-target-highlight") &&

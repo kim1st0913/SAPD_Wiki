@@ -6,7 +6,7 @@
   const relationLabel = (key, fallback) => display.relationLabel?.(key) || fallback;
   const displayState = (key, fallback) => display.state?.(key, fallback) || fallback;
   const TECHNICAL_MEASURES_FIELD = "security_technical_measures";
-  const TECHNICAL_MEASURES_EMPTY_MESSAGE = "暂无安全技术措施数据，请确认 ETL 是否已导出 security_technical_measures。";
+  const TECHNICAL_MEASURES_EMPTY_MESSAGE = "暂无安全技术措施。";
   const PENDING_TEXT = "待补充";
   const NOT_APPLICABLE_TEXT = "不适用";
   const WORK_FUNCTION_LAYERS = [
@@ -45,7 +45,7 @@
       if (matches.length > 1) {
         return {
           id: null, row: null, status: "ambiguous", source: selectionSource, grain, requestedId,
-          message: `${label || "当前对象"}“${requestedId}”存在多条记录，请重新选择。`,
+          message: `${label || "当前对象"}存在多条记录，请重新选择。`,
         };
       }
       const row = matches[0] || null;
@@ -67,7 +67,7 @@
         source: selectionSource,
         grain,
         requestedId,
-        message: `未定位到${label || "当前对象"}：${requestedId}`,
+        message: `未定位到${label || "当前对象"}，请重新选择。`,
       };
     }
     const defaultRow = allRows[0] || null;
@@ -93,6 +93,7 @@
     };
   }
   const identityOf = (value, fallback = "unknown") => text(value?.id || value?.name || value?.title || value?.code || fallback).trim();
+  const serviceTargetId = (service) => objectId(service) || text(service?.code).trim();
   const serviceIdentity = (service) => text(service?.id || service?.code || service?.title || service?.name || titleOf(service, "未命名服务")).trim();
   const hasOwn = (object, key) => Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
   const isApplicableService = (service) => {
@@ -411,7 +412,7 @@
         return {
           focus: compactEntity(group.focus),
           scope: compactEntity(group.scope, "未命名作用域"),
-          services: confirmedServices.map((service) => ({ ...compactEntity(service), navigationId: service.id || "" })),
+          services: confirmedServices.map((service) => ({ ...compactEntity(service), navigationId: serviceTargetId(service) })),
           candidateServices: candidateServices.map(compactEntity),
           technologyModules,
           technicalMeasures,
@@ -419,7 +420,7 @@
           serviceCount: group.serviceCount || candidateServices.length,
           status,
           exceptionType: isAmbiguous ? "ambiguous_service_mapping" : "",
-          exceptionMessage: isAmbiguous ? "同一关注点与同一作用域下出现多个候选安全技术服务，需要后端/ETL确认，前端不自动选择。" : "",
+          exceptionMessage: isAmbiguous ? "该关注点在此作用域下有多项候选服务。" : "",
           isExplicitNoService,
         };
       });
@@ -1675,7 +1676,7 @@
     const isFocus = selectedDetail?.type === "capability_focus";
     const canUseObjectProjection = capabilityProjectionMatchesSelected(capabilityProjection, selectedDetail);
     const projectedTechnicalRows = canUseObjectProjection ? list(capabilityProjection?.technicalMappingRows || capabilityProjection?.technical_mapping_rows)
-      .map((row) => ({ ...row, services: list(row.services).map((service) => ({ ...service, navigationId: service.id || "" })) })) : [];
+      .map((row) => ({ ...row, services: list(row.services).map((service) => ({ ...service, id: serviceTargetId(service), navigationId: serviceTargetId(service) })) })) : [];
     const projectedManagementRows = canUseObjectProjection ? list(capabilityProjection?.managementMappingRows || capabilityProjection?.management_mapping_rows) : [];
     const projectedStandardRows = canUseObjectProjection ? list(capabilityProjection?.standardMappingRows || capabilityProjection?.standard_mapping_rows) : [];
     const selectedProjectedStandardRows = projectedStandardRows.filter((row) => visibleFocusIdSet.has(row.focus?.id));
@@ -1978,10 +1979,6 @@
     const sourceLabel = businessText(measure?.source_label || measure?.sourceLabel || measure?.source_kind || measure?.sourceKind);
     const status = measureStatusText(measure?.status || measure?.state, name === PENDING_TEXT ? PENDING_TEXT : "正常");
     const mappingStatusLabel = businessText(measure?.mapping_status_label || measure?.mappingStatusLabel, status === PENDING_TEXT ? "待补充关联安全技术服务或作用域" : "");
-    const notes = [];
-    if (!environments.length || !environmentObjects.length) {
-      notes.push("信息化环境和对象由安全技术服务 + 作用域在 environment_scope_tree 中派生；当前数据未命中时显示待补充。");
-    }
     return {
       id: measure?.id || measure?.code || measure?.title || measure?.name || `measure-${index}`,
       index: index + 1,
@@ -2000,7 +1997,7 @@
         relatedModules: modules,
         relatedFocuses: focuses,
         status,
-        notes,
+        notes: [],
       },
       linkedServices: services,
       linkedModules: modules,
@@ -2436,7 +2433,7 @@
         relationRows: rows.reduce((sum, row) => sum + list(row.relatedFocuses).length, 0),
       },
       sourceEvidenceById: Object.fromEntries(groupedRows.map((row) => [row.id, list(row.sourceEvidence)])),
-      emptyState: rows.length ? "" : "暂无安全工作数据，请确认 ETL 是否已导出 security_works。",
+      emptyState: rows.length ? "" : "暂无安全工作。",
     };
   }
 
@@ -2471,7 +2468,7 @@
         pendingConfirmation: rows.filter((row) => row.status === "待确认").length,
         missingFields: rows.filter((row) => row.status === "待补充").length,
       },
-      emptyState: rows.length ? "" : "暂无安全技术模块数据，请确认 ETL 是否已导出 security_technology_modules。",
+      emptyState: rows.length ? "" : "暂无安全技术模块。",
     };
   }
 
@@ -2618,7 +2615,7 @@
         missingLinks: [...standardRows.filter((row) => !row.linkedSecurityFunctions.length && !row.linkedProcesses.length), ...roleRows.filter((row) => !row.candidateSecurityFunctions.length)].length,
         missingFields: rows.filter((row) => row.status === "待补充").length,
       },
-      emptyState: rows.length ? "" : "暂无岗位参考页面数据，请确认 ETL 是否已导出 gbt_42446_references 与 gartner_roles。",
+      emptyState: rows.length ? "" : "暂无岗位参考页面。",
       sourceEvidenceById,
     };
   }
@@ -2685,7 +2682,7 @@
         applicationComponents: applicationRows.reduce((sum, row) => sum + row.componentCount, 0),
       },
       sourceEvidenceById: Object.fromEntries(rows.map((row) => [row.id, row.sourceEvidence])),
-      emptyState: rows.length ? "" : "暂无 LC-AP 参考数据，请确认 lifecycle-knowledge.json 是否已导出软件开发类型、应用系统类型和应用组件。",
+      emptyState: rows.length ? "" : "暂无 LC-AP 参考数据。",
     };
   }
 
@@ -2707,7 +2704,7 @@
         applicationComponents: rows.reduce((sum, row) => sum + row.componentCount, 0),
       },
       sourceEvidenceById: Object.fromEntries(rowPairs.map(({ row }) => [row.id, row.sourceEvidence])),
-      emptyState: rows.length ? "" : "暂无应用系统目录数据，请确认 lifecycle-knowledge.json 是否已导出 application_system_types。",
+      emptyState: rows.length ? "" : "暂无应用系统目录数据。",
     };
   }
 
@@ -3117,7 +3114,7 @@
         linkedServices: visibleRows.reduce((sum, row) => sum + (row.isChildScope ? row.serviceCount : 0), 0),
         linkedObjects: visibleRows.reduce((sum, row) => sum + row.informationObjectCount, 0),
       },
-      emptyState: visibleRows.length ? "" : "暂无作用域数据，请确认 ETL 是否已导出 scope_types。",
+      emptyState: visibleRows.length ? "" : "暂无作用域。",
     };
   }
 
@@ -3128,9 +3125,10 @@
     return match?.[1] || "L0";
   }
 
-  function compactCapabilityDirectoryFocus(category, domain, capability, focus, index) {
+  function compactCapabilityDirectoryFocus(category, domain, capability, focus, query) {
     return {
-      id: focus?.id || focus?.code || focus?.title || `capability-focus-${index}`,
+      id: focus?.id || "",
+      directMatch: includesSearch(query, focus?.code, focus?.title, focus?.description),
       level: "关注点",
       categoryCode: capabilityCategoryCode(category),
       categoryTitle: titleOf(category, "待补充能力分类"),
@@ -3149,36 +3147,36 @@
     const query = normalizeSearch(search);
     const groups = [];
     const rows = [];
-    let l1Count = 0;
-    let l2Count = 0;
-    let focusCount = 0;
+    let l1Count = 0, l2Count = 0, focusCount = 0;
     for (const category of list(capabilityTree?.categories)) {
       const categoryCode = capabilityCategoryCode(category);
-      const categoryMatch = includesSearch(query, categoryCode, category?.title, category?.description);
       const categoryGroup = {
-        id: category?.id || categoryCode || category?.title,
+        id: category?.id || "",
+        directMatch: includesSearch(query, categoryCode, category?.title, category?.description),
         code: categoryCode,
         title: titleOf(category, "待补充能力分类"),
         description: category?.description || "",
         domains: [],
       };
       for (const domain of list(category?.domains)) {
-        const domainMatch = categoryMatch || includesSearch(query, domain?.code, domain?.title, domain?.description);
         const domainGroup = {
-          id: domain?.id || domain?.code || domain?.title,
+          id: domain?.id || "",
+          directMatch: includesSearch(query, domain?.code, domain?.title, domain?.description),
           code: domain?.code || "",
           title: titleOf(domain, "待补充能力域"),
           description: domain?.description || "",
           capabilities: [],
         };
         for (const capability of list(domain?.capabilities)) {
-          const capabilityMatch = domainMatch || includesSearch(query, capability?.code, capability?.title, capability?.description);
+          const directMatch = includesSearch(query, capability?.code, capability?.title, capability?.description);
+          const capabilityMatch = categoryGroup.directMatch || domainGroup.directMatch || directMatch;
           const focusRows = list(capability?.focuses)
-            .map((focus, index) => compactCapabilityDirectoryFocus(category, domain, capability, focus, index))
-            .filter((focus) => capabilityMatch || includesSearch(query, focus.code, focus.title, focus.description));
+            .map((focus) => compactCapabilityDirectoryFocus(category, domain, capability, focus, query))
+            .filter((focus) => capabilityMatch || focus.directMatch);
           if (!capabilityMatch && !focusRows.length) continue;
           const capabilityRow = {
-            id: capability?.id || capability?.code || capability?.title,
+            id: capability?.id || "",
+            directMatch,
             level: "L2",
             code: capability?.code || "",
             title: titleOf(capability, "待补充安全能力"),
@@ -3207,7 +3205,7 @@
         l2: l2Count,
         focuses: focusCount,
       },
-      emptyState: rows.length ? "" : query ? "未找到匹配的安全能力，请调整搜索条件。" : "暂无安全能力清单数据，请确认 capability-tree.json 是否已导出安全能力和关注点。",
+      emptyState: rows.length ? "" : query ? "未找到匹配的安全能力，请调整搜索条件。" : "暂无安全能力清单。",
     };
   }
 
@@ -3316,7 +3314,7 @@
         }
       : null;
     return {
-      id: service?.id || service?.code || service?.title || `technical-service-${index}`,
+      id: serviceTargetId(service),
       index: index + 1,
       code: service?.code || "待补充",
       title: titleOf(service, "待补充"),
@@ -3411,7 +3409,7 @@
     return [...grouped.values()]
       .map((group) => ({
         ...group,
-        rows: uniqueBy(group.rows.sort(compareTechnicalServiceRows), (row) => row.id),
+        rows: uniqueBy(group.rows.sort(compareTechnicalServiceRows), (row) => row.id || row),
       }))
       .sort((left, right) => left.order - right.order || text(left.label).localeCompare(text(right.label), "zh-Hans-CN"));
   }
@@ -3459,8 +3457,8 @@
         linkedSystems: countLinked(rows.flatMap((row) => row.linkedSystems)),
         missingDefinitions: rows.filter((row) => row.definition === "待补充定义").length,
       },
-      sourceEvidenceById: Object.fromEntries(rowPairs.map(({ row }) => [row.id, row.sourceEvidence])),
-      emptyState: rows.length ? "" : "暂无安全技术服务数据，请确认 ETL 是否已导出 security_technical_services 或 service_module_index。",
+      sourceEvidenceById: Object.fromEntries(rowPairs.filter(({ row }) => row.id).map(({ row }) => [row.id, row.sourceEvidence])),
+      emptyState: rows.length ? "" : "暂无安全技术服务。",
     };
   }
 
@@ -3503,11 +3501,9 @@
       dataState,
       emptyState: rows.length
         ? ""
-        : dataState === "field_missing"
-          ? "当前数据包尚未包含 security_technical_measures 字段，请确认 ETL 是否已导出 security_technical_measures。"
-          : dataState === "filtered"
-            ? "未找到匹配的安全技术措施，请调整搜索条件。"
-            : TECHNICAL_MEASURES_EMPTY_MESSAGE,
+        : dataState === "filtered"
+          ? "未找到匹配的安全技术措施，请调整搜索条件。"
+          : TECHNICAL_MEASURES_EMPTY_MESSAGE,
     };
   }
 
@@ -3574,7 +3570,7 @@
         missingActivities: rows.filter((row) => row.l4ActivityStatus === "待补充" || row.status === "待补充").length,
         linkedFunctions: countLinked(rows.flatMap((row) => row.stakeholders)),
       },
-      emptyState: rows.length ? "" : "暂无流程清单数据，请确认 ETL 是否已导出 security_processes。",
+      emptyState: rows.length ? "" : "暂无流程清单。",
     };
   }
 
@@ -3686,7 +3682,7 @@
         linkedProcesses: rows.reduce((sum, row) => sum + (Number(row.processCount) || 0), 0),
         missingFields: rows.filter((row) => row.status === "待补充").length,
       },
-      emptyState: rows.length ? "" : "暂无职能清单数据，请确认 ETL 是否已导出 work_function_layers。",
+      emptyState: rows.length ? "" : "暂无职能清单。",
     };
   }
 
@@ -3824,9 +3820,9 @@
     if (section === "application-systems") {
       return {
         title: "应用系统目录",
-        description: "来自 LC-AP 应用安全开发生命周期元素目录，按原始字段“应用系统、定义、应用组件”归纳展开。",
+        description: "按应用系统查看定义和应用组件。",
         implemented: true,
-        notice: "当前页面只展示原始表应用系统目录区域的业务字段；软件开发类型仍保留在 LC-AP 生命周期参考数据中。",
+        notice: "软件开发类型见 LC-AP 生命周期参考数据。",
       };
     }
     if (section === "environment-objects") {
@@ -3834,7 +3830,7 @@
         title: "信息化环境-对象目录",
         description: "按信息化环境、环境子类、信息化对象分类查看唯一主数据与明确的环境映射上下文。",
         implemented: true,
-        notice: "主数据字典与现有环境映射树分层呈现；字典不可用时会明确回退到兼容目录，不在前端推导或合并主数据。",
+        notice: "展开关联可查看对象所属的环境和子类。",
       };
     }
     if (section === "scopes") {
@@ -3847,9 +3843,9 @@
     if (section === "standards") {
       return {
         title: "标准/框架清单",
-        description: "展示已确认入库的等保三级和 CIS CSC V8 控制项；字段保持原始表口径，最后一列预留能力/关注点关联。",
+        description: "查看标准条款、控制项及其关联的安全能力和关注点。",
         implemented: true,
-        notice: "关联安全能力/关注点字段暂为空，等待后续映射处理。",
+        notice: "",
       };
     }
     return {
@@ -3857,6 +3853,17 @@
       description: "该专项页面将在后续阶段接入。",
       implemented: false,
     };
+  }
+
+  // Keep the original row intact for lookup. Only business columns participate
+  // in the catalogue's visible table, text search and detail facts.
+  function isMaintenanceBusinessField(label) {
+    const name = text(label).trim();
+    return name && !/^(?:行号|原始行|原表|导入批次|工作表|源工作表|源文件|来源文件|来源位置|来源版本|来源行|定义状态|来源证据|来源与版本|源行号|来源列|来源单元格|生成时间|数据包版本|source[_. ]|sheet$|metadata|raw(?:_|$)|import_id|row$|column$|generated_at|uuid|debug|intermediate)/i.test(name);
+  }
+
+  function isBusinessReference(line) {
+    return !/(?:^|\s)(?:source_(?:file|ref|id|sheet|row)|raw_value|import_id|generated_at)\b|\.xlsx?\b|^导入批次|^源工作表/i.test(line);
   }
 
   function buildStandardFrameworkViewModel({ standards, search, standardFrameworkId, standardTableId = "", selectedId }) {
@@ -3878,7 +3885,7 @@
     let selectionError = null;
     const fail = (grain, requestedId, label, ambiguous = false) => ({
       id: null, row: null, grain, requestedId, source: "explicit", status: ambiguous ? "ambiguous" : "target_missing",
-      message: ambiguous ? `${label}“${requestedId}”对应多个位置，请重新选择。` : `未定位到${label}“${requestedId}”，请重新选择。`,
+      message: ambiguous ? `${label}对应多个位置，请重新选择。` : `未定位到${label}，请重新选择。`,
     });
     if (!activeFramework && (frameworkId || requestedTableId || requestedRowId)) {
       selectionError = frameworkId ? fail("standard_framework", frameworkId, "标准框架", matchingFrameworks.length > 1)
@@ -3899,7 +3906,7 @@
       activeTableId = objectId(frameworkTables[0]);
     }
     const tableModels = frameworkTables.map((table, tableIndex) => {
-      const columns = list(table.columns);
+      const columns = list(table.columns).filter(isMaintenanceBusinessField);
       const rows = list(table.rows)
         .map((row, index) => ({
           id: row.id || `${activeFramework?.id || "standard"}:${table.id || tableIndex}:${index}`,
@@ -3957,7 +3964,7 @@
   }
 
   function buildMaintenanceDetailPanel(row, section, sourceEvidence = []) {
-    if (!row) return null;
+    if (!row || (section === "capability-directory" && !row.level)) return null;
     if (section === "capability-directory") {
       return {
         type: row.level === "L2" ? "安全能力" : "安全关注点",
@@ -4056,7 +4063,7 @@
         type: "安全工作",
         code: row.displayCode,
         title: row.title,
-        description: "安全工作作为独立对象展示；一个安全工作可关联多个能力关注点。",
+        description: "",
         facts: [
           { label: "工作编码", value: list(row.displayCodes).join("、") || row.displayCode },
           { label: "关联安全能力", value: row.capabilityCount ? `${row.capabilityCount} 项` : "待补充" },
@@ -4097,7 +4104,7 @@
       return {
         type: "安全技术服务",
         code: row.code,
-        title: row.serviceLabel,
+        title: row.title,
         description: row.definition,
         facts: [
           { label: "服务编号", value: row.code },
@@ -4107,12 +4114,12 @@
           { label: "定义状态", value: row.definition === "待补充定义" ? "待补充" : "正常" },
         ],
         sections: [
-          { title: "适用作用域", items: row.linkedScopes },
-          { title: "归属安全能力 / 关注点", items: row.ownershipFocuses },
-          { title: relationLabel("security_module_or_measure", "关联安全技术模块/措施"), items: row.linkedModuleMeasures },
-          { title: relationLabel("security_system", "关联安全系统"), items: row.linkedSystems },
-          { title: "关联产品", items: row.linkedProducts },
-          { title: relationLabel("information_environment", "关联信息化环境"), items: row.environmentObjectPairs?.length ? row.environmentObjectPairs : row.linkedEnvironments },
+          { tone: "scope", title: "适用作用域", items: row.linkedScopes },
+          { tone: "focus", title: "归属安全能力 / 关注点", items: row.ownershipFocuses },
+          { tone: "modules", title: relationLabel("security_module_or_measure", "关联安全技术模块/措施"), items: row.linkedModuleMeasures },
+          { tone: "systems", title: relationLabel("security_system", "关联安全系统"), items: row.linkedSystems },
+          { tone: "products", title: "关联产品", items: row.linkedProducts },
+          { tone: "environment", title: relationLabel("information_environment", "关联信息化环境"), items: row.environmentObjectPairs?.length ? row.environmentObjectPairs : row.linkedEnvironments },
         ],
         sourceEvidence,
       };
@@ -4170,9 +4177,9 @@
     }
     return {
       type: "安全技术措施",
-      code: row.id,
+      code: row.code || "",
       title: row.measureName,
-      description: row.detail?.notes?.join(" ") || "以安全技术措施为主对象，展示已处理后的服务、作用域、信息化环境和信息化对象关系。",
+      description: row.detail?.notes?.join(" ") || "",
       facts: [
         { label: relationLabel("security_technical_service", "关联安全技术服务"), value: measureEntityCountLabel(row.linkedServices) },
         { label: relationLabel("scope_type", "关联作用域"), value: measureEntityCountLabel(row.applicableScopes) },
@@ -4221,10 +4228,7 @@
       return list(source?.sources);
     }
     if (section === "services") {
-      const source = list(management?.security_technical_services).find((entry, index) => {
-        const service = entry?.service || entry;
-        return (service?.id || service?.code || service?.title || `technical-service-${index}`) === row.id;
-      });
+      const source = list(management?.security_technical_services).find((entry) => serviceTargetId(entry?.service || entry) === row.id);
       return uniqueBy([...list(source?.service?.sources), ...list(source?.sources), ...list(row?.sourceEvidence)], sourceEvidenceKey);
     }
     if (section === "references") {
@@ -4275,6 +4279,7 @@
                     ? buildStandardFrameworkViewModel({ standards, search, standardFrameworkId, standardTableId, selectedId })
                   : { rows: [], summary: {}, emptyState: pageMeta.description };
     const selectableRows =
+      normalizedSection === "capability-directory" ? [...sectionViewModel.rows, ...sectionViewModel.capabilityGroups.flatMap(group => [group, ...group.domains])] :
       normalizedSection === "references" ? (normalizedReferenceTab === "gartner" ? sectionViewModel.roleRows || [] : sectionViewModel.standardRows || []) : sectionViewModel.rows;
     const requestedMaintenanceId = text(selectedId).trim();
     const selection = sectionViewModel.selectionError || (
@@ -4327,6 +4332,8 @@
       navigationItems,
       sectionTabs: maintenanceSectionTabs(normalizedSection, tabCounts, normalizedReferenceTab),
       capabilityGroups: sectionViewModel.capabilityGroups || [],
+      fullCapabilityGroups: normalizedSection === "capability-directory" && normalizeSearch(search)
+        ? buildCapabilityDirectoryViewModel({ capabilityTree }).capabilityGroups : sectionViewModel.capabilityGroups,
       environmentGroups: sectionViewModel.environmentGroups || [],
       masterCategories: sectionViewModel.masterCategories || [],
       directoryMode: sectionViewModel.directoryMode || "",
@@ -4734,10 +4741,9 @@
       }
     }
     if (candidates.length !== 1) {
-      const path = [environmentId, segmentId, requestedObjectId].filter(Boolean).join(" / ");
       return candidates.length
-        ? { ...none, status: "ambiguous", message: `“${path}”对应多个分支，请从目录重新选择环境、子类和对象。` }
-        : { ...none, status: "target_missing", message: `未定位到原环境路径“${path}”，请从目录重新选择。` };
+        ? { ...none, status: "ambiguous", message: "原环境路径对应多个分支，请从目录重新选择环境、子类和对象。" }
+        : { ...none, status: "target_missing", message: "未定位到原环境路径，请从目录重新选择。" };
     }
     const [match] = candidates;
     return {
@@ -4898,7 +4904,7 @@
         continue;
       }
       for (const service of services) {
-        const compactService = { ...compactEntity(service, "未命名服务"), navigationId: service.id || "" };
+        const compactService = { ...compactEntity(service, "未命名服务"), navigationId: serviceTargetId(service) };
         const rawRelationNodes = rawServiceRelationNodes(service);
         const relationNodes = uniqueBy(rawRelationNodes, relationNodeKey);
         const exactSeen = new Set();
@@ -5741,7 +5747,7 @@
     return {
       dataState: dataSource.workbenchReady ? "ready" : "empty",
       title: "LC-AP安全开发生命周期",
-      description: "按 LC-AP 原始业务字段展示阶段、活动、策略、开发技术服务、开发技术模块、安全技术服务、安全技术模块和安全技术措施。",
+      description: "按开发阶段查看活动、安全策略及相关技术服务、模块和措施。",
       selection,
       navigationTree,
       stageTree: navigationTree,
@@ -5793,7 +5799,7 @@
       sourceEvidence: [],
       dataSource,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无 LC-AP workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无安全开发阶段。",
     };
   }
 
@@ -5814,8 +5820,7 @@
     };
     const facts = [
       { label: "处理场景", value: summary.sceneCount },
-      { label: "策略行", value: summary.dataPolicyRowCount },
-      { label: "两表技术映射", value: summary.technicalConsistencyStatus },
+      { label: "策略条目", value: summary.dataPolicyRowCount },
     ];
     if (includeTechnicalFacts) {
       facts.push(
@@ -5904,7 +5909,7 @@
             facts: stageView.stageOverview.facts,
             sections: [
               { title: "数据处理场景", items: scenes },
-              { title: "数据重要程度安全策略", items: policyRows.map((row) => ({ id: row.id, title: [row.category, row.sequence].filter(Boolean).join(" "), objectKind: "策略行" })) },
+              { title: "数据重要程度安全策略", items: policyRows.map((row) => ({ id: row.id, title: [row.category, row.sequence].filter(Boolean).join(" "), objectKind: "策略条目" })) },
               { title: "安全技术服务", items: technicalServices },
               { title: "安全技术模块", items: technologyModules },
               { title: "安全技术措施", items: technicalMeasures },
@@ -5915,7 +5920,7 @@
       sourceEvidence: [],
       dataSource,
       workbenchViewModel: lifecycleWorkbenchViewModel || null,
-      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无 LC-DT workbench 数据，请确认 lifecycle-workbench.json 是否已生成。",
+      emptyState: ["target_missing", "ambiguous"].includes(selection.status) ? selection.message : navigationTree.length ? "" : "暂无数据处理过程。",
     };
   }
 
@@ -6006,7 +6011,7 @@
     return {
       dataState,
       title: "LC-AP安全开发生命周期",
-      description: "按 LC-AP 原始业务字段展示阶段、活动、策略、开发技术服务、开发技术模块、安全技术服务、安全技术模块和安全技术措施。",
+      description: "按开发阶段查看活动、安全策略及相关技术服务、模块和措施。",
       selection,
       navigationTree,
       stageTree: navigationTree,
@@ -6041,8 +6046,8 @@
         : stageRows.length
         ? ""
         : dataState === "missing_file"
-          ? "未找到 lifecycle-knowledge.json，请先执行 LC-AP 数据导出。"
-          : "暂无 LC-AP安全开发生命周期数据，请确认 lifecycle-knowledge.json 是否已导出。",
+          ? "安全开发生命周期暂不可用。"
+          : "暂无安全开发阶段。",
     };
   }
 
@@ -6090,8 +6095,8 @@
         : navigationTree.length
         ? ""
         : dataState === "missing_file"
-          ? "未找到 lifecycle-knowledge.json，请先执行 LC-DT 数据导出。"
-          : "暂无 LC-DT 数据生命周期安全数据，请确认 lifecycle-knowledge.json 是否已导出。",
+          ? "数据生命周期暂不可用。"
+          : "暂无数据处理过程。",
     };
   }
 
@@ -6149,6 +6154,8 @@
   }
 
   window.sapdViewModels = {
+    isBusinessReference,
+    isMaintenanceBusinessField,
     buildCapabilityWorkbenchViewModel,
     buildCapabilityWorkspaceViewModel,
     buildEnvironmentWorkbenchViewModel,

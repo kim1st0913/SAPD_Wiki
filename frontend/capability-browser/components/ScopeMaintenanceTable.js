@@ -18,16 +18,21 @@
     return `${title}\n${rows.map((row, index) => `${index + 1}. ${row}`).join("\n")}`;
   }
 
-  function countBubble(value, tooltip, label) {
+  function countBubble(value, tooltip, label, maximum) {
     const count = Number(value) || 0;
+    const meter = maximum > 0 && count > 0;
+    const tone = meter ? " r4-meter" : maximum != null && count === 0 ? " r4-zero" : "";
+    const style = meter ? ` style="--r4-fill:${100 * count / maximum}%"` : "";
     return `
-      <button class="standard-tooltip-chip maintenance-count-bubble" type="button" data-tooltip="${utils.escapeHtml(tooltip)}" aria-label="${utils.escapeHtml(label)}">
+      <button class="standard-tooltip-chip maintenance-count-bubble${tone}"${style} type="button" data-tooltip="${utils.escapeHtml(tooltip)}" aria-label="${utils.escapeHtml(label)}">
         ${utils.escapeHtml(count)}
       </button>
     `;
   }
 
   function renderLegacyTable(tableRows, selectedId) {
+    const headers = components.DirectoryTables?.groupHeaders(tableRows, "scopes");
+    const maximum = Math.max(0, ...tableRows.map((row) => Number(row.serviceCount) || 0));
     return `
       <div class="maintenance-table-scroll">
         <table class="maintenance-data-table scope-maintenance-table">
@@ -37,28 +42,31 @@
               <th>作用域名称</th>
               <th>情景</th>
               <th>描述</th>
-              <th>关联服务数</th>
+              <th title="按作用域关联统计，可包含其他分组的服务">关联服务</th>
               <th>关联对象数</th>
             </tr>
           </thead>
           <tbody>
             ${tableRows
               .map(
-                (row) => `
+                (row, index) => `
+                  ${headers?.get(index) || ""}
                   <tr class="${row.id === selectedId ? "active" : ""}" data-maintenance-id="${utils.escapeHtml(row.id)}">
                     <td><strong>${cell(row.code)}</strong></td>
                     <td>${cell(row.title)}</td>
                     <td>${cell(row.scenario)}</td>
-                    <td class="maintenance-description-cell"><span>${cell(row.description)}</span></td>
+                    <td class="maintenance-description-cell"><span${!row.description || row.description === "待补充" ? ' class="r4-unfilled"' : ""}>${cell(row.description)}</span></td>
                     <td>${countBubble(
                       row.serviceCount,
                       relationTooltip("关联安全技术服务清单", row.linkedServices, "暂无关联安全技术服务"),
                       `${row.title || row.code || "当前作用域"} 的关联安全技术服务清单`,
+                      maximum,
                     )}</td>
                     <td>${countBubble(
                       row.informationObjectCount,
                       relationTooltip("关联信息化对象清单", row.informationObjects, "暂无关联信息化对象"),
                       `${row.title || row.code || "当前作用域"} 的关联信息化对象清单`,
+                      0,
                     )}</td>
                   </tr>
                 `,
@@ -130,7 +138,7 @@
           <thead>
             <tr>
               <th>作用域</th>
-              <th>parent_scope_code</th>
+              <th>父作用域编码</th>
               <th>定义</th>
               <th>关联安全技术服务数量</th>
               <th>典型对象候选</th>

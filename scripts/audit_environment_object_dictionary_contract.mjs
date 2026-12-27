@@ -116,6 +116,23 @@ assert.equal((collapsedHtml.match(/depth-1/g) || []).length, 29, "默认目录�
 assert.equal((collapsedHtml.match(/environment-object-directory-row/g) || []).length, 67, "默认目录应渲染 67 条对象上下文");
 assert.equal((collapsedHtml.match(/aria-expanded="true"/g) || []).length, 0, "默认目录应收起到信息化环境层");
 
+assert.doesNotMatch(collapsedHtml, /兼容目录/);
+for (const environmentGroups of [directoryViewModel.environmentGroups, []]) {
+  const fallback = renderDirectory({
+    environmentGroups,
+    directoryMode: "legacy_fallback",
+    compatibilityNotice: "环境主数据字典 API 加载失败",
+    emptyState: "暂无匹配的信息化对象",
+  });
+  assert.match(fallback, /role="status"><strong>兼容目录<\/strong><span>按环境路径列出，同一对象可能出现多次。/);
+  assert.doesNotMatch(fallback, /字典 API|字典包|schema|加载失败/);
+  if (environmentGroups.length) {
+    assert.equal((fallback.match(/environment-object-directory-row/g) || []).length, 67);
+  } else {
+    assert.match(fallback, /暂无匹配的信息化对象/);
+  }
+}
+
 const searchedHtml = renderDirectory({
   environmentGroups: searchViewModel.environmentGroups,
   search: "API网关层",

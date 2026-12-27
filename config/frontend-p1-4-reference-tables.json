@@ -1,6 +1,6 @@
 {
-  "version": "2026-07-14.p1-4-reference-tables-v2",
-  "routes": ["/knowledge/capability-directory", "/standards/*"],
+  "version": "2026-12-26.native-r4.2-050",
+  "routes": ["/knowledge/capabilities", "/standards/*"],
   "hierarchyContract": {
     "structureTone": "neutral",
     "selectionTone": "blue",
@@ -9,7 +9,8 @@
   },
   "tabKeys": ["ArrowLeft", "ArrowRight", "Home", "End"],
   "rowContract": ["hairline_divider", "no_zebra_fill", "single_selection_tint"],
-  "defaultExpansion": "all-collapsed-unless-searching",
+  "baseTableExpansion": "all-collapsed-unless-searching",
+  "defaultExpansion": "restore-or-open-first-branch-without-selecting",
   "singleSectionTab": "hidden",
   "capabilityDirectoryScrollOwner": ".maintenance-table-scroll",
   "chipBoundary": ["capability_mapping_object"],

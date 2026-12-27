@@ -10,6 +10,7 @@ globalThis.document = { addEventListener() {} };
 for (const file of [
   "viewModels", "components/AppShell", "components/RuntimeState", "components/EnvironmentTree",
   "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
+  "components/FocusManagementMapping", "components/FocusScopeServiceMatrix", "components/CapabilityLocalRelationMap",
   "components/TechnicalServiceMaintenanceTable", "components/MaintenanceDetailPanel", "components/SystemSettings",
 ]) require("../frontend/capability-browser/" + file + ".js");
 const v = window.sapdViewModels;
@@ -160,6 +161,12 @@ test("标准框架、表和行失效或歧义时显示可恢复提示，旧指�
       assert.match(html, /tabindex="0"[^>]*data-tab-target="first"/);
     }
   }
+  const staleId = "mlps-level-3:mlps-level-3:999999";
+  const invalid = standard({ standardTableId: "first", selectedId: staleId });
+  assert.equal(invalid.selection.requestedId, staleId);
+  assert.equal(invalid.selection.status, "target_missing");
+  assert.match(standardHtml(invalid), /未定位到标准行，请重新选择。/);
+  assert.ok(!standardHtml(invalid).includes(staleId));
   const stale = c.StandardFrameworkTable.render({ ...standard({}), activeTableId: "expired", selectedId: "row" });
   assert.doesNotMatch(stale, /aria-selected="true"/);
   assert.match(stale, /未定位到标准表/);
@@ -229,42 +236,116 @@ function serviceModel(fields) {
   });
 }
 
-test("服务回访展开所属分组，展示受控定义、适用范围和折叠的来源位置", () => {
-  const m = serviceModel({ description: "短摘要", definition: "受控定义" });
+test("服务回访仅展示选中服务的定义和适用范围，保留来源数据供后台定位", () => {
+  const m = serviceModel({ description: "短摘要", definition: "受控定义 <服务>" });
   const html = c.TechnicalServiceMaintenanceTable.render({ ...m, scopeGroups: m.serviceScopeGroups });
   assert.match(html, /data-maintenance-detail="S" data-service-code="S1"/);
   assert.match(html, /<tr class="[^"]* active"[^>]*data-maintenance-id="S">/);
+  assert.equal(m.sourceEvidence[0].row, 0);
   const detail = c.MaintenanceDetailPanel.render(m);
-  assert.match(detail, /服务定义<\/strong> 受控定义/);
-  assert.match(detail, /私有云/);
-  assert.match(detail, /data-maintenance-evidence>/);
-  assert.match(detail, /来源表.*第 0 行/);
-  assert.doesNotMatch(detail, /不显示原文/);
-  assert.match(c.MaintenanceDetailPanel.render(serviceModel({})), /待补充定义/);
+  assert.match(detail, /<h2 class="source-entity-title">服务<\/h2>/);
+  assert.match(detail, /<p class="source-entity-desc">受控定义 &lt;服务&gt;<\/p>/);
+  assert.match(detail, /class="r3-refs" data-tone="scope"[\s\S]*私有云/);
+  assert.doesNotMatch(detail + html, /来源表|第 0 行|不显示原文|来源与版本|data-maintenance-evidence|定义状态|短摘要/);
+  assert.doesNotMatch(c.MaintenanceDetailPanel.render(serviceModel({})), /待补充定义|source-entity-desc/);
 });
 
-test("来源归属错误时拦截正文和坐标，分页未完不能判定指纹已变化", () => {
-  const m = serviceModel({});
+test("服务没有标识时按行保留，不按同名、顺序或邻项打开详情", () => {
+  const anonymous = { title: "同名服务", modules: [{ title: "模块甲" }, { title: "模块乙" }] };
+  const management = { security_technical_services: [anonymous, { ...anonymous }, { title: "同名服务", code: "S-3" }] };
+  const view = (selectedId) => v.buildMaintenanceWorkspaceViewModel({ management, section: "services", selectedId });
+  for (const id of ["同名服务", "technical-service-0", "不存在"]) {
+    const m = view(id);
+    assert.equal(m.selection.status, "target_missing");
+    assert.equal(m.detailPanel, null);
+    assert.ok(!m.selection.message.includes(id));
+  }
+  const m = view("S-3");
+  assert.equal(m.selection.status, "selected");
+  const html = c.TechnicalServiceMaintenanceTable.render({ ...m, scopeGroups: m.serviceScopeGroups });
+  assert.equal((html.match(/class="maintenance-data-row/g) || []).length, 3);
+  assert.equal((html.match(/data-annotation-row-label=/g) || []).length, 1);
+  assert.equal((html.match(/data-maintenance-detail=/g) || []).length, 1);
+  assert.match(html, /data-maintenance-detail="S-3"/);
+  const anonymousRows = [...html.matchAll(/<tr class="maintenance-data-row[\s\S]*?<\/tr>/g)]
+    .map((match) => match[0]).filter((row) => !row.includes("data-maintenance-id"));
+  assert.equal(anonymousRows.length, 2);
+  for (const row of anonymousRows) {
+    assert.match(row, />模块甲<[\s\S]*>模块乙</);
+    assert.doesNotMatch(row, /data-annotation-collapsed|data-maintenance-detail/);
+  }
+});
+
+test("来源响应不能替换已选服务的业务定义或显示溯源字段", () => {
+  const m = serviceModel({ definition: "当前服务定义" });
   const item = { canonical_ref: "service:S", file_name: "/private/home/file.xlsx", source_cell: "C2", source_hash: "new", raw_value: "不显示原文" };
-  const render = (extra) => c.MaintenanceDetailPanel.render({ ...m, evidence: {
-    status: "ready", open: true, definition: "可信定义", canonicalRef: "service:S", items: [item],
-    knowledgeVersion: "V2", savedVersion: "V1", savedSourceHash: "old", ...extra,
-  } });
-  const ok = render({});
-  assert.match(ok, /可信定义/);
-  assert.match(ok, /file.xlsx.*单元格 C2/);
-  assert.match(ok, /版本已变化/);
-  assert.match(ok, /来源指纹已变化/);
-  assert.match(ok, /data-maintenance-evidence open/);
-  assert.doesNotMatch(ok, /private\/home|不显示原文/);
-  assert.match(render({ hasMore: true }), /来源指纹暂时无法核对/);
-  assert.match(render({ savedSourceHash: "new" }), /已找到记录时的来源指纹/);
-  const wrong = render({ canonicalRef: "service:other" });
-  assert.match(wrong, /与当前对象不一致/);
-  assert.doesNotMatch(wrong, /可信定义|file.xlsx|单元格 C2/);
-  const error = render({ status: "error", error: "读取失败<测试>" });
-  assert.match(error, /读取失败&lt;测试&gt;/);
-  assert.match(error, /data-maintenance-evidence-retry/);
+  const expected = c.MaintenanceDetailPanel.render(m);
+  for (const extra of [{}, { canonicalRef: "service:other" }, { hasMore: true }, { status: "error", error: "读取失败" }]) {
+    const html = c.MaintenanceDetailPanel.render({ ...m, evidence: {
+      status: "ready", open: true, definition: "非业务定义", canonicalRef: "service:S", items: [item],
+      knowledgeVersion: "V2", savedVersion: "V1", savedSourceHash: "old", ...extra,
+    } });
+    assert.equal(html, expected);
+    assert.match(html, /当前服务定义/);
+    assert.doesNotMatch(html, /非业务定义|file.xlsx|单元格|来源|版本|指纹|读取失败/);
+  }
+});
+
+test("标准详情分开显示标题、条文和层级，零值及业务引用保留，溯源不进入表格和局部检索", () => {
+  const row = {
+    id: "control1", 等保控制项: "8.1.2 网络架构", 等保三级控制要求: "8.1.2.1网络架构本项要求包括：a)甲；b)乙",
+    数量: 0, 参考来源: "GB/T 22239", source_file: "测试文件.xlsx", 行号: 456, 导入批次: "批次值",
+  };
+  const input = { standards: { frameworks: [{ id: "F2", columns: Object.keys(row).slice(1), rows: [row] }] }, selectedId: row.id };
+  const m = standard(input);
+  const table = standardHtml(m);
+  const detail = c.MaintenanceDetailPanel.render(m);
+  assert.match(detail, /<h2 class="source-entity-title">8\.1\.2\.1网络架构<\/h2>/);
+  assert.match(detail, /本项要求包括：<br>a\)甲；<br>b\)乙/);
+  assert.equal(detail.match(/本项要求包括/g).length, 1);
+  assert.match(detail, /等保控制项<\/dt><dd[^>]*>8\.1\.2 网络架构/);
+  assert.match(detail, /数量<\/dt><dd[^>]*>0<\/dd>/);
+  assert.match(detail, /GB\/T 22239/);
+  assert.doesNotMatch(detail + table, /source_file|测试文件|行号|导入批次|批次值|详情与来源/);
+  assert.equal(standard({ ...input, search: "批次值" }).detailPanel, null);
+  assert.equal(typeof c.StandardFrameworkTable.hideTooltip, "function");
+});
+
+test("管理映射展示行内全部 L3 和 L4，活动空缺时不推断关联", () => {
+  const names = (prefix, n) => Array.from({ length: n }, (_, i) => ({ title: prefix + i }));
+  const rows = [{ securityWorks: names("工作", 5), processReferences: names("流程", 6), activities: [] }];
+  const render = () => c.FocusManagementMapping.render({ rows });
+  const initial = render();
+  assert.equal(initial.match(/<th>/g).length, 4);
+  assert.match(initial, /流程5/);
+  assert.match(initial, /工作4/);
+  assert.doesNotMatch(initial, /L4 活动/);
+  rows.push({ processReferences: names("另行流程", 2), activities: names("活动", 5) });
+  const expanded = render();
+  assert.equal(expanded.match(/<th>/g).length, 4);
+  const [first, second] = expanded.split("<tbody>")[1].split("</tr>");
+  assert.doesNotMatch(first, /活动4|另行流程/);
+  assert.match(second, /另行流程1[\s\S]*L4 活动[\s\S]*活动4/);
+});
+
+test("关注点摘要与技术矩阵以当前服务 ID 和作用域定位，不跳转候选服务", () => {
+  const focus = { id: "F", type: "capability_focus", title: "关注点" };
+  const service = { id: "S", title: "服务", navigationId: "S" };
+  const rows = ["one", "two"].map((id) => ({ focus, scope: { id, title: id }, services: [service] }));
+  rows.push({ focus, scope: { id: "ambiguous" }, status: "ambiguous_service_mapping", candidateServices: [service] });
+  rows.push({ focus, scope: { id: "stale" }, services: [{ ...service, navigationId: "other" }] });
+  const options = {
+    localRelationMap: { focus }, technicalMappingRows: rows,
+    capabilityOverview: { selected: focus, selectedType: focus.type },
+  };
+  for (const activeTab of ["overview", "technical"]) {
+    const html = c.CapabilityLocalRelationMap.render({ ...options, activeTab });
+    assert.equal(html.match(/data-shell-service-id="S"/g).length, 2);
+    for (const id of ["one", "two"]) assert.ok(html.includes(`data-shell-scope-id="${id}"`));
+    assert.doesNotMatch(html, /data-shell-service-id="other"|data-shell-scope-id="ambiguous"/);
+  }
+  const stale = { ...options, capabilityOverview: { ...options.capabilityOverview, selected: { id: "other" } } };
+  assert.doesNotMatch(c.CapabilityLocalRelationMap.render(stale), /data-shell-service-id/);
 });
 
 const ready = { status: "ready", loadedAt: "2026-12-13T02:00:00Z" };

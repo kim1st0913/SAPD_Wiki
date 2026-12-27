@@ -542,7 +542,12 @@ test("a settled missing-file envelope shows retry, keeps the directory, and neve
   ctx.renderOverview();
   const html = components.P2ProductWorkspace.render(model);
   assert.match(html, /data-runtime-state-retry="dashboardKnowledgeSummary"/);
-  assert.equal((html.match(/class="dashboard-domain"/g) || []).length, 8);
+  const tiles = [...html.matchAll(/class="dashboard-domain tile-([a-z]+)" data-app-route="([^"]+)"/g)];
+  assert.deepEqual(tiles.map(([, symbol, route]) => [symbol, route]), [
+    ["layers", "/capability-mapping"], ["env", "/environment-mapping"],
+    ["dev", "/development-security"], ["db", "/data-security"], ["book", "/guides"],
+    ["dict", "/knowledge"], ["shield", "/standards"], ["search", "/search"],
+  ]);
   assert.doesNotMatch(html, /正在读取知识统计|dashboard-knowledge-stat|dashboard-stat-details/);
 });
 
@@ -619,15 +624,16 @@ test("opening a navigation domain closes the previous list before the next paint
   assert.equal(guides.open, false);
 });
 
-test("late service relationships retain the explicit inspector and in-flight evidence without reopening a closed or stale target", async () => {
+test("late relationships refresh only the selected inspector without loading source panels or reopening closed targets", () => {
   const { ctx, state, components, api } = session();
   const frames = [];
   let pressing = true;
   let open = false;
-  let finish;
+  let sourceReads = 0;
+  api.getSourceEvidence = () => { sourceReads++; };
   const row = { id: "S", canonical_ref: "service:S" };
   const model = { section: "services", selectedId: row.id, rows: [row], detailPanel: { title: "T" } };
-  const source = { querySelector: () => ({ open: true, contains: () => false }) };
+  const source = { scrollTop: 300 };
   const table = { querySelector: () => ({}) };
   ctx.document.getElementById = (id) => ({ sourceList: table, sourceDetail: source })[id] || null;
   ctx.document.querySelector = (selector) => pressing && selector === "#maintenanceWorkspace :active";
@@ -643,7 +649,7 @@ test("late service relationships retain the explicit inspector and in-flight evi
   Object.assign(state, { activeRoute: "/knowledge/technical-services", activeMaintenancePage: "services",
     selectedMaintenanceId: row.id, maintenanceKnowledge: { security_technical_services: [row] } });
   state.loadedPackages.add("maintenanceIndex");
-  vm.runInContext(app.slice(app.indexOf("function renderMaintenance(options"), app.indexOf("function setCapabilityDirectoryExpansion")), ctx);
+  vm.runInContext(app.slice(app.indexOf("function renderMaintenance(options"), app.indexOf("function maintenanceHeaderSummary")), ctx);
   ctx.refreshMaintenanceAfterLoad();
   ctx.refreshMaintenanceAfterLoad();
   assert.equal(frames.length, 1);
@@ -653,17 +659,16 @@ test("late service relationships retain the explicit inspector and in-flight evi
   ctx.renderMaintenance({ detailId: row.id });
   const detail = state.maintenanceDetail;
   assert.ok(open && detail?.id === row.id);
-  api.getSourceEvidence = () => new Promise((resolve) => { finish = resolve; });
-  api.getKnowledgeVersion = async () => ({ data: { knowledge_version: "v1" } });
-  const readSource = ctx.readMaintenanceEvidence(detail);
+  assert.equal(source.scrollTop, 0);
+  source.scrollTop = 80;
   model.detailPanel = { title: "T", sections: ["supplemental"] };
   frames.shift()();
   assert.equal(state.maintenanceDetail, detail);
   assert.equal(detail.panel, model.detailPanel);
-  finish({ data: { knowledgeVersion: "v1", definition: "S definition" } });
-  await readSource;
-  assert.equal(detail.evidence.status, "ready");
-  assert.equal(detail.evidence.open, true);
+  assert.equal(source.scrollTop, 80);
+  assert.equal(sourceReads, 0);
+  assert.equal(detail.evidence, undefined);
+  assert.doesNotMatch(app, /data-maintenance-evidence|readMaintenanceEvidence/);
   assert.equal(open, true);
   ctx.refreshMaintenanceAfterLoad();
   state.selectedMaintenanceId = null;
@@ -678,4 +683,470 @@ test("late service relationships retain the explicit inspector and in-flight evi
   frames.shift()();
   assert.equal(open, false, "ambiguous IDs must not carry an open inspector across refreshes");
   assert.equal(state.maintenanceDetail, null);
+});
+
+test("local filtering releases a previous inspector selection only after the Issue draft guard", () => {
+  for (const page of ["standards", "services"]) {
+    const { ctx, state } = session();
+    const renders = [];
+    Object.assign(ctx, {
+      scheduleSearchHistoryCommit: noop, restoreSearchInputFocus: noop,
+      renderMaintenance: () => renders.push([state.search, state.selectedMaintenanceId]),
+    });
+    state.activeMaintenancePage = page;
+    state.userAnnotationDraft = "未保存";
+    state.selectedMaintenanceId = "row:11";
+    ctx.setScopedSearch("原查询");
+    const input = { value: "网络架构", selectionStart: 4 };
+    ctx.applySourceSearchInput(input);
+    assert.equal(input.value, "原查询");
+    assert.equal(state.selectedMaintenanceId, "row:11");
+    assert.equal(renders.length, 0);
+    ctx.handleAnnotationDraftCancelSwitch();
+    assert.equal(state.userAnnotationDraft, "未保存");
+    ctx.applySourceSearchInput({ ...input, value: "网络架构" });
+    ctx.handleAnnotationDraftDiscardAndSwitch();
+    assert.deepEqual(renders, [["网络架构", null]]);
+    assert.equal(ctx.currentScopedSearch(), "网络架构");
+    state.selectedMaintenanceId = "row:16";
+    ctx.applySourceSearchInput({ value: "", selectionStart: 0 });
+    assert.deepEqual(renders.at(-1), ["", null]);
+  }
+});
+
+test("service return restores the exact focus, tab, scroll and scoped link; top-level visits start fresh", () => {
+  for (const mode of ["return", "history", "guardedHistory", "topLevel"]) {
+    const { ctx, state, components } = session();
+    vm.runInContext(read("components/AppShell.js"), ctx);
+    vm.runInContext(app.slice(app.indexOf("function setActiveView("), app.indexOf("function selectCapabilityFromRow(")), ctx);
+    const route = "/capability-mapping";
+    const selected = { id: "F-2", title: "应用冗余", type: "capability_focus" };
+    const service = { closest: (selector) => selector === "#detail", dataset: {
+      shellServiceId: "S-2", shellScopeId: "scope-2", capabilityRelationFocusId: selected.id,
+    } };
+    const restored = [];
+    let dismissals = 0;
+    components.StandardFrameworkTable = { hideTooltip: () => { dismissals++; } };
+    const tree = { scrollTop: 73, scrollLeft: 0, scrollTo: ({ top }) => restored.push(top) };
+    const dom = {
+      annotationTooltip: { hidden: false }, shellReturn: { hidden: true },
+      capabilityWorkspace: { classList: { toggle: noop }, querySelector: (s) => s === "#tree" ? tree : null },
+      detail: { querySelectorAll: (selector) => [{ focus: () => restored.push(selector) }] },
+    };
+    ctx.document.body = { dataset: {} };
+    ctx.document.getElementById = (id) => dom[id] || null;
+    Object.assign(ctx, {
+      CSS: { escape: String }, ensureRoutePackages: noop, updateApplicationShellChrome: noop,
+      setupResizableWorkspaces: noop, applyCapabilityCatalogState: noop, setCurrentAnnotationTarget: noop,
+      setHtml: noop, rememberShellVisit: noop, resolveRouteTarget: components.AppShell.getRouteTarget,
+    });
+    Object.assign(state, {
+      activeRoute: route, activeView: "capabilities", activeUserTarget: selected, selectedCapabilityId: selected.id,
+      activeCapabilityRelationTab: "technical", capability: { categories: [
+        { id: "T", domains: [{ id: "D", capabilities: [{ id: "C", focuses: [{ id: "F-1" }, selected] }] }] },
+      ] },
+    });
+    const origin = ctx.captureFocusReturn(service);
+    assert.ok(origin);
+    service.dataset.capabilityRelationFocusId = "F-1";
+    assert.equal(ctx.captureFocusReturn(service), null);
+    ctx.activateRoute("/knowledge/technical-services", { serviceOrigin: origin });
+    ctx.syncShellShortcuts();
+    assert.equal(dom.annotationTooltip.hidden, true);
+    assert.equal(dismissals, 1);
+    assert.match(dom.shellReturn.innerHTML, /data-return-to-focus.*应用冗余/);
+    state.selectedCapabilityId = null;
+    state.activeCapabilityRelationTab = "overview";
+    if (mode === "guardedHistory") state.userAnnotationDraft = "未保存";
+    ctx.activateRoute(route, mode === "return" ? { returnToFocus: true }
+      : mode === "topLevel" ? { topLevel: true } : { fromBrowser: true });
+    if (mode === "guardedHistory") {
+      assert.equal(state.activeRoute, "/knowledge/technical-services");
+      ctx.handleAnnotationDraftDiscardAndSwitch();
+    }
+    assert.equal(state.activeRoute, route);
+    if (mode === "topLevel") {
+      assert.equal(state.selectedCapabilityId, null);
+      assert.deepEqual(restored, []);
+      continue;
+    }
+    assert.equal(state.selectedCapabilityId, selected.id);
+    assert.equal(state.activeCapabilityRelationTab, "technical");
+    assert.deepEqual([...state.expandedCapabilityIds], ["T", "D", "C"]);
+    ctx.renderCapabilityDetail(components, { selectedCapability: selected, capabilityOverview: { detailPolicy: "focus" } });
+    assert.deepEqual(restored, [73, '[data-shell-service-id="S-2"][data-shell-scope-id="scope-2"]']);
+  }
+});
+
+test("a matching code cannot override a mismatched object ID, grain or projection center", () => {
+  const { ctx } = session();
+  for (const type of ["capability_category", "capability_domain", "capability", "capability_focus"]) {
+    const expected = { type, id: "current", code: "T-AS" };
+    const matches = (selected, center = selected) => ctx.capabilityProjectionMatchesSelection({ selected, graph: { center } }, expected);
+    assert.equal(matches(expected), true);
+    assert.equal(matches({ ...expected, id: "other" }), false);
+    assert.equal(matches(expected, { ...expected, id: "other" }), false);
+    assert.equal(matches({ ...expected, type: "wrong" }), false);
+  }
+});
+
+test("directory geometry tracks scaled pointer movement, keyboard limits, collapse and recovery", () => {
+  const { ctx, state } = session();
+  const listeners = new Map();
+  const classes = new Set();
+  const classList = { contains: (k) => classes.has(k), toggle: (k, on) => on ? classes.add(k) : classes.delete(k) };
+  const workspace = { id: "capabilityWorkspace", style: {}, classList, clientWidth: 1130, querySelector: () => handle };
+  const handle = { parentElement: workspace, dataset: { workspaceResizeIndex: "0" }, setAttribute: (k, v) => { handle[k] = v; } };
+  ctx.workspacePanes = () => [{}, {}];
+  ctx.document.getElementById = (id) => id === workspace.id ? workspace : null;
+  ctx.document.documentElement = { dataset: { sapdUiScale: "1.5" } };
+  ctx.document.body = { classList: { add: noop, remove: noop } };
+  ctx.document.addEventListener = (name, fn) => listeners.set(name, fn);
+  ctx.document.removeEventListener = (name) => listeners.delete(name);
+  ctx.window.getComputedStyle = () => ({ paddingLeft: "20px", paddingRight: "20px" });
+  const key = (key) => ctx.adjustWorkspaceResizeFromKeyboard({ key, preventDefault: noop }, handle);
+  ctx.applyCapabilityCatalogState();
+  assert.equal(workspace.style.gridTemplateColumns, "276px 6px minmax(0, 1fr)");
+  ctx.beginWorkspaceResize({ preventDefault: noop, clientX: 20 }, handle);
+  listeners.get("pointermove")({ clientX: 80 });
+  assert.equal(state.capabilityCatalogWidth, 316);
+  listeners.get("pointercancel")();
+  assert.equal(listeners.size, 0);
+  key("ArrowRight");
+  assert.equal(handle["aria-valuenow"], "332");
+  key("End");
+  assert.equal(state.capabilityCatalogWidth, 504);
+  assert.equal(ctx.clampCapabilityCatalogWidth(600, { clientWidth: 1700 }), 520);
+  key("Home");
+  assert.equal(state.capabilityCatalogWidth, 260);
+  state.capabilityCatalogCollapsed = true;
+  ctx.applyCapabilityCatalogState();
+  assert.equal(workspace.style.gridTemplateColumns, "0 minmax(0, 1fr)");
+  state.capabilityCatalogCollapsed = false;
+  ctx.applyCapabilityCatalogState();
+  assert.equal(workspace.style.gridTemplateColumns, "260px 6px minmax(0, 1fr)");
+});
+
+test("home excludes non-actionable build labels while settings, licence errors and MCP stay live", async () => {
+  const { ctx, components, api } = session();
+  vm.runInContext(read("components/AppShell.js"), ctx);
+  const shell = components.AppShell;
+  const badge = {};
+  const appRoot = { dataset: { shellRoute: "/" } };
+  ctx.document.getElementById = (id) => ({ app: appRoot, licenseStatusBadge: badge })[id] || null;
+  let checks = 0;
+  api.getMcpControlPanel = async () => { checks++; return { data: { running: true } }; };
+  for (const display_text of ["开发环境", "无限制版"]) {
+    api.getRuntimeHealth = async () => ({ data: { license: { state: "open", display_text } } });
+    appRoot.dataset.shellRoute = "/";
+    await shell.hydrateLicenseStatus();
+    assert.equal(badge.hidden, true);
+    assert.doesNotMatch(shell.renderTopBar() + shell.renderSideNavigation("/"), /开发环境|无限制版|shellVersion/);
+    assert.match(shell.renderTopBar(), /id="mcpStatusMonitor"/);
+    appRoot.dataset.shellRoute = "/settings/system";
+    await shell.hydrateLicenseStatus();
+    assert.match(badge.innerHTML, new RegExp(display_text));
+    assert.equal(badge.hidden, false);
+  }
+  assert.equal(checks, 4);
+  appRoot.dataset.shellRoute = "/";
+  for (const state of ["trial", "expired", "activated", "unknown", "open"]) {
+    api.getRuntimeHealth = async () => ({ data: { license: { state, display_text: "实际授权信息" } } });
+    await shell.hydrateLicenseStatus();
+    assert.match(badge.innerHTML, /实际授权信息/);
+  }
+  api.getRuntimeHealth = async () => { throw new Error("offline"); };
+  await shell.hydrateLicenseStatus();
+  assert.match(badge.innerHTML, /授权状态未知/);
+  assert.equal(ctx.systemSettingsModel({ license: { display_text: "开发环境" } }).currentVersion, "");
+  assert.equal(ctx.systemSettingsModel({ app_version: "0.5.0" }).currentVersion, "0.5.0");
+});
+
+test("a cold Issue waits for the service and supplementary rows before validating the object", async () => {
+  for (const cancelled of [false, true]) {
+    const { ctx, state, api } = session();
+    const route = "/knowledge/technical-services";
+    const row = { dataset: { maintenanceId: "service-77" } };
+    const pending = new Map();
+    let rows = [];
+    let current = true;
+    Object.assign(state, { activeRoute: route, activeMaintenancePage: "services", selectedMaintenanceId: null });
+    ctx.ensureRoutePackages = async () => {};
+    ctx.refreshMaintenanceAfterLoad = noop;
+    ctx.renderMaintenance = () => { rows = [row]; };
+    ctx.document.getElementById = (id) => id === "sourceList" ? { querySelectorAll: () => rows } : null;
+    api.getMaintenanceSection = (id) => new Promise((resolve) => pending.set(id, () => resolve({ data: { section_id: id } })));
+    const serviceIssue = {
+      target_ref: "base:field_value:v2:%2Fknowledge%2Ftechnical-services:maintenance:services:gbt:crf:controls:1r8a8c:t0r2c1v0:1r8a8c",
+      page_route: route, context_json: { v: 1, row_id: row.dataset.maintenanceId, column_id: "1" },
+    };
+    const ready = ctx.prepareNoteLocation(serviceIssue, () => current);
+    await new Promise(setImmediate);
+    assert.deepEqual([...pending.keys()].sort(), ["measures", "modules", "scopes", "services"]);
+    for (const [key, release] of pending) if (key !== "measures") release();
+    await new Promise(setImmediate);
+    assert.equal(rows.length, 0, "do not test a partially loaded table for a missing object");
+    if (cancelled) current = false;
+    pending.get("measures")();
+    assert.equal(await ready, !cancelled);
+    assert.equal(state.selectedMaintenanceId, cancelled ? null : row.dataset.maintenanceId);
+  }
+});
+
+test("cold global module search reveals the final exact row after supplemental redraws only", async () => {
+  for (const resultState of ["valid", "missing", "duplicate", "navigated", "scrolled"]) {
+    const { ctx, state, components } = session();
+    vm.runInContext(read("components/AppShell.js"), ctx);
+    ctx.resolveRouteTarget = components.AppShell.getRouteTarget;
+    const listeners = new Map();
+    ctx.document.addEventListener = (key, callback) => listeners.set(key, callback);
+    ctx.document.removeEventListener = (key) => listeners.delete(key);
+    const effects = [];
+    const found = { route: "/knowledge/technical-modules", title: "运行时应用自防护（RASP）", selectedMaintenanceId: "rasp-77" };
+    const timers = [];
+    ctx.window.setTimeout = (callback, delay) => { if (delay <= 260) timers.push(callback); };
+    let release;
+    const supplemental = new Promise((resolve) => { release = resolve; });
+    const target = (id) => ({
+      dataset: { maintenanceId: id }, hidden: true, closest: () => null,
+      scrollIntoView: ({ block }) => effects.push([id, block]),
+      classList: { add: (value) => effects.push([id, value]) },
+    });
+    const old = target("rasp-77");
+    const exact = target("rasp-77");
+    let rows = [old];
+    state.globalSearch = "RASP";
+    state.activeMaintenancePage = "modules";
+    state.pageSearches = { "standards:crf:controls": "网络架构" };
+    ctx.document.getElementById = (id) => id === "sourceList" ? { querySelectorAll: () => rows } : null;
+    ctx.loadDataPackage = (name) => name === "environmentWorkbench" ? supplemental : Promise.resolve();
+    vm.runInContext(app.slice(app.indexOf("function revealGlobalSearchTarget("), app.indexOf("function revealEnvironmentCatalogSelection(")), ctx);
+    ctx.activateGlobalSearchResult(found);
+    assert.equal(state.activeRoute, "/knowledge/technical");
+    assert.equal(effects.length, 0);
+    rows = [target("similar-title")];
+    if (resultState !== "missing") rows.push(exact);
+    if (resultState === "duplicate") rows.push(target("rasp-77"));
+    if (resultState === "navigated") state.activeRoute = "/workbench";
+    if (resultState === "scrolled") listeners.get("wheel")();
+    release();
+    await new Promise(setImmediate);
+    for (let attempt = 0; timers.length && attempt < 15; attempt++) timers.shift()();
+    assert.equal(timers.length, 0);
+    assert.equal(listeners.size, 0);
+    assert.equal(old.hidden, true);
+    assert.equal(state.globalSearch, "RASP");
+    assert.equal(state.pageSearches["standards:crf:controls"], "网络架构");
+    assert.equal(state.search, "");
+    if (resultState === "valid") {
+      assert.equal(exact.hidden, false);
+      assert.deepEqual(effects, [["rasp-77", "center"], ["rasp-77", "global-search-target-highlight"]]);
+    } else assert.deepEqual(effects, []);
+  }
+});
+
+test("Escape defers to text entry and overlays and returns to the scoped maintenance trigger", () => {
+  const { ctx, state, components } = session();
+  vm.runInContext(read("components/AppShell.js"), ctx);
+  ctx.CSS = { escape: String };
+  const actions = [];
+  state.activeRoute = "/knowledge/technical-services";
+  const row = (standardParent) => ({ dataset: { standardParent, maintenanceId: "S" }, querySelectorAll: () => [0, 1].map((index) => ({
+    focus: () => actions.push([standardParent, index]), scrollIntoView: noop,
+  })) });
+  const rows = [row("other"), row("match")];
+  state.maintenanceDetail = { route: state.activeRoute, id: "S", trigger: { parent: "match", index: 1 } };
+  ctx.document.getElementById = (id) => ({
+    sourceDetailPane: { querySelector: () => ({ click: () => actions.push("close") }) },
+    sourceList: { querySelectorAll: () => rows },
+  })[id] || null;
+  const esc = (opts = {}) => ctx.dismissMaintenanceOnEscape({ key: "Escape", target: {}, preventDefault: noop, ...opts });
+  esc({ isComposing: true });
+  esc({ target: { closest: () => true } });
+  state.userAnnotationDrawerOpen = true;
+  esc();
+  state.userAnnotationDrawerOpen = false;
+  assert.deepEqual(actions, []);
+  esc();
+  components.AppShell.restoreMaintenanceTrigger(state.maintenanceDetail, state.activeRoute);
+  components.AppShell.restoreMaintenanceTrigger(state.maintenanceDetail, "/other");
+  rows.push(row("match"));
+  components.AppShell.restoreMaintenanceTrigger(state.maintenanceDetail, state.activeRoute);
+  assert.deepEqual(actions, ["close", ["match", 1]]);
+});
+
+test("scope detail restores only the original visible row after layout", () => {
+  const { ctx, components } = session();
+  vm.runInContext(read("components/AppShell.js"), ctx);
+  ctx.CSS = { escape: String };
+  const focused = [], frames = [];
+  ctx.requestAnimationFrame = fn => frames.push(fn);
+  const row = {
+    isConnected: true, classList: { contains: name => name === "r4-click" }, dataset: { maintenanceId: "I-US" }, getClientRects: () => [{}],
+    querySelectorAll: () => [{ focus: () => focused.push("hidden button"), scrollIntoView: noop }],
+    focus: () => focused.push("row"), scrollIntoView: noop,
+  };
+  const rows = [row];
+  ctx.document.getElementById = id => id === "sourceList" ? { querySelectorAll: () => rows } : null;
+  const route = "/knowledge/scopes";
+  const restore = () => components.AppShell.restoreMaintenanceTrigger({ route, id: "I-US" }, route);
+  restore();
+  assert.deepEqual(focused, []);
+  frames.shift()();
+  assert.deepEqual(focused, ["row"]);
+  restore();
+  row.isConnected = false;
+  frames.shift()();
+  row.isConnected = true;
+  restore();
+  row.dataset.maintenanceId = "I-AP";
+  frames.shift()();
+  row.dataset.maintenanceId = "I-US";
+  rows.push({ ...row });
+  restore();
+  assert.equal(frames.length, 0);
+  assert.deepEqual(focused, ["row"], "do not transfer focus to a stale, ambiguous or replaced ID");
+});
+
+test("new positional standard Issues require a live knowledge version, preserving the draft on failure", async () => {
+  const { ctx, state, api, calls } = session();
+  vm.runInContext(app.slice(app.indexOf("function buildUserNoteContext("), app.indexOf("function currentPageAnnotationTarget(")), ctx);
+  const route = "/standards/crf";
+  Object.assign(state, {
+    activeRoute: route, activeMaintenancePage: "standards", activeStandardFramework: "crf", activeStandardTableId: "table",
+    activePageAnnotationTarget: { code: route, title: "CRF" }, userAnnotationDraft: "核查这一条要求",
+  });
+  const row = { dataset: { maintenanceId: "crf:table:8", standardRowCode: "" } };
+  const target = { targetRef: "base:field_value:v2:original", title: "控制说明", objectType: "field_value", anchorType: "field" };
+  const node = { closest: (s) => s === "[data-maintenance-id]" ? row : null };
+  const draft = ctx.buildUserNoteContext(target, state.activePageAnnotationTarget, node);
+  state.annotationDraftContext = draft;
+  state.annotationDraftTarget = target;
+  assert.equal(draft.row_id, row.dataset.maintenanceId);
+  assert.equal(draft.object_id, undefined);
+  for (const release of [
+    async () => { throw new Error("offline"); },
+    async () => ({ data: {} }),
+    async () => ({ ok: false, data: { knowledge_version: "old" } }),
+    () => new Promise(() => {}),
+  ]) {
+    api.getKnowledgeVersion = release;
+    ctx.window.setTimeout = (callback, limit) => { assert.equal(limit, 1800); return setImmediate(callback); };
+    ctx.window.clearTimeout = clearImmediate;
+    assert.equal(await ctx.handleUserNoteCreate(), false);
+    assert.equal(calls.length, 0);
+    assert.equal(state.annotationDraftTarget, target);
+    assert.equal(state.userAnnotationDraft, "核查这一条要求");
+    assert.match(state.userNoteWriteError, /知识版本.*草稿已保留/);
+  }
+  api.getKnowledgeVersion = async () => ({ data: { knowledge_version: "base-current" } });
+  assert.equal(await ctx.handleUserNoteCreate(), true);
+  assert.equal(calls[0][1].context_json.knowledge_version, "base-current");
+  assert.equal(draft.knowledge_version, undefined);
+  let reads = 0;
+  api.getKnowledgeVersion = async () => { reads++; };
+  for (const [code, objectId] of [[route, "SDO-23"], ["/knowledge/technical-services", ""]]) {
+    state.annotationDraftPage = { code, title: "目录" };
+    state.annotationDraftTarget = target;
+    state.userAnnotationDraft = "无需额外读取";
+    state.annotationDraftContext = { v: 1, row_id: "row:8", object_id: objectId };
+    assert.equal(await ctx.handleUserNoteCreate(), true);
+  }
+  assert.equal(reads, 0);
+});
+
+test("standard search cancellation survives the pending framework, detail table and scheduled retries", async () => {
+  for (const phase of ["framework", "table", "retry", "complete"]) {
+    const { ctx, state, components } = session();
+    vm.runInContext(read("components/AppShell.js"), ctx);
+    vm.runInContext(app.slice(app.indexOf("function revealGlobalSearchTarget("), app.indexOf("function revealEnvironmentCatalogSelection(")), ctx);
+    ctx.resolveRouteTarget = components.AppShell.getRouteTarget;
+    const listeners = new Map();
+    const timers = new Map();
+    ctx.document.addEventListener = (key, fn) => listeners.set(key, fn);
+    ctx.document.removeEventListener = (key) => listeners.delete(key);
+    ctx.window.setTimeout = (callback, delay) => {
+      if (delay <= 260) timers.set(callback, delay);
+      return callback;
+    };
+    ctx.window.clearTimeout = (callback) => timers.delete(callback);
+    const moves = [];
+    const targetRef = "standard_control:crf:T2:SDO-23";
+    const row = {
+      dataset: { standardRowId: "SDO-23", standardTargetRef: targetRef },
+      scrollIntoView: (options) => moves.push(options.block), classList: { add: noop },
+    };
+    let rows = [];
+    ctx.document.getElementById = (id) => id === "sourceList" ? { querySelectorAll: () => rows } : null;
+    let frameworkReady, tableReady;
+    state.standardFrameworkLoads.set("crf", new Promise((resolve) => { frameworkReady = resolve; }));
+    ctx.activateGlobalSearchResult({ ...result, targetRef });
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 4);
+    assert.equal(timers.size, 0);
+    if (phase === "framework") listeners.get("keydown")();
+    state.standardFrameworkLoads.set("crf:T2", new Promise((resolve) => { tableReady = resolve; }));
+    frameworkReady();
+    await new Promise(setImmediate);
+    assert.equal(timers.size, 0);
+    if (phase === "table") listeners.get("wheel")();
+    tableReady();
+    await new Promise(setImmediate);
+    const [retry] = timers.keys();
+    if (phase === "retry") {
+      assert.equal(timers.size, 1);
+      listeners.get("pointerdown")();
+    }
+    rows = [row];
+    retry?.(); // A queued callback must also stay inert after cancellation.
+    assert.deepEqual(moves, phase === "complete" ? ["center"] : []);
+    assert.equal(state.pendingPageSearchReveal, null);
+    assert.equal(timers.size, 0);
+    assert.equal(listeners.size, 0);
+  }
+});
+
+test("directory labels do not renumber fields and filtering preserves full catalogue ordinals", () => {
+  const { ctx } = session();
+  vm.runInContext(read("components/CapabilityDirectoryMaintenanceTable.js"), ctx);
+  const header = { dataset: {} };
+  const title = { matches: selector => selector === "tr.r4-table-group" };
+  const row = { dataset: {} };
+  const cell = { cellIndex: 1, matches: () => true, closest: selector => selector === "table" ? table : selector === "tr" ? row : cell };
+  let rows = [header, title, row];
+  const table = { querySelectorAll: () => rows };
+  ctx.document.querySelectorAll = () => [table];
+  assert.equal(ctx.annotationElementCoordinate(cell), "t0r1c1vcell");
+  assert.equal(ctx.annotationTableRows(table)[1], row);
+  table.matches = selector => selector === ".r4-ledger";
+  row.dataset = { r4Index: "3", directoryOrdinal: "5" };
+  rows = [header, row];
+  assert.equal(ctx.annotationElementCoordinate(cell), "t0r5c1vcell");
+  assert.equal(ctx.annotationTableRows(table)[5], row);
+  assert.equal(ctx.annotationTableRows(table)[1], undefined);
+  delete row.dataset.directoryOrdinal;
+  assert.equal(ctx.annotationElementCoordinate(cell), "", "ambiguous item must not inherit a neighbour's position");
+});
+
+test("shared route Issues may restore only a tab belonging to that route", () => {
+  const { ctx, components } = session();
+  vm.runInContext(read("components/AppShell.js"), ctx);
+  const route = "/knowledge/management-workflows";
+  const meta = { route, objectType: "field_value", rowHash: "abc", coordinate: "t0r1c2vcell", context: [route, "maintenance", "processes"] };
+  const allowed = (overrides, page_route = route) => components.AppShell.canRestoreMaintenanceTab(route, "security-works",
+    { page_route, context_json: { row_id: "process-1" } }, { ...meta, ...overrides });
+  assert.ok(allowed({}));
+  assert.ok(allowed({}, "/knowledge/processes"));
+  assert.equal(allowed({ context: [route, "maintenance", "measures"] }), false);
+  assert.equal(allowed({ rowHash: "" }), false);
+  assert.equal(allowed({ coordinate: "unrelated" }), false);
+  assert.equal(allowed({}, "/knowledge/technical-measures"), false);
+});
+
+test("technical measures keep the business name in the Issue drawer and the original ID in the reference", () => {
+  const { ctx } = session();
+  const row = { id: "security_technical_measure:01", measureName: "应用程序威胁建模" };
+  const target = ctx.maintenanceUserTarget({ section: "measures", selectedId: row.id, rows: [row] });
+  assert.equal(target.title, row.measureName);
+  assert.equal(target.targetRef, "base:security_technical_measure:" + row.id);
 });

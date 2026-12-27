@@ -330,7 +330,7 @@
   }
 
   function sourceNote(value, label = "参考来源") {
-    const lines = splitLines(value).filter(isBusinessText);
+    const lines = splitLines(value).filter(window.sapdViewModels?.isBusinessReference || isBusinessText);
     if (!lines.length) return "";
     const referenceText = lines.join("； ");
     return `
@@ -363,31 +363,6 @@
         ${tableText(row.securityActivities, "security-activities")}
         ${hasBusinessValue(row.securityActivities) ? sourceNote(row.policyReference) : ""}
       </div>
-    `;
-  }
-
-  function renderDevelopmentProfileRow(row, selectedStageId) {
-    return `
-      <tr class="${row.stageId === selectedStageId ? "selected" : ""}" data-lifecycle-kind="dev" data-lifecycle-id="${escapeHtml(row.stageId)}">
-        <td>${tableText(row.stageGoal)}</td>
-        <td>${mainActivityCell(row)}</td>
-        <td>${tableText(row.developmentTypes, "development-mode")}</td>
-        <td>${developmentChips(row.developmentServices, "dev")}</td>
-        <td>${developmentChips(row.developmentModules, "dev-module")}</td>
-      </tr>
-    `;
-  }
-
-  function renderSecurityControlRow(row) {
-    return `
-      <tr data-lifecycle-kind="dev" data-lifecycle-id="${escapeHtml(row.stageId || "")}">
-        <td class="${emptyValueCellClass(row.securityActivities)}">${securityActivityCell(row)}</td>
-        <td class="${emptyValueCellClass(row.policyRequirements)}">${tableText(row.policyRequirements)}</td>
-        <td class="${emptyValueCellClass(row.threatScenarios)}">${tableText(row.threatScenarios, "threat")}</td>
-        <td class="${emptyValueCellClass(row.supplementalPolicies)}">${tableText(row.supplementalPolicies)}</td>
-        <td class="${emptyValueCellClass(row.technicalServices)}">${inlineChips(row.technicalServices, "security")}</td>
-        <td class="${emptyValueCellClass(row.technologyModules)}">${inlineChips(row.technologyModules, "module")}</td>
-      </tr>
     `;
   }
 
@@ -538,32 +513,31 @@
     `;
   }
 
-  function renderDevelopmentProfileTable(rows, selectedStageId) {
+  // Only the two flat development tables may omit wholly empty columns.
+  // Derive the headers, widths and cells from the same set, before highlighting.
+  function renderDevelopmentTable(rows, fields, { title, kind, empty, selectedStageId }) {
+    const visible = fields.filter(({ key }) => rows.some((row) =>
+      splitLines(row[key]).some((line) => !/^(待补充|暂无|未提供)$/.test(line)),
+    ));
+    const columns = visible.length ? visible : fields;
+    const compact = columns.length < fields.length;
+    const profile = kind === "profile";
     return `
       <section class="lifecycle-logic-section lifecycle-table-panel">
-        <div class="lifecycle-logic-head">
-          <h4>开发阶段画像</h4>
-        </div>
-        <div class="lifecycle-table-scroll lifecycle-profile-scroll">
-          <table class="lifecycle-workbench-table lifecycle-profile-table">
-            <colgroup>
-              <col style="width: 22%" />
-              <col style="width: 28%" />
-              <col style="width: 14%" />
-              <col style="width: 18%" />
-              <col style="width: 18%" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>阶段目标</th>
-                <th>阶段主要活动</th>
-                <th>软件开发模式</th>
-                <th>开发技术服务</th>
-                <th>开发技术模块</th>
-              </tr>
-            </thead>
+        <div class="lifecycle-logic-head"><h4>${escapeHtml(title)}</h4></div>
+        <div class="lifecycle-table-scroll lifecycle-${kind}-scroll">
+          <table class="lifecycle-workbench-table lifecycle-${kind}-table${compact ? " r3-compact-fields" : ""}">
+            <colgroup>${columns.map(({ width }) => `<col style="width: ${width}%" />`).join("")}</colgroup>
+            <thead><tr>${columns.map(({ label }) => `<th>${escapeHtml(label)}</th>`).join("")}</tr></thead>
             <tbody>
-              ${rows.map((row) => renderDevelopmentProfileRow(row, selectedStageId)).join("") || `<tr><td colspan="5">暂无 LC-AP 阶段画像</td></tr>`}
+              ${rows.map((row) => `
+                <tr${profile && row.stageId === selectedStageId ? ' class="selected"' : ""} data-lifecycle-kind="dev" data-lifecycle-id="${escapeHtml(row.stageId || "")}">
+                  ${columns.map(({ key, cell }) => {
+                    const emptyClass = !profile && emptyValueCellClass(row[key]) ? ' class="lifecycle-empty-value-cell"' : "";
+                    return `<td${emptyClass}>${cell(row)}</td>`;
+                  }).join("")}
+                </tr>
+              `).join("") || `<tr><td colspan="${columns.length}">${escapeHtml(empty)}</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -571,43 +545,42 @@
     `;
   }
 
+  function renderDevelopmentProfileTable(rows, selectedStageId) {
+    return renderDevelopmentTable(rows, [
+      { key: "stageGoal", label: "阶段目标", width: 22, cell: (row) => tableText(row.stageGoal) },
+      { key: "mainActivity", label: "阶段主要活动", width: 28, cell: mainActivityCell },
+      { key: "developmentTypes", label: "软件开发模式", width: 14, cell: (row) => tableText(row.developmentTypes, "development-mode") },
+      { key: "developmentServices", label: "开发技术服务", width: 18, cell: (row) => developmentChips(row.developmentServices, "dev") },
+      { key: "developmentModules", label: "开发技术模块", width: 18, cell: (row) => developmentChips(row.developmentModules, "dev-module") },
+    ], { title: "开发阶段画像", kind: "profile", empty: "暂无 LC-AP 阶段画像", selectedStageId });
+  }
+
   function renderSecurityControlTable(rows) {
-    return `
-      <section class="lifecycle-logic-section lifecycle-table-panel">
-        <div class="lifecycle-logic-head">
-          <h4>阶段安全控制与威胁补充策略表</h4>
-        </div>
-        <div class="lifecycle-table-scroll lifecycle-security-scroll">
-          <table class="lifecycle-workbench-table lifecycle-security-table">
-            <colgroup>
-              <col style="width: 12%" />
-              <col style="width: 23%" />
-              <col style="width: 15%" />
-              <col style="width: 18%" />
-              <col style="width: 16%" />
-              <col style="width: 16%" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>安全活动</th>
-                <th>安全活动对应策略要求</th>
-                <th>潜在安全威胁场景</th>
-                <th>补充策略要求</th>
-                <th>${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
-                <th>${utils.escapeHtml(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows.map(renderSecurityControlRow).join("") || `<tr><td colspan="6">暂无阶段安全控制数据</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    `;
+    return renderDevelopmentTable(rows, [
+      { key: "securityActivities", label: "安全活动", width: 12, cell: securityActivityCell },
+      { key: "policyRequirements", label: "安全活动对应策略要求", width: 23, cell: (row) => tableText(row.policyRequirements) },
+      { key: "threatScenarios", label: "潜在安全威胁场景", width: 15, cell: (row) => tableText(row.threatScenarios, "threat") },
+      { key: "supplementalPolicies", label: "补充策略要求", width: 18, cell: (row) => tableText(row.supplementalPolicies) },
+      { key: "technicalServices", label: display.label?.("security_technical_service", "安全技术服务") || "安全技术服务", width: 16, cell: (row) => inlineChips(row.technicalServices, "security") },
+      { key: "technologyModules", label: display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施", width: 16, cell: (row) => inlineChips(row.technologyModules, "module") },
+    ], { title: "阶段安全控制与威胁补充策略表", kind: "security", empty: "暂无阶段安全控制数据" });
   }
 
   function renderDataProcessProfileTable(rows, selectedStageId) {
     const selectedRow = list(rows).find((row) => row.stageId === selectedStageId) || null;
+    const scenes = list(selectedRow?.scenes);
+    if (selectedRow && rows.length === 1 && scenes.length && !hasBusinessValue(selectedRow.processDefinition)
+        && !scenes.some((scene) => isBusinessText(scene.description))) {
+      return `
+        <section class="lifecycle-logic-section lifecycle-table-panel">
+          <div class="lifecycle-logic-head"><h4>数据处理场景与技术映射</h4></div>
+          <div class="r3-scenes" data-lifecycle-kind="data" data-lifecycle-id="${escapeHtml(selectedStageId)}">
+            ${scenes.map(renderDataScenarioTitleCell).join("")}
+          </div>
+          ${renderDataTechnicalSummary(selectedRow)}
+        </section>
+      `;
+    }
     return `
       <section class="lifecycle-logic-section lifecycle-table-panel">
         <div class="lifecycle-logic-head">
@@ -725,7 +698,7 @@
           <span>${escapeHtml(overview.status || (overview.mode === "data" ? "当前数据过程" : "当前阶段"))}</span>
           <strong><code>${escapeHtml(overview.code || (overview.mode === "data" ? "LC-DT" : "LC-AP"))}</code>${escapeHtml(displayValue(overview.title))}</strong>
         </div>
-        <p>${escapeHtml(displayValue(overview.description))}</p>
+        ${isBusinessText(overview.description) && !/^(待补充|暂无定义|—)$/.test(String(overview.description).trim()) ? `<p>${escapeHtml(overview.description)}</p>` : ""}
         ${
           visibleFacts.length
             ? `<dl>${visibleFacts
@@ -772,7 +745,7 @@
         <div class="matrix-section-head">
           <div>
             <h3>参考数据</h3>
-            <p>软件开发类型、应用系统类型和应用组件仅作为同页参考，不伪造成正式映射关系</p>
+            <p>软件开发类型、应用系统类型和应用组件仅供参考。</p>
           </div>
           <span>${softwareTypes.length + systemTypes.length} 项</span>
         </div>

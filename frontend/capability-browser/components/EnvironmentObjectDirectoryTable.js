@@ -15,17 +15,6 @@
     return `<span class="type-pill">${utils.escapeHtml(label)}</span>`;
   }
 
-  function compatibilityNotice(message, mode) {
-    const text = utils.text(message).trim();
-    if (!text) return "";
-    return `
-      <div class="environment-directory-compatibility-notice ${mode === "legacy_fallback" ? "is-fallback" : ""}" role="status">
-        <strong>${mode === "legacy_fallback" ? "兼容目录" : "主数据字典"}</strong>
-        <span>${utils.escapeHtml(text)}</span>
-      </div>
-    `;
-  }
-
   function renderObjectRow(row, segmentId, lineage, hidden) {
     return `
       <tr class="maintenance-data-row standard-group-detail environment-object-directory-row"
@@ -141,22 +130,22 @@
     const summary = record?.usageSummary || {};
     const contextCount = utils.list(record?.contexts).length;
     if (record?.type === "information_environment") {
-      return `${contextCount} 个子类上下文`;
+      return `${contextCount} 个子类`;
     }
     if (record?.type === "environment_segment_type") {
-      return `${Number(summary.information_environments) || 0} 个环境 · ${contextCount} 个子类上下文`;
+      return `${Number(summary.information_environments) || 0} 个环境 · ${contextCount} 个子类`;
     }
-    return `${Number(summary.information_environments) || 0} 个环境 · ${contextCount} 个对象上下文`;
+    return `${Number(summary.information_environments) || 0} 个环境 · ${contextCount} 个对象关联`;
   }
 
   function contextTypeLabel(contextType) {
     const labels = {
-      information_environment: "信息化环境上下文",
-      environment_segment: "环境子类上下文",
-      information_object: "信息化对象上下文",
-      environment_object_context: "环境对象关系上下文",
+      information_environment: "信息化环境",
+      environment_segment: "环境子类",
+      information_object: "信息化对象",
+      environment_object_context: "环境对象关系",
     };
-    return labels[utils.text(contextType).trim()] || "关联上下文";
+    return labels[utils.text(contextType).trim()] || "关联路径";
   }
 
   function renderContextRow(context, categoryId, recordId, hidden, index, total) {
@@ -166,10 +155,7 @@
       .filter(Boolean);
     const contextLabel = contextPath.join(" / ")
       || utils.text(context.contextTitle).trim()
-      || "未命名上下文";
-    const description = context.contextType === "environment_segment"
-      ? "保留所属信息化环境与环境子类的精确上下文，不改变现有映射关系。"
-      : "保留所属信息化环境、环境子类与信息化对象的精确上下文，不改变现有映射关系。";
+      || "未命名路径";
     return `
       <tr class="environment-master-context-row"
           data-standard-lineage="${utils.escapeHtml(categoryId)}"
@@ -181,7 +167,6 @@
               <strong class="environment-master-context-title">${utils.escapeHtml(contextLabel)}</strong>
               <span class="environment-master-context-kind">${utils.escapeHtml(contextTypeLabel(context.contextType))}</span>
             </span>
-            <span class="environment-master-context-description">${utils.escapeHtml(description)}</span>
             <button class="environment-master-route-button" type="button"
               data-app-route="${utils.escapeHtml(context.route || "/environment-mapping")}"
               data-environment-target-tab="mapping"
@@ -215,7 +200,7 @@
           <strong class="environment-master-code">${fullText(record.code, "未编号")}</strong>
         </td>
         <td>
-          <strong>${fullText(record.title, "未命名主数据")}</strong>
+          <strong>${fullText(record.title, "未命名")}</strong>
           ${aliases.length ? `<span class="environment-master-aliases">别名：${utils.escapeHtml(aliases.join("、"))}</span>` : ""}
         </td>
         <td class="maintenance-description-cell">${fullText(record.description)}</td>
@@ -251,9 +236,8 @@
             <span class="standard-group-caret">›</span>
             <span class="standard-group-main">
               <strong>${fullText(category.label)}</strong>
-              <span class="standard-group-description">${fullText(category.description)}</span>
             </span>
-            <span class="hierarchy-meta">${utils.escapeHtml(`${category.declaredCount} 条主数据 · ${category.contextCount} 条关联使用`)}</span>
+            <span class="hierarchy-meta">${utils.escapeHtml(`${category.declaredCount} 项 · ${category.contextCount} 条关联`)}</span>
           </button>
         </td>
       </tr>
@@ -314,17 +298,20 @@
     });
   });
 
-  function renderLegacy({ environmentGroups, emptyState, search, selectedId, notice }) {
+  function renderLegacy({ environmentGroups, emptyState, search, selectedId, directoryMode }) {
+    const notice = directoryMode === "legacy_fallback"
+      ? '<div class="environment-directory-compatibility-notice is-fallback" role="status"><strong>兼容目录</strong><span>按环境路径列出，同一对象可能出现多次。</span></div>'
+      : "";
     const groups = utils.list(environmentGroups);
     if (!groups.length) {
-      return `${compatibilityNotice(notice, "legacy_fallback")}<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无信息化环境-对象目录数据。")}</div>`;
+      return `${notice}<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无信息化环境-对象目录数据。")}</div>`;
     }
     const options = {
       expandSearchResults: Boolean(utils.text(search).trim()),
       selectedId: utils.text(selectedId).trim(),
     };
     return `
-      ${compatibilityNotice(notice, "legacy_fallback")}
+      ${notice}
       <div class="capability-directory-toolbar" aria-label="信息化环境-对象目录操作">
         <button type="button" data-environment-object-directory-action="expand-all">全部展开</button>
         <button type="button" data-environment-object-directory-action="collapse-all">收起到信息化环境</button>
@@ -355,13 +342,11 @@
     const categories = utils.list(masterCategories);
     const recordCount = categories.reduce((sum, category) => sum + utils.list(category.records).length, 0);
     const searchActive = prepareSearchExpansion(search);
-    const modeNotice = "当前显示唯一主数据；关联使用按上下文展开，现有环境映射树和关系数据未修改。";
     if (!recordCount) {
-      return `${compatibilityNotice(modeNotice, "master_dictionary")}<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无环境主数据字典记录。")}</div>`;
+      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无环境记录。")}</div>`;
     }
     return `
-      ${compatibilityNotice(modeNotice, "master_dictionary")}
-      <div class="capability-directory-toolbar" aria-label="环境主数据字典分类操作">
+      <div class="capability-directory-toolbar" aria-label="环境分类">
         <button type="button" data-environment-object-directory-action="expand-master-categories">全部展开</button>
         <button type="button" data-environment-object-directory-action="collapse-master-categories">全部收起</button>
       </div>
@@ -393,7 +378,6 @@
     environmentGroups,
     masterCategories,
     directoryMode,
-    compatibilityNotice: notice,
     emptyState,
     search,
     selectedId,
@@ -403,10 +387,10 @@
     }
     return renderLegacy({
       environmentGroups,
+      directoryMode,
       emptyState,
       search,
       selectedId,
-      notice,
     });
   }
 

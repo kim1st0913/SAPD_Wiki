@@ -456,7 +456,7 @@
         const rowCode = standardRowCode(row);
         const rowTargetRef = standardRowTargetRef(activeFrameworkId, tableId, row);
         const detailButton = rowTargetRef
-          ? `<button type="button" class="maintenance-count-bubble" data-maintenance-detail="${utils.escapeHtml(rowId)}" data-framework-id="${utils.escapeHtml(activeFrameworkId)}" data-table-id="${utils.escapeHtml(tableId)}" data-standard-row-ref="${utils.escapeHtml(rowTargetRef)}" aria-label="${utils.escapeHtml(rowCode || rowId)}的详情与来源">详情</button>`
+          ? `<button type="button" class="maintenance-count-bubble" data-maintenance-detail="${utils.escapeHtml(rowId)}" data-framework-id="${utils.escapeHtml(activeFrameworkId)}" data-table-id="${utils.escapeHtml(tableId)}" data-standard-row-ref="${utils.escapeHtml(rowTargetRef)}" aria-label="${utils.escapeHtml(rowCode || "控制项")}的详情">详情</button>`
           : "";
         const active = selectedKey && rowId === selectedKey;
         const rowText = [rowId, rowCode, ...tableColumns.map((column) => row.values?.[column])].map((value) => utils.text(value)).filter(Boolean).join(" ");
@@ -532,7 +532,7 @@
                   <strong>${utils.escapeHtml(group.label)}</strong>
                   ${group.description ? `<span class="standard-group-description">${utils.escapeHtml(group.description)}</span>` : ""}
                 </span>
-                <em>${utils.escapeHtml(`第 ${group.depth + 1} 级 · ${group.rows.length} 条`)}</em>
+                <em>${utils.escapeHtml(`${group.rows.length} 条`)}</em>
               </button>
             </td>
           </tr>
@@ -631,8 +631,8 @@
     const requestedRowId = cellValue(selectedId).trim();
     const invalidRow = requestedRowId && activeRows.filter((row) => cellValue(row.id).trim() === requestedRowId).length !== 1;
     const warning = selectionFailed ? selection.message : invalidTable
-      ? `未定位到标准表“${requestedTableId}”，请重新选择。`
-      : invalidRow ? `未能唯一定位标准行“${requestedRowId}”，请重新选择。` : "";
+      ? "未定位到标准表，请重新选择。"
+      : invalidRow ? "未能唯一定位标准行，请重新选择。" : "";
     const warningHtml = warning ? `<div class="maintenance-empty-state" role="status">${utils.escapeHtml(warning)}</div>` : "";
     const activeRowId = warning ? null : selectedId;
     if (!hasTabTables) {
@@ -867,5 +867,5 @@
     });
   });
 
-  components.StandardFrameworkTable = { render };
+  components.StandardFrameworkTable = { render, hideTooltip };
 })();

@@ -107,12 +107,12 @@
     return groupedRows(rows)
       .map((category, categoryIndex) => {
         const categoryId = groupId(["module-category", categoryIndex, category.label]);
-        const categoryExpanded = expandAll;
+        const categoryExpanded = expandAll || Boolean(selectedId && category.rows.some((row) => row.id === selectedId));
         const categoryHiddenAttr = "";
         const systemRows = category.systems
           .map((system, systemIndex) => {
             const systemId = groupId([categoryId, "system", systemIndex, system.label]);
-            const systemExpanded = expandAll;
+            const systemExpanded = expandAll || Boolean(selectedId && system.rows.some((row) => row.id === selectedId));
             const systemHidden = !categoryExpanded;
             const systemHiddenAttr = systemHidden ? " hidden" : "";
             return `
@@ -148,7 +148,7 @@
   function render({ rows, selectedId, emptyState, search }) {
     const tableRows = utils.list(rows);
     if (!tableRows.length) {
-      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术模块数据，请确认 ETL 是否已导出 security_technology_modules。")}</div>`;
+      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术模块。")}</div>`;
     }
     return `
       <div class="maintenance-table-scroll">

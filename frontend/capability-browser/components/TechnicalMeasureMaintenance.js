@@ -13,7 +13,6 @@
       <section class="technical-measure-maintenance">
         <div class="measure-maintenance-copy">
           <strong>安全技术措施清单</strong>
-          <span>部分字段依赖后续数据契约完善；当前页面先作为专项维护入口，用于后续核对措施、服务、模块和作用域关系。</span>
         </div>
         <div class="measure-summary-strip">
           ${summaryBadge("措施", summary.totalMeasures ?? rows.length)}

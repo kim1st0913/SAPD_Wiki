@@ -41,15 +41,16 @@
 
   function renderSystem(model) {
     const settings = model.system || {};
+    const version = text(settings.currentVersion).trim();
     return `
       <div class="system-settings-system" data-settings-page="system">
         <section class="system-settings-panel system-settings-system-summary" aria-labelledby="systemSettingsTitle">
           <header class="system-settings-system-summary-heading">
             <div>
               <h2 id="systemSettingsTitle">SAPD Wiki</h2>
-              <p>应用版本与本地文件位置</p>
+              <p>本地文件位置</p>
             </div>
-            <dl class="system-settings-version"><dt>当前版本</dt><dd>${escapeHtml(settings.currentVersion || "开发环境")}</dd></dl>
+            ${version ? `<dl class="system-settings-version"><dt>当前版本</dt><dd>${escapeHtml(version)}</dd></dl>` : ""}
           </header>
         </section>
         <section class="system-settings-panel system-settings-storage" aria-labelledby="systemStorageTitle">
@@ -137,7 +138,7 @@
       search_knowledge: "搜索知识库",
       get_knowledge_object: "读取知识对象",
       get_related_knowledge: "查看关联知识",
-      get_source_evidence: "查看来源证据",
+      get_source_evidence: "查看引用",
       get_knowledge_version: "读取知识库版本",
     };
     const labels = {
@@ -320,7 +321,7 @@
             <div><button type="button" data-mcp-audit-page="${escapeHtml(page - 1)}" ${page <= 1 ? "disabled" : ""}>上一页</button><b>第 ${escapeHtml(page)} / ${escapeHtml(pageCount)} 页</b><button type="button" data-mcp-audit-page="${escapeHtml(page + 1)}" ${page >= pageCount ? "disabled" : ""}>下一页</button></div>
           </nav>` : ""}
         </div>
-        <p class="system-settings-panel-note" style="padding: 0 16px 16px;">记录客户端自报信息、连接、工具名称、返回数量、耗时和处理结果。不保存用户问题、搜索词、查询正文和知识正文。记录保存在独立 MCP 控制库，不进入用户业务数据库。</p>
+        <p class="system-settings-panel-note" style="padding: 0 16px 16px;">记录客户端自报信息、连接、工具名称、返回数量、耗时和处理结果。不保存用户问题、搜索词、查询正文和知识正文。审计记录单独存储，不进入用户业务数据库。</p>
       </section>
     `;
   }

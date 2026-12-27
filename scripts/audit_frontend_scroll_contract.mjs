@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import vm from "node:vm";
 import path from "node:path";
 
 const ROOT = process.cwd();
@@ -49,6 +50,47 @@ function anyBlock(selector, predicate) {
 
 function check(id, ok, message, detail = undefined) {
   return { id, ok: Boolean(ok), message, ...(detail ? { detail } : {}) };
+}
+
+function verifyModuleExpansion() {
+  const context = { window: {} };
+  vm.runInNewContext(read("frontend/capability-browser/components/AppShell.js"), context);
+  vm.runInNewContext(technologyModuleTableJs, context);
+  const rows = ["甲", "乙", "丙"].map((id) => ({
+    id, category: id === "甲" ? "分类一" : "分类二", linkedSystems: [{ title: id }], title: "同名模块",
+  }));
+  function render(selectedId, search) {
+    const html = context.window.sapdComponents.TechnologyModuleMaintenanceTable.render({ rows, selectedId, search });
+    return {
+      expanded: (html.match(/aria-expanded="true"/g) || []).length,
+      visible: [...html.matchAll(/<tr class="maintenance-data-row[^"]*"([^>]*)data-maintenance-id="([^"]+)"/g)]
+        .filter((match) => !match[1].includes("hidden")).map((match) => match[2]).join(),
+    };
+  }
+  const selected = render("丙");
+  return !render().expanded && !render("已失效").expanded && selected.expanded === 2
+    && selected.visible === "丙" && render("丙").visible === "丙" && render("", "同名").visible === "甲,乙,丙";
+}
+
+function verifyServiceExpansion() {
+  const context = {
+    document: { addEventListener() {} },
+    window: { addEventListener() {}, requestAnimationFrame() {} },
+  };
+  vm.runInNewContext(read("frontend/capability-browser/components/AppShell.js"), context);
+  vm.runInNewContext(technicalServiceTableJs, context);
+  const rows = [{ id: "A", title: "甲" }, { id: "B", title: "乙" }];
+  const scopeGroups = rows.map((row) => ({ id: row.id, label: row.title, rows: [row] }));
+  function expanded(selectedId, search) {
+    const html = context.window.sapdComponents.TechnicalServiceMaintenanceTable.render({ rows, scopeGroups, selectedId, search });
+    return [...html.matchAll(/<tr class="[^"]*service-scope-table-group[^"]* expanded" data-standard-group="([^"]+)"/g)]
+      .map((match) => match[1]).join();
+  }
+  if (expanded() !== "technical-service-scope-0-A") return false;
+  context.window.localStorage = { getItem: () => JSON.stringify({ expandedGroups: [] }) };
+  if (expanded() || expanded("B") !== "technical-service-scope-1-B") return false;
+  if (expanded("", "命中") !== "technical-service-scope-0-A,technical-service-scope-1-B") return false;
+  return !expanded();
 }
 
 const checks = [
@@ -504,19 +546,20 @@ const checks = [
     "Count detail popovers must own their internal wheel and scroll events instead of being closed by page-level scroll handlers.",
   ),
   check(
-    "maintenance_grouped_tables_default_collapsed_without_selection_reveal",
+    "maintenance_grouped_tables_default_collapsed_except_services",
     workFunctionTableJs.includes("const layerExpanded = expandAll") &&
       workFunctionTableJs.includes("const groupExpanded = expandAll") &&
       !workFunctionTableJs.includes("hasSelected(") &&
-      technologyModuleTableJs.includes("const categoryExpanded = expandAll") &&
-      technologyModuleTableJs.includes("const systemExpanded = expandAll") &&
-      !technologyModuleTableJs.includes("hasSelected(") &&
-      technicalServiceTableJs.includes("const expanded = expandAll || expandedGroups.has(id)") &&
-      !technicalServiceTableJs.includes("groupHasSelectedService") &&
+      verifyModuleExpansion() &&
       capabilityDirectoryTableJs.includes("revealSelection = false") &&
       standardRoleReferenceTableJs.includes("const expanded = expandAll") &&
       !standardRoleReferenceTableJs.includes("hasSelected("),
-    "Grouped dictionary tables must default to collapsed; selection alone must not auto-expand parent paths.",
+    "Grouped dictionaries other than services start collapsed. Module redraws reveal only the selected path unless searching.",
+  ),
+  check(
+    "technical_service_expansion_respects_saved_empty_selection_and_search",
+    verifyServiceExpansion(),
+    "Services open the first group only on first use, respect an explicitly collapsed catalogue, and reveal search and selection.",
   ),
   check(
     "cache_versions_include_scroll_contract",

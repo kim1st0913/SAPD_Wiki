@@ -206,23 +206,14 @@ async function loadDataClient(baseUrl, requestLog) {
 }
 
 async function loadCapabilityRelationComponent() {
-  const source = await readFile("frontend/capability-browser/components/CapabilityLocalRelationMap.js", "utf8");
+  const components = ["AppShell", "FocusScopeServiceMatrix", "FocusManagementMapping", "CapabilityLocalRelationMap"];
   const graphSpy = { build: 0, render: 0 };
-  const escapeHtml = (value) =>
-    text(value)
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
   const context = {
+    document: { addEventListener() {} },
     window: {
+      addEventListener() {},
       sapdDisplay: {},
       sapdComponents: {
-        utils: {
-          list,
-          text,
-          escapeHtml,
-        },
         LocalRelationNetworkGraph: {
           render: () => {
             graphSpy.render += 1;
@@ -239,7 +230,10 @@ async function loadCapabilityRelationComponent() {
     },
     console,
   };
-  vm.runInNewContext(source, context, { filename: "frontend/capability-browser/components/CapabilityLocalRelationMap.js" });
+  for (const name of components) {
+    const filename = `frontend/capability-browser/components/${name}.js`;
+    vm.runInNewContext(await readFile(filename, "utf8"), context, { filename });
+  }
   assert(context.window.sapdComponents?.CapabilityLocalRelationMap?.render, "CapabilityLocalRelationMap.render is unavailable");
   assert(context.window.sapdComponents?.CapabilityLocalRelationMap?.renderTabControls, "CapabilityLocalRelationMap.renderTabControls is unavailable");
   context.window.sapdComponents.CapabilityLocalRelationMap.graphSpy = graphSpy;
@@ -459,6 +453,15 @@ function validateFallbackViewModel(item, target, viewModels, context) {
   };
 }
 
+function assertSelectedHeading(item, html, model) {
+  const selected = model.capabilityOverview.selected;
+  assert(selected.id === model.selectedCapability.id, `${item.code}: heading projected a different object`);
+  const escaped = (value) => text(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  assert(selected?.code === item.code && selected?.title, `${item.code}: selected header source missing`);
+  assert(html.includes(`<span>${escaped(item.code)}</span>`) && html.includes(`<strong>${escaped(selected.title)}</strong>`),
+    `${item.code}: selected name and code must render in the workspace header`);
+}
+
 function validateOverviewRender(item, component, viewModel, management) {
   if (item.objectType !== "capability_category" && item.objectType !== "capability_domain" && item.objectType !== "capability") return null;
   const renderOverview = (activeTab) =>
@@ -524,7 +527,8 @@ function validateOverviewRender(item, component, viewModel, management) {
   if (item.code === "T-AS.AD") {
     assert(text(viewModel.capabilityOverview?.selected?.description).includes("组织依据安全设计原则"), `${item.code}: L2 definition should come from capability dictionary data`);
   }
-  assert(html.includes(text(viewModel.capabilityOverview?.selected?.title || "")), `${item.code}: overview selected name missing`);
+  assertSelectedHeading(item, focusStripHtml, viewModel);
+  assert(!/<div class="capability-overview-definition">\s*<strong>/.test(html), `${item.code}: heading duplicated inside the definition`);
   assert(!html.includes("阅读摘要"), `${item.code}: overview should not show the old reading summary label`);
   assert(!html.includes("核对信号"), `${item.code}: overview should not show maker-facing review signals`);
   assert(!html.includes("capability-overview-insights"), `${item.code}: overview review signal cards should be removed`);
@@ -596,7 +600,8 @@ function validateOverviewRender(item, component, viewModel, management) {
   assert(!html.includes("capability-overview-hero"), `${item.code}: overview summary should not duplicate the page header hero`);
   assert(!html.includes("capability-overview-metrics"), `${item.code}: overview summary should not duplicate top-level metric cards`);
   if (item.objectType === "capability") {
-    assert(html.includes("关注点入口"), `${item.code}: L2 overview should label child entry as focus entry`);
+    assert(html.includes('class="capability-overview-pane capability-overview-children-pane r3-focus-list"')
+      && html.includes("<strong>关注点</strong>"), `${item.code}: L2 overview must identify its focus list`);
   }
   if (item.code === "T") {
     assert(html.includes("capability-overview-row-list is-five-up"), `${item.code}: five Sliding Scale entries should render in one row`);
@@ -628,6 +633,12 @@ function validateFocusRender(item, component, viewModel) {
   component.graphSpy.build = 0;
   component.graphSpy.render = 0;
   const overviewHtml = renderFocus("overview");
+  assertSelectedHeading(item, component.renderFocusStrip(viewModel.localRelationMap, viewModel.focusOverview, viewModel.capabilityOverview), viewModel);
+  const links = list(viewModel.technicalMappingRows)
+    .filter((row) => row.focus?.id === viewModel.selectedCapability.id && row.status !== "ambiguous_service_mapping")
+    .flatMap((row) => list(row.services).filter((service) => service.id && service.id === service.navigationId));
+  assert((overviewHtml.match(/data-shell-service-id=/g) || []).length === links.length, `${item.code}: wrong number of service links`);
+  assert(overviewHtml.includes("关联技术服务"), `${item.code}: focus overview must display related services`);
   assert(component.graphSpy.build === 0 && component.graphSpy.render === 0, `${item.code}: focus overview must not build or render the graph`);
   assert(/id="capability-relation-tab-overview"[^>]*checked/.test(overviewHtml), `${item.code}: focus overview should be default active`);
   assert(overviewHtml.includes("capability-overview-definition"), `${item.code}: focus overview definition missing`);

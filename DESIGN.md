@@ -11,18 +11,28 @@ Product UI for a local security architecture relationship workspace.
 - Avoid nested cards. Use sections, panes, tables, and restrained borders.
 - Every major area should support scanning and comparison before decoration.
 - Web and App share one adaptive desktop density layer owned by `components/AdaptiveUiScale.js` and `adaptive-ui-scale.css`. It scales the complete application shell from the CSS viewport, never from display pixel density, so navigation, reading, graph, table, and report pages keep the same internal proportions.
-- `1920×1080` is the 1:1 desktop baseline. Wider viewports scale fluidly in direct proportion to CSS viewport width rather than using resolution tiers: `2048px ≈ 1.07`, `2560px ≈ 1.33`, `3008px ≈ 1.57`, with a `1.60` extreme-width cap and a minimum `700px` logical-height fit. Viewports at or below `1180px` enter the shared compact layout without shrinking below `1.00`: collapse navigation, reflow panes, and use local table scrolling before reducing readable text. Page-level CSS must not add a second global scale or bypass the shared shell owner.
+- `1920×1080` is the 1:1 desktop baseline. Wider viewports scale fluidly in direct proportion to CSS viewport width rather than using resolution tiers: `2048px ≈ 1.07`, `2560px ≈ 1.33`, `3008px ≈ 1.57`, with a `1.60` extreme-width cap and a minimum `700px` logical-height fit. Viewports at or below `1280px` enter the shared compact layout without shrinking below `1.00`: collapse navigation, reflow panes, and use local table scrolling before reducing readable text. Page-level CSS must not add a second global scale or bypass the shared shell owner.
 - Adaptive shell scaling does not authorize unconstrained reading lines or distorted data graphics. Existing article max-width, graph aspect ratio, pane scrolling, and business layout contracts remain in force.
 
-## Apple Shell and Morandi in 0.4.3
+## Native workspace in 0.5.0 · R3.1
 
-- The approved 2026-12-13 design is implemented by `components/AppShell.js` and `apple-shell.css`. The shell owns window geometry, system type, selection, white panels and matte directory surfaces. `components/ShellIcons.js` contains the local Phosphor subset. The icon license travels with the assets.
-- The desktop sidebar spans 238–266 logical pixels and collapses to 78. At widths up to 1180 pixels the same navigation opens in a drawer. Closed navigation is inert. Escape closes the drawer and returns focus. Top-level navigation clears previous search and task context. The back button follows tab history. A contextual link can return to a search, an Issue or the parent directory.
-- The normal top bar is 66 pixels tall and the short layout uses 56. On phone widths the global search occupies its own row. Use a 21 pixel shell radius, 27–33 pixel desktop title, 19–20 pixel section titles, 15 pixel body, 14 pixel tables and 13 pixel secondary text. Use the shell blue gradient for active primary navigation. Secondary selection uses a white surface with a blue label. Business chips, diagrams and lifecycle colors retain the existing semantic roles.
-- The home title is `工作概览`. `components/P2ProductWorkspace.js` and `p2-product-workspace.css` own the two equal work areas, eight directory links, independent statistics and folded quick start. `/guides`, `/knowledge` and `/standards` open directories. `/guides?collection=local` keeps the content collection accessible. Planned pages remain identified. Index rows, distinct frameworks and directory entries carry separate labels.
+- The R3.1 design approved on 2026-12-26 applies to the shared Web and desktop frontend. `components/AppShell.js` and `apple-shell.css` own the shell. `native-shell.css` sets the final typography, pane spacing, selection and transition tokens. Keep the existing local Phosphor subset and its license.
+- The desktop sidebar spans 238–266 logical pixels and collapses to 78. At widths up to 1280 pixels the same navigation opens in a drawer. Closed navigation is inert. Escape closes the drawer and returns focus. Top-level navigation clears previous search and task context. The back button follows tab history. A contextual link can return to a search, an Issue or the parent directory.
+- The shared top bar uses 52 logical pixels and a 24 pixel page title on a normal desktop. Use the system font stack, a 16 pixel shell radius and the system reduced motion preference. Informational build labels belong in settings. Keep actionable license, MCP and error states reachable.
+- The home title is `工作概览`. `components/P2ProductWorkspace.js`, `native-orbit.js` and `native-workspace.css` present the current knowledge counts, linked orbit, eight entries, project and Issue actions. The orbit uses the same destinations for click and keyboard activation. Keep each metric at its own business grain and retain the independent retry paths.
 - Read projects through `getMaturitySummary`. Keep recent in-progress projects and recent updates separate. Missing or failed reads have independent states. The old local snapshot can supply explicitly labelled recent updates only when the summary capability is absent. Show Issue group counts before limiting each group to three rows. The workbench lists five recent Issues across groups. SQLite Issue timestamps use UTC and are formatted in the device time zone.
 - Recent visits live in the current tab and require a matching explicit ID. Preserve the environment branch, standard framework and table, and slide context. Service links require the original service ID. Ambiguous candidates and display-name fallbacks stay plain. New or edited Issues use the focused editor with draft protection. Ordinary note browsing stays alongside its source.
 - Preserve pane-local scroll and keyboard reachability. At narrow widths the stage sequence wraps into equal-width cells, slide thumbnails run horizontally and wide business tables scroll within their panes. Keep the search results pane as the owner of the saved scroll position. The compact navigation uses visible labels and 44 pixel child targets.
+
+## Directories and reference tables in 0.5.0 · R4.2
+
+The approved R4.2 changes build on the R3.1 shell. Keep the home screen, navigation, global search categories, assessment rules and shared scale. Use the current API responses in business views. Keep raw source and import metadata out of these views.
+
+- `DirectoryWorkspace` connects existing tables to keyboard activation, search and the selected object. Keep one scroll owner per pane. Use the existing inspector area and bring focus back to the original trigger when it closes. When a group excludes the selected object, resolve any Issue draft before changing the group or clearing its inspector.
+- `CapabilityDirectoryMaintenanceTable` displays code and hierarchy, name, definition and relationships. Keep matching ancestors visible and count direct hits only. A return from the mapping view restores the original ID, expanded branches, query, inspector and scroll position. A top-level visit starts fresh.
+- `DirectoryGroups` and `DirectoryTables` use the existing business groupings. A scope's related services and a service group's own entries have different meanings. Preserve stable IDs and original field positions for Issue and favorite return. Presentation rows have no field coordinates. A saved field that has become a group label can temporarily restore its original column.
+- `ReferenceTables` restores standard branches and the selected clause. Open the first branch on an initial visit without selecting an object. Collapse repeated text only while the same clause is readable alongside the inspector. Always offer the full text. Keep the matrix number and header visible during horizontal scrolling.
+- The scoring start view reads the existing progress and waits for an explicit selection. Keep read-only projects, drafts and exported reports on their existing business paths.
 
 ## Visual Language
 
@@ -50,7 +60,7 @@ Product UI for a local security architecture relationship workspace.
 - Relationship chips should use the shared Morandi roles in `styles.css` and the color demo: blue for security technical service, sage for security technology module, clay for security technical measure or missing state, lavender for focus/system, sand for standard/framework, blue-gray/slate for environment and weak structure.
 - Relationship graph colors must prioritize semantic roles over hierarchy: current/focus nodes use muted lavender, technical uses muted blue, management uses sage, standards use sand. Pure hierarchy levels may use sand, clay, and slate, with clear lightness differences, but must not override semantic focus/view colors.
 - Tabs, segmented controls, table headers, hover rows, active tree rows, and CSF / lifecycle color rows should reuse the demo roles instead of introducing one-off local colors.
-- Source evidence: folded panel only.
+- Keep raw source evidence off ordinary business pages. Retain source relationships in the backend and use authorized maintenance or dedicated provenance tools for inspection.
 - Business `参考来源`: use the shared low-noise label + rounded reference box pattern. It may appear inside business tables only when the value is a user-readable business reference, not a raw provenance field.
 - Filters: search and simple controls, not heavy dashboard filter bars.
 - User-facing naming: use `Issue` for individual review/comment/problem records and related actions; the list surface is named `ISSUE清单` per the product owner's terminology. Do not label this workflow as `批注` in new UI copy; keep `批注` only when quoting older historical records or legacy code identifiers.
@@ -72,7 +82,13 @@ Product UI for a local security architecture relationship workspace.
 
 Primary UI must not display raw source fields such as `sheet`, `row`, `column`, `raw_value`, `source_file`, `import_id`, `source_id`, `generated_at`, `debug`, `raw`, or `metadata`.
 
-Those fields may appear only in source evidence panels, collapsed by default.
+The approved R3.1 design removes raw evidence and build metadata from normal business views. Preserve legitimate business references, standard text, assessment evidence, user actions and exact return targets.
+
+## R3.1 detail and assessment layouts
+
+- `native-inspection.css` keeps detail panes below the local toolbar. At 1280 and wider show the service or standard alongside the results. Narrower windows replace the list with a detail view and provide a close action. Retain the explicit object, tab and original branch on return.
+- Start the capability tree at 276 logical pixels, resizable from 260 to 520. Keep the code, title and level distinct. Preserve L4 activity rows when available. The management view keeps the four business columns visible.
+- `native-assessment.css` stacks projects and templates in full-width sections. Fixed examples and locked originals use read-only navigation. A trial starts from a separate copy. Scoring, report status and template ownership come from the existing workflow.
 
 ## Current Frontend Architecture
 

@@ -61,7 +61,7 @@
 
   function annotationTargetMeta(target) {
     const code = text(target?.code).trim();
-    return isInternalTargetMeta(code) ? "" : code;
+    return target?.objectType === "page" || code.startsWith("/") || isInternalTargetMeta(code) ? "" : code;
   }
 
   const drawerScrollMemory = new Map();

@@ -10,7 +10,7 @@
 
 0.4.3 [四组开发与隔离验收](../06-implementation/four-group-acceptance-0.4.3.md)已完成 Web 与临时运行时验证。本轮未构建、安装或发布。下一次交付按实际平台分别验证进程退出、MCP 分项状态、原对象回访、旧用户库兼容与导出路径。正式迁移须另有授权和可恢复备份。旧版批量按钮断言已按单维保存规则修正，桌面回归仍须验证保存、重开与失败恢复。
 
-第二批共享前端和隔离评估的 Web 结果见[测试矩阵](../07-governance/project-test-workflow-and-case-matrix.md)。构建时不启用 `SAPD_AGENT_JOB_LAB`、`SAPD_MATURITY_WORKSPACE_DIR` 或 `SAPD_MATURITY_CANDIDATE_DIR`，不带入试用库、报告、临时运行密钥或 SDK 2 候选环境。重新生成基础包前必须处理 [26 项技术措施的来源缺口](../06-implementation/data-quality-audit-0.4.3.md)，复核清单与实际基础库的版本。
+第二批共享前端和隔离评估的 Web 结果见[测试矩阵](../07-governance/project-test-workflow-and-case-matrix.md)。构建时不启用 `SAPD_AGENT_JOB_LAB`、`SAPD_MATURITY_WORKSPACE_DIR` 或 `SAPD_MATURITY_CANDIDATE_DIR`，不带入试用库、报告、临时运行密钥或 SDK 2 候选环境。重新生成基础包前必须处理 [26 项措施的数据库引用缺口](../06-implementation/data-repair-rehearsal-0.5.0.md)，复核清单与实际基础库的版本。
 
 [成熟度候选目录](../08-maturity/050-storage-rehearsal.md)仅限临时本机服务和隔离用户态，禁止用于 5173 和桌面安装态。[岗位修复副本](../06-implementation/data-repair-rehearsal-0.5.0.md)中的确认映射与校验清单须成套验收。现有发布包保持原样。
 

@@ -3,7 +3,7 @@
   const MIN_READABLE_SCALE = 1;
   const MAX_SCALE = 1.6;
   const BASE_VIEWPORT_WIDTH = 1920;
-  const COMPACT_VIEWPORT_WIDTH = 1180;
+  const COMPACT_VIEWPORT_WIDTH = 1280;
   const WIDE_LAYOUT_WIDTH = 1800;
   const MIN_LOGICAL_HEIGHT = 700;
   let frameId = 0;

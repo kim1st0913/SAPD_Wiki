@@ -1,0 +1,95 @@
+/* R3.1 shared Web and desktop shell. AdaptiveUiScale owns the logical viewport.
+   Preserve the live status controls and the compact navigation drawer. */
+#app.app-shell-integrated {
+  --app-sidebar-expanded-width: clamp(238px, 16.9vw, 266px);
+  --shell-gutter: clamp(16px, 1.93vw, 32px);
+  --topbar-height: 52px;
+  --page-header-height: 72px;
+  --shell-type-title: 24px;
+  --shell-radius: 16px;
+  --shell-ink: #152031;
+  --shell-secondary: #4d5e72;
+  --shell-accent: linear-gradient(175deg, #209afe, #0077e9 38%, #0065cc);
+  --shell-shadow: inset 0 1px #fff, 0 0 0 1px #274a7620, 0 3px 8px #1535530b;
+  --shell-blue-shadow: 0 4px 10px #0666d329, inset 0 1px #ffffff5e, inset 0 0 0 .7px #004ca05e;
+  --r3font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--r3font);
+  background: radial-gradient(ellipse 80% 45% at 89% 4%, #d5e6f6b8, transparent),
+    linear-gradient(165deg, #f6f8fc, #e9f0f7);
+}
+
+#app .app-sidebar { background: linear-gradient(168deg, #eff5fbd6, #e0e9f5d6); padding-inline: 10px; }
+#app .shell-brand { height: 67px; border-bottom: 1px solid #142c5114; }
+#app .shell-brand .brand-title { font-size: 18px; letter-spacing: -.24px; }
+#app .shell-brand img { width: 32px; height: 32px; }
+#app .shell-nav-link {
+  font-size: 13.6px; font-weight: 570; height: 40px; min-height: 40px;
+  gap: 10px; border-radius: 10px; padding-left: 8px;
+}
+#app .shell-nav-row { border-radius: 10px; min-height: 40px; }
+#app .shell-nav-child { font-size: 13px; line-height: 1.38; }
+#app .shell-glyph {
+  isolation: isolate; position: relative; overflow: hidden;
+  box-shadow: inset 0 .8px .6px #ffffffbd, inset 0 -1px 1px #09284e40,
+    0 2px 4px #244b802c, 0 0 0 .5px #36486519;
+}
+#app .shell-glyph::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1;
+  background: linear-gradient(154deg, #fff5, transparent 43%, #1a327613 44%, transparent 83%);
+}
+
+#app .topbar { background: linear-gradient(#fff, #fbfdffcc); border-bottom: 1px solid #8093ac36; }
+#app .topbar .global-search { border-radius: 10px; max-width: 490px; height: 34px; font-size: 14px; }
+#app .app-page-header { padding-block: 10px; }
+#app .page-header-copy { gap: 3px; }
+#app .page-title-row { min-height: 0; }
+#app #appPageTitle { font: 685 var(--shell-type-title)/1.3 var(--r3font); letter-spacing: -.25px; }
+
+/* Align the live settings actions with the same gutter and 1280px reading
+   width as the storage and audit panels. */
+#app .system-settings-toolbar, #app .system-settings-notice {
+  width: min(calc(100% - 2 * var(--shell-gutter)), 1280px);
+  margin-inline: auto;
+}
+#app .system-settings-tabs { min-width: 0; max-width: 100%; overflow-x: auto; }
+#app .system-settings-actions[role="status"] {
+  align-items: center; padding-block: 9px; font: 450 13px/1.5 var(--r3font);
+  color: var(--shell-secondary); overflow-wrap: anywhere;
+}
+#app .system-settings-mcp-connection-item button {
+  justify-self: start; min-height: 34px; padding: 0 13px;
+  border: 1px solid var(--shell-line); border-radius: 10px; background: var(--shell-paper);
+  color: var(--shell-blue); font: 540 13.5px/1.4 var(--r3font); cursor: pointer;
+}
+#app .system-settings-mcp-connection-item button:hover { background: #edf5ff; }
+#app .system-settings-mcp-config, #app .system-settings-mcp-config > div { min-width: 0; }
+
+@media (max-height: 790px) and (min-width: 960px) {
+  #app.app-shell-integrated { --topbar-height: 47px; --page-header-height: 63px; --shell-type-title: 22px; }
+  #app .shell-brand { height: 59px; }
+  #app .shell-nav-bottom { padding-bottom: 9px; }
+}
+@media (max-width: 775px) {
+  #app.app-shell-integrated { --shell-gutter: 14px; }
+}
+@media (max-width: 600px) {
+  /* Keep search on its own row below the navigation and status buttons. */
+  #app.app-shell-integrated { --topbar-height: 98px; --shell-gutter: 12px; --shell-type-title: 22px; }
+  #app .topbar .global-search { max-width: none; height: 36px; }
+  #app .shell-nav-child { font-size: 14px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #app :is(.shell-nav-link, .shell-nav-child, .shell-glyph, .shell-tool, .dashboard-domain, .r3-actions button, .r3-more) {
+    transition: box-shadow .19s ease, background-color .16s ease, transform .24s cubic-bezier(.23, .93, .29, 1.18);
+  }
+  #app .shell-nav-link:hover .shell-glyph { transform: scale(1.04); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Legacy controls include transition rules with their own priority. */
+  #app *, #app *::before, #app *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

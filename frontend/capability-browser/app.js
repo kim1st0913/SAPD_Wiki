@@ -1,10 +1,10 @@
 const DIRECTORY_PANE_METRICS = window.sapdComponents?.AppShell?.directoryPaneMetrics || {
-  defaultWidth: 304,
-  minWidth: 240,
+  defaultWidth: 276,
+  minWidth: 260,
   maxWidth: 520,
   handleWidth: 6,
 };
-const CAPABILITY_WORKBENCH_MIN_WIDTH = 760;
+const CAPABILITY_WORKBENCH_MIN_WIDTH = 580;
 
 const state = {
   capability: null,
@@ -75,7 +75,6 @@ const state = {
   dataLifecycleStageSearch: "",
   selectedMaintenanceId: null,
   maintenanceDetail: null,
-  capabilityDirectoryRevealSelection: false,
   selectedContentId: null,
   selectedContentSlideIndex: 0,
   activeModelingLanguageTab: "overview",
@@ -1763,9 +1762,9 @@ function renderGlobalSearchPanel() {
             <button class="global-search-result" type="button" role="option" data-global-search-result="${index}">
               <span class="global-search-result-type">${escapeHtml(result.typeLabel || "结果")}</span>
               <span class="global-search-result-main">
-                <strong>${escapeHtml(result.title || "未命名结果")}</strong>
+                <strong>${highlightFirstSearchText(result.title || "未命名结果", query)}</strong>
                 ${metaLine ? `<small>${escapeHtml(metaLine)}</small>` : ""}
-                <em>${highlightSearchText(snippet, query)}</em>
+                ${snippet ? `<em>${highlightSearchText(snippet, query)}</em>` : ""}
               </span>
             </button>
           `;
@@ -2154,8 +2153,10 @@ function updatePageSearchControls() {
 }
 
 function revealPageSearchTarget(pending = state.pendingPageSearchReveal, attempt = 0) {
-  if (!pending?.query) return false;
+  if (!pending?.query || pending !== state.pendingPageSearchReveal) return false;
   if (pending.scope && pending.scope !== searchScopeForCurrentState()) return false;
+  if (state.activeRoute === "/knowledge/capabilities" && !pending.targetAttribute && !pending.maintenanceResult &&
+      window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.revealHit?.(pending.query, pending.index)) return true;
   const targets = pageSearchTargetElements(pending.query);
   const count = targets.length;
   const requestedIndex = Number.isFinite(Number(pending.index)) ? Number(pending.index) : Number(state.pageSearchNavigation?.index) || 0;
@@ -2183,7 +2184,8 @@ function revealPageSearchTarget(pending = state.pendingPageSearchReveal, attempt
     const preferredTarget = findElementByDataAttr(pending.targetAttribute, pending.targetId);
     if (preferredTarget && isVisibleSearchTarget(preferredTarget)) target = preferredTarget;
   }
-  target = target || targets[activeIndex] || null;
+  if (!pending.maintenanceResult) target = target || targets[activeIndex] || null;
+  else target = globalSearchTargetElement(pending.maintenanceResult);
   if (target) {
     expandSearchTargetLineage(target);
     target.hidden = false;
@@ -2222,6 +2224,8 @@ function movePageSearchMatch(delta = 1, scope = searchScopeForCurrentState()) {
   }
   if (scope === "capability-mapping" && moveCapabilityPageSearchMatch(delta, query)) return;
   if (scope === "environment-mapping" && moveEnvironmentPageSearchMatch(delta, query)) return;
+  if (state.activeRoute === "/knowledge/capabilities" &&
+      window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.revealHit?.(query, (state.pageSearchNavigation?.index || 0) + delta)) return;
   const targets = pageSearchTargetElements(query);
   const count = targets.length;
   const nav = state.pageSearchNavigation || {};
@@ -2444,17 +2448,23 @@ function moveLifecyclePageSearchMatch(kind = "dev", delta = 1, query = "") {
   flushPageSearchReveal();
 }
 
+function searchDisplayContext(value) {
+  const label = cleanGlobalSearchDisplayText(value);
+  if (isInternalSearchCode(label) || /来源证据|工作表名|源工作表|源文件名|导入批次|源行号|数据包版本|\b(?:source_ref|source_file|source_id|raw_sheet|raw_value|import_id|generated_at)\b|\.xlsx\b/i.test(label)) return "";
+  return label;
+}
+
 function globalSearchResultMetaLine(result = {}) {
   const category = globalSearchResultCategory(result);
-  const parts = [globalSearchRouteLabel(result.route), result.typeLabel && result.typeLabel !== category ? result.typeLabel : "", result.subtitle]
-    .map((value) => text(value).trim())
-    .filter(Boolean);
-  return [...new Set(parts)].join(" · ");
+  const subtitle = searchDisplayContext(result.subtitle).replace(/(\S+)(?:\s+\1)+(?=\s|$)/g, "$1");
+  const parts = [globalSearchRouteLabel(result.route), result.typeLabel !== category ? searchDisplayContext(result.typeLabel) : "", subtitle];
+  return [...new Set(parts.filter(Boolean))].join(" · ");
 }
 
 function globalSearchResultSnippetLabel(result = {}, query = "") {
-  const snippet = globalSearchResultSnippet(result, query);
-  return snippet ? `命中：${snippet}` : "该结果来自全局轻量索引，可打开目标页查看完整上下文。";
+  const title = normalizeSearchText(result.title);
+  if (query && title.includes(normalizeSearchText(query))) return "";
+  return searchDisplayContext(globalSearchResultSnippet(result, query));
 }
 
 function highlightSearchText(value = "", query = "") {
@@ -2631,9 +2641,10 @@ function standardSearchRowId(result = {}, targetRef = text(result.targetRef || r
 
 function globalSearchPageRevealOptions(result = {}) {
   const targetRef = text(result.targetRef || result.target_ref).trim();
-  if (!targetRef.startsWith("standard_control:")) return {};
+  if (!targetRef.startsWith("standard_control:")) return result.selectedMaintenanceId ? { maintenanceResult: result } : {};
   const rowId = standardSearchRowId(result, targetRef);
-  return rowId ? { targetAttribute: "data-standard-row-id", targetId: rowId } : { targetAttribute: "data-standard-target-ref", targetId: targetRef };
+  const target = rowId ? { targetAttribute: "data-standard-row-id", targetId: rowId } : { targetAttribute: "data-standard-target-ref", targetId: targetRef };
+  return { ...target, maintenanceResult: result };
 }
 
 function globalSearchTargetElement(result = {}) {
@@ -2649,8 +2660,9 @@ function globalSearchTargetElement(result = {}) {
     if (target) return target;
   }
   if (result.selectedMaintenanceId) {
-    const target = findElementByDataAttr("data-maintenance-id", result.selectedMaintenanceId);
-    if (target) return target;
+    const rows = Array.from($("sourceList")?.querySelectorAll("[data-maintenance-id]") || []);
+    const matches = rows.filter((row) => row.dataset.maintenanceId === result.selectedMaintenanceId);
+    return matches.length === 1 ? matches[0] : null;
   }
   if (result.selectedProcessId) {
     const kind = result.route === "/data-security" ? "data" : "dev";
@@ -2683,6 +2695,11 @@ function globalSearchTargetElement(result = {}) {
 }
 
 function revealGlobalSearchTarget(result, attempt = 0) {
+  if (result.selectedMaintenanceId) {
+    const target = resolveRouteTarget(result.route);
+    if (state.activeRoute !== target.route || state.selectedMaintenanceId !== result.selectedMaintenanceId
+        || (target.maintenancePage && target.maintenancePage !== state.activeMaintenancePage)) return false;
+  }
   const target = globalSearchTargetElement(result);
   if (target) {
     expandSearchTargetLineage(target);
@@ -2692,7 +2709,7 @@ function revealGlobalSearchTarget(result, attempt = 0) {
     window.setTimeout(() => target.classList.remove("global-search-target-highlight"), 2200);
     return true;
   }
-  if (attempt >= 14) return false;
+  if (attempt >= 14 || result.selectedMaintenanceId) return false;
   window.setTimeout(() => revealGlobalSearchTarget(result, attempt + 1), attempt < 4 ? 120 : 260);
   return false;
 }
@@ -2777,10 +2794,9 @@ function activateGlobalSearchResult(result) {
     renderCapabilities();
   }
   if (result.selectedMaintenanceId) {
+    shellDashboard.pendingServiceId = null;
+    shellDashboard.serviceOrigin = null;
     state.selectedMaintenanceId = result.selectedMaintenanceId;
-    if (state.activeMaintenancePage === "capability-directory") {
-      state.capabilityDirectoryRevealSelection = true;
-    }
     renderMaintenance();
   }
   if (result.selectedProcessId && result.route === "/development-security") {
@@ -2814,7 +2830,17 @@ function activateGlobalSearchResult(result) {
     revealEnvironmentCatalogSelection(result);
   }
   persistWorkspaceState();
-  revealGlobalSearchTarget(result);
+  if (result.selectedMaintenanceId && state.activeView === "maintenance") {
+    const page = state.activeMaintenancePage;
+    const route = state.activeRoute;
+    window.sapdComponents.AppShell?.watchSearchNavigation?.(awaitMaintenanceRows(page), (attempt) => {
+      if (page !== state.activeMaintenancePage || state.activeRoute !== route
+          || state.selectedMaintenanceId !== result.selectedMaintenanceId || state.search) return;
+      return revealGlobalSearchTarget(result, attempt);
+    }, () => {
+      if (state.pendingPageSearchReveal?.maintenanceResult === result) state.pendingPageSearchReveal = null;
+    });
+  } else revealGlobalSearchTarget(result);
   flushPageSearchReveal();
 }
 
@@ -3430,6 +3456,7 @@ function markCapabilityLoadResult(loadKey, result = null) {
 }
 
 function capabilityProjectionObjectMatches(actual, expected) {
+  if (actual?.id && expected?.id) return text(actual.id) === text(expected.id);
   const actualKeys = [actual?.id, actual?.code].map(text).filter(Boolean);
   const expectedKeys = [expected?.id, expected?.code].map(text).filter(Boolean);
   return actualKeys.some((key) => expectedKeys.includes(key));
@@ -3897,7 +3924,7 @@ function createAnnotationAnchorIndex({ includeHidden = false } = {}) {
     },
   };
   const usable = (node) => {
-    if (!node || node.closest?.("[data-annotation-drawer], [data-annotation-context-menu]")) return false;
+    if (!node || node.closest?.("[data-annotation-drawer], [data-annotation-context-menu], tr.r4-table-group, [data-directory-unresolved]")) return false;
     return includeHidden || isAnnotationAnchorVisible(node);
   };
   const addRef = (targetRef, node, anchorType = "") => {
@@ -4201,10 +4228,9 @@ function candidateFromLegacyCoordinate(note, { includeHidden = false } = {}) {
   const candidates = [];
   for (const table of tables) {
     if (!includeHidden && !isAnnotationAnchorVisible(table)) continue;
-    const rows = Array.from(table.querySelectorAll("tbody tr, thead tr, tfoot tr, tr"));
-    const row = rows[rowIndex];
+    const row = annotationTableRows(table)[rowIndex];
     if (!row || (!includeHidden && !isAnnotationAnchorVisible(row))) continue;
-    const cell = row.children[cellIndex];
+    const cell = Array.from(row.children).find((candidate) => Number(annotationColumnId(candidate)) === cellIndex);
     const valueNodes = cell ? Array.from(cell.querySelectorAll(ANNOTATION_VALUE_SELECTOR)) : [];
     if (anchorType === "field") {
       if (valueIndexText === "cell" && cell) candidates.push(cell);
@@ -4338,7 +4364,7 @@ function annotationContextId() {
 function annotationRowLabelFromElement(element) {
   const row = element?.closest?.("tr, [data-capability-id], [data-maintenance-id]");
   if (!row) return "";
-  return text(row.querySelector?.("strong")?.textContent || row.cells?.[1]?.textContent || row.textContent).trim();
+  return text(row.dataset?.annotationRowLabel || row.querySelector?.("strong")?.textContent || row.cells?.[1]?.textContent || row.textContent).trim();
 }
 
 function isAnnotationAnchorVisible(element) {
@@ -4349,6 +4375,15 @@ function isAnnotationAnchorVisible(element) {
   return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || 1) !== 0;
 }
 
+function annotationColumnId(cell) {
+  return cell?.dataset?.annotationColumn ?? cell?.cellIndex;
+}
+
+function annotationTableRows(table) {
+  const rows = Array.from(table.querySelectorAll("tbody tr, thead tr, tfoot tr, tr")).filter(row => !row.matches?.("tr.r4-table-group"));
+  return table.matches?.(".r4-ledger") ? window.sapdComponents.CapabilityDirectoryMaintenanceTable.annotationRows(rows) : rows;
+}
+
 function annotationElementCoordinate(element) {
   const node = element?.closest?.(ANNOTATION_CONTEXT_SELECTOR);
   if (!node) return "n0";
@@ -4357,9 +4392,10 @@ function annotationElementCoordinate(element) {
     const nodeIsCell = node.matches?.(ANNOTATION_CELL_VALUE_SELECTOR);
     const row = node.closest("tr");
     const cell = nodeIsCell ? node : node.closest("td, th");
-    const tableIndex = Array.from(document.querySelectorAll("table")).indexOf(table);
-    const rowIndex = row ? Array.from(table.querySelectorAll("tbody tr, thead tr, tfoot tr, tr")).indexOf(row) : -1;
-    const cellIndex = cell && row ? Array.from(row.children).indexOf(cell) : -1;
+    const tableIndex = row?.dataset?.directoryOrdinal ? 0 : Array.from(document.querySelectorAll("table")).indexOf(table);
+    const rowIndex = row ? annotationTableRows(table).indexOf(row) : -1;
+    if (row && rowIndex < 0) return "";
+    const cellIndex = cell && row ? annotationColumnId(cell) ?? Array.from(row.children).indexOf(cell) : -1;
     const valueIndex =
       cell && node !== row
         ? nodeIsCell
@@ -4417,7 +4453,6 @@ function capabilityUserTarget(viewModel) {
 
 function maintenanceUserObjectLabel(section, row) {
   const labels = {
-    "capability-directory": row?.level === "L2" ? "安全能力" : "能力关注点",
     scopes: "安全能力作用域",
     "environment-objects": "信息化对象",
     services: "安全技术服务",
@@ -4435,7 +4470,6 @@ function maintenanceUserObjectLabel(section, row) {
 }
 
 function maintenanceUserObjectType(section, row) {
-  if (section === "capability-directory") return row?.level === "L2" ? "capability" : "capability_focus";
   const types = {
     scopes: "scope_type",
     "environment-objects": "information_object",
@@ -4468,22 +4502,18 @@ function maintenanceRowTitle(row = {}, section = "") {
     const values = row.values || {};
     return values["名称"] || values["控制名称"] || values["等保三级控制要求"] || values["描述"] || maintenanceRowCode(row, section);
   }
-  return row.serviceLabel || row.processReference || row.title || row.name || row.description || maintenanceRowCode(row, section);
+  return row.serviceLabel || row.measureName || row.processReference || row.title || row.name || row.description || maintenanceRowCode(row, section);
 }
 
 function maintenanceUserTarget(viewModel) {
   if (!viewModel) return null;
+  if (viewModel.section === "capability-directory") {
+    const selectedCapability = capabilityItemById(viewModel.selectedId);
+    return selectedCapability ? capabilityUserTarget({ selectedCapability }) : null;
+  }
   if (viewModel.section === "standards") {
     const row = list(viewModel.rows).find((item) => item.id === viewModel.selectedId);
-    if (row) {
-      return buildBaseUserTarget({
-        objectType: "standard_control",
-        objectLabel: "标准控制项",
-        id: row.id,
-        code: maintenanceRowCode(row, "standards"),
-        title: maintenanceRowTitle(row, "standards"),
-      });
-    }
+    if (row) return maintenanceRowTarget(viewModel.section, row);
     return buildBaseUserTarget({
       objectType: "standard_framework",
       objectLabel: "标准 / 框架",
@@ -4493,13 +4523,16 @@ function maintenanceUserTarget(viewModel) {
     });
   }
   const row = list(viewModel.rows).find((item) => item.id === viewModel.selectedId);
-  if (!row) return null;
+  return row ? maintenanceRowTarget(viewModel.section, row) : null;
+}
+
+function maintenanceRowTarget(section, row) {
   return buildBaseUserTarget({
-    objectType: maintenanceUserObjectType(viewModel.section, row),
-    objectLabel: maintenanceUserObjectLabel(viewModel.section, row),
+    objectType: maintenanceUserObjectType(section, row),
+    objectLabel: maintenanceUserObjectLabel(section, row),
     id: row.id,
-    code: maintenanceRowCode(row, viewModel.section),
-    title: maintenanceRowTitle(row, viewModel.section),
+    code: maintenanceRowCode(row, section),
+    title: maintenanceRowTitle(row, section),
   });
 }
 
@@ -4543,17 +4576,12 @@ function hydrateMaintenanceAnnotationTargets(viewModel) {
   const rowById = new Map(rows.map((row) => [text(row.id).trim(), row]).filter(([id]) => id));
   root.querySelectorAll("[data-maintenance-id]").forEach((node) => {
     const id = text(node.dataset.maintenanceId).trim();
+    if (viewModel.section === "capability-directory") {
+      return applyAnnotationTargetDataset(node, maintenanceUserTarget({ section: viewModel.section, selectedId: id }));
+    }
     const row = rowById.get(id);
     if (!row) return;
-    const target = buildBaseUserTarget({
-      objectType: maintenanceUserObjectType(viewModel.section, row),
-      objectLabel: maintenanceUserObjectLabel(viewModel.section, row),
-      id: row.id,
-      code: maintenanceRowCode(row, viewModel.section),
-      title: maintenanceRowTitle(row, viewModel.section),
-      anchorType: "object",
-    });
-    applyAnnotationTargetDataset(node, target, { title: maintenanceRowTitle(row, viewModel.section) });
+    applyAnnotationTargetDataset(node, maintenanceRowTarget(viewModel.section, row));
     if (!node.querySelector("[data-maintenance-detail]") && !node.matches("button, a")) {
       const cell = node.querySelector("td:not([rowspan])") || node.querySelector("td");
       if (!cell) return;
@@ -4561,7 +4589,7 @@ function hydrateMaintenanceAnnotationTargets(viewModel) {
       button.type = "button";
       button.className = "maintenance-count-bubble";
       button.dataset.maintenanceDetail = id;
-      button.setAttribute("aria-label", maintenanceRowTitle(row, viewModel.section) + "的详情与来源");
+      button.setAttribute("aria-label", maintenanceRowTitle(row, viewModel.section) + "的详情");
       button.textContent = "详情";
       cell.append(button);
     }
@@ -4693,18 +4721,6 @@ function lifecycleUserTarget(viewModel, kind = "dev") {
   });
 }
 
-function renderActiveUserActionScope() {
-  if (state.activeView === "maintenance") {
-    renderMaintenance();
-    return;
-  }
-  if (state.activeView === "content") {
-    renderContent();
-    return;
-  }
-  renderCapabilities();
-}
-
 function buildUserNoteContext(target, pageTarget, node = null) {
   if (!target || target.objectType === "page") return null;
   if (target.returnContext) return target.returnContext;
@@ -4719,15 +4735,10 @@ function buildUserNoteContext(target, pageTarget, node = null) {
       put("table_id", state.activeStandardTableId);
     } else if (state.activeMaintenancePage === "references") put("reference_tab", state.activeReferenceTab);
     const row = node?.closest?.("[data-maintenance-id]");
-    put("row_id", row?.dataset.maintenanceId || (target.anchorType === "object" ? target.id : null));
-    put("object_id", row?.dataset.standardRowCode);
+    put("row_id", row?.dataset.maintenanceId || (target.anchorType === "object" && target.objectType !== "standard_framework" ? target.id : null));
+    put("object_id", row?.dataset.standardRowCode || (!row && target.objectType === "standard_control" && target.code !== target.id ? target.code : null));
     const cell = node?.closest?.("td,th");
-    if (row && cell && cell.closest("tr") === row && cell.cellIndex >= 0) put("column_id", String(cell.cellIndex));
-    const evidence = state.maintenanceDetail?.evidence;
-    if (ctx.row_id && state.maintenanceDetail?.id === ctx.row_id && evidence?.status === "ready") {
-      put("knowledge_version", evidence.knowledgeVersion);
-      if (evidence.items?.length === 1 && !evidence.hasMore) put("source_hash", evidence.items[0].source_hash);
-    }
+    if (row && cell && cell.closest("tr") === row && cell.cellIndex >= 0) put("column_id", String(annotationColumnId(cell)));
   } else if (state.activeView === "environment" || state.activeRoute === "/environment-mapping") {
     const row = node?.closest?.(".environment-tree-row");
     put("environment_id", row ? row.dataset.environmentId : state.selectedEnvironmentId);
@@ -4768,7 +4779,7 @@ function currentPageAnnotationTarget(pageTitleOverride = "") {
 }
 
 function annotationTargetFromElement(element) {
-  if (!element || element.closest?.("[data-annotation-drawer], [data-annotation-context-menu], input, textarea, select")) return null;
+  if (!element || element.closest?.("[data-annotation-drawer], [data-annotation-context-menu], tr.r4-table-group, [data-directory-unresolved], input, textarea, select")) return null;
   const preferredStableTargetNode = element.closest?.('[data-annotation-prefer-target="true"]');
   const preferredStableTarget = annotationTargetFromDataset(preferredStableTargetNode);
   if (preferredStableTarget) return preferredStableTarget;
@@ -4820,7 +4831,7 @@ function annotationTargetFromElement(element) {
   const maintenanceRow = element.closest?.("[data-maintenance-id]");
   if (maintenanceRow) {
     const id = maintenanceRow.dataset.maintenanceId;
-    const title = text(maintenanceRow.querySelector("strong")?.textContent || maintenanceRow.textContent).trim();
+    const title = annotationRowLabelFromElement(maintenanceRow);
     return buildBaseUserTarget({
       objectType: "table_row",
       objectLabel: "表格行",
@@ -4906,15 +4917,11 @@ function activeUserNoteForCurrentPage() {
 function markActiveAnnotationTargetFromState() {
   const activeNote = activeUserNoteForCurrentPage();
   if (!activeNote || !annotationTargetContextMatchesCurrent(activeNote)) return false;
-  const anchor = findAnnotationAnchorElement(activeNote);
+  const anchor = findAnnotationAnchorElement(activeNote) || (activeNote.context_json?.row_id &&
+    window.sapdComponents.DirectoryTables?.groupedField?.(findAnnotationAnchorElement(activeNote, { includeHidden: true })));
   if (!anchor) return false;
-  markAnnotationAnchorContext(activeAnchorElementForNote(anchor, activeNote), "active", activeNote.anchor_type || state.activeUserNoteAnchorType || annotationAnchorTypeFromTargetRef(activeNote.target_ref), activeNote);
+  markAnnotationAnchorContext(annotationAnchorElementForNote(anchor, activeNote), "active", activeNote.anchor_type || state.activeUserNoteAnchorType || annotationAnchorTypeFromTargetRef(activeNote.target_ref), activeNote);
   return true;
-}
-
-function activeAnchorElementForNote(anchor, note = null) {
-  const anchorType = normalizedAnnotationAnchorType(note?.anchor_type || annotationAnchorTypeFromTargetRef(note?.target_ref));
-  return anchorType === "field" || anchorType === "value" ? fieldAnnotationAnchorElement(anchor, note) || anchor : anchor;
 }
 
 function annotationAnchorElementForNote(anchor, note = null) {
@@ -4942,6 +4949,8 @@ function canonicalAnnotationRoute(route = "") {
   const aliases = {
     "/knowledge/technical-modules": "/knowledge/technical",
     "/knowledge/technical-measures": "/knowledge/technical",
+    "/knowledge/processes": "/knowledge/management-workflows",
+    "/knowledge/work-items": "/knowledge/management-workflows",
   };
   return aliases[normalized] || normalized;
 }
@@ -5064,7 +5073,9 @@ function applyAnnotationAnchorMarkers({ refreshIndex = true, fallbackText = true
     markedTargetRefs.add(targetRef);
   };
 
+  const exactTable = state.activeView === "maintenance" && ["services", "capability-directory"].includes(state.activeMaintenancePage);
   for (const [targetRef, entries] of index.refs) {
+    if (exactTable && /^base:(field_value|table_row):v2:/.test(targetRef)) continue;
     if (!noteCounts.has(targetRef)) continue;
     const owners = notes.filter((note) => note.target_ref === targetRef);
     entries.forEach((entry) => {
@@ -5075,6 +5086,10 @@ function applyAnnotationAnchorMarkers({ refreshIndex = true, fallbackText = true
     const targetRef = text(note.target_ref).trim();
     if (!targetRef || targetRef.startsWith("page:") || markedTargetRefs.has(targetRef)) continue;
     if (!annotationTargetContextMatchesCurrent(note)) continue;
+    if (exactTable && /^base:(field_value|table_row):v2:/.test(targetRef)) {
+      mark(findAnnotationAnchorElement(note), targetRef, note.anchor_type);
+      continue;
+    }
     if (!fallbackText || note.context_json || note.context_invalid) continue;
     if (textFallbackCount >= ANNOTATION_MARKER_MAX_TEXT_FALLBACKS || annotationPerfNow() - markerStartedAt > ANNOTATION_MARKER_TEXT_FALLBACK_TIMEOUT_MS) break;
     textFallbackCount += 1;
@@ -5095,7 +5110,7 @@ function noteMatchesBranch(note, node) {
     const row = node.closest?.("[data-maintenance-id]");
     if (row?.dataset.maintenanceId !== ctx.row_id) return false;
     if (ctx.object_id && row.dataset.standardRowCode !== ctx.object_id) return false;
-    if (ctx.column_id && String(node.closest?.("td,th")?.cellIndex) !== ctx.column_id) return false;
+    if (ctx.column_id && String(annotationColumnId(node.closest?.("td,th"))) !== ctx.column_id) return false;
   }
   if (ctx.environment_id) {
     const treeRow = node.closest?.(".environment-tree-row");
@@ -5112,6 +5127,20 @@ function noteMatchesBranch(note, node) {
 function findAnnotationAnchorElement(note, { includeHidden = false } = {}) {
   const targetRef = text(note?.target_ref).trim();
   if (!targetRef || targetRef.startsWith("page:")) return null;
+  const page = state.activeMaintenancePage;
+  if (state.activeView === "maintenance" && (page === "services" || (page === "capability-directory" && note.context_json?.row_id))) {
+    const meta = legacyAnnotationTargetMeta(targetRef);
+    if (meta && ["table_row", "field_value"].includes(meta.objectType)) {
+      if (meta.view !== "maintenance" || meta.context[2] !== page || meta.route !== state.activeRoute || !annotationNoteMatchesCurrentPage(note)) return null;
+      const lookup = page === "services" ? window.sapdComponents.AppShell.serviceAnnotationAnchor
+        : window.sapdComponents.CapabilityDirectoryMaintenanceTable?.annotationAnchor;
+      const node = lookup?.(note, meta, {
+        cellText: annotationCellValueText, columnId: annotationColumnId,
+        hashText, valueSelector: ANNOTATION_VALUE_SELECTOR, valueText: annotationValueText, coordinate: annotationElementCoordinate,
+      });
+      return node && noteMatchesBranch(note, node) && (includeHidden || isAnnotationAnchorVisible(node)) ? node : null;
+    }
+  }
   const ctx = note.context_json || {};
   const nodes = new Set(annotationIndexEntriesForTargetRef(targetRef, { includeHidden })
     .map((entry) => entry.node)
@@ -5403,6 +5432,8 @@ function annotationContextLoadPromiseForNote(note) {
 }
 
 function expandAnnotationHiddenLineage(anchor) {
+  if (window.sapdComponents?.DirectoryGroups?.reveal?.(anchor)) return true;
+  if (window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.reveal?.(anchor)) return true;
   const table = anchor?.closest?.("table");
   const row = anchor?.closest?.("tr");
   if (!table || !row) return false;
@@ -5434,6 +5465,11 @@ function resolveAnnotationAnchorElement(note) {
   const hiddenAnchor = findAnnotationAnchorElement(note, { includeHidden: true });
   if (!hiddenAnchor) return null;
   expandAnnotationHiddenLineage(hiddenAnchor);
+  if (hiddenAnchor.dataset?.annotationCollapsed === "true") {
+    window.sapdComponents.TechnicalServiceMaintenanceTable?.revealAnnotationValue(hiddenAnchor);
+    invalidateAnnotationAnchorIndex();
+    return findAnnotationAnchorElement(note);
+  }
   return findAnnotationAnchorElement(note) || hiddenAnchor;
 }
 
@@ -5446,7 +5482,7 @@ function annotationJumpBudgetStatus(startedAt, attempt) {
 
 function annotationJumpFailureMessage(reason) {
   if (reason === "version_unknown") return "暂时无法核对记录时的知识版本，请稍后重试定位。";
-  if (reason === "version_changed") return "知识版本已变，无法仅凭旧行号确认原对象。请核对来源后重新检索。";
+  if (reason === "version_changed") return "内容已更新，请重新搜索并选择对象。";
   if (reason === "target_missing") return "原对象、页码或分支已失效或无法唯一确认。请保留此 Issue，核对原引用后重新检索。";
   if (reason === "timeout") return "定位超过时间预算，目标可能还未加载。已停止自动重试，可点击重试定位。";
   if (reason === "route_changed") return "页面已切换，已停止本次定位。可回到目标页面后重试定位。";
@@ -5484,7 +5520,14 @@ async function prepareNoteLocation(note, current) {
   if (!current()) return false;
   if (ref.startsWith("page:")) return canonicalAnnotationRoute(ref.slice(5)) === canonicalAnnotationRoute(state.activeRoute);
   if (state.activeView === "maintenance") {
-    if (meta && meta.context[2] !== state.activeMaintenancePage) return false;
+    const previous = state.activeMaintenancePage;
+    const page = meta ? meta.context[2] : previous;
+    if (page !== previous && !window.sapdComponents?.AppShell?.canRestoreMaintenanceTab?.(state.activeRoute, previous, note, meta)) return false;
+    if (page !== "standards") {
+      await awaitMaintenanceRows(page);
+      if (!current() || previous !== state.activeMaintenancePage) return false;
+      state.activeMaintenancePage = page;
+    }
     if (state.activeMaintenancePage === "standards") {
       if (ctx.row_id && !ctx.object_id && ctx.knowledge_version) {
         const release = await window.sapdDataClient.getKnowledgeVersion().catch(() => null);
@@ -5520,6 +5563,7 @@ async function prepareNoteLocation(note, current) {
       const matches = Array.from($("sourceList").querySelectorAll("[data-maintenance-id]"))
         .filter((row) => row.dataset.maintenanceId === ctx.row_id);
       if (matches.length !== 1 || (ctx.object_id && matches[0].dataset.standardRowCode !== ctx.object_id)) return false;
+      if (page === "capability-directory" && meta && !findAnnotationAnchorElement(note, { includeHidden: true })) return false;
       state.selectedMaintenanceId = ctx.row_id;
     }
   } else if (state.activeRoute === "/environment-mapping") {
@@ -5601,7 +5645,7 @@ function jumpToUserNote(noteId) {
     state.activeUserNoteTargetRef = text(note.target_ref).trim();
     state.activeUserNoteAnchorType = anchorType;
     clearAnnotationActiveAnchorState();
-    markAnnotationAnchorContext(activeAnchorElementForNote(anchor, note), "active", anchorType, note);
+    markAnnotationAnchorContext(annotationAnchorElementForNote(anchor, note), "active", anchorType, note);
     const scrollTarget = annotationRevealScrollElement(anchor, note);
     if (scrollTarget instanceof HTMLElement) {
       if (!scrollTarget.hasAttribute("tabindex")) scrollTarget.tabIndex = -1;
@@ -5614,7 +5658,7 @@ function jumpToUserNote(noteId) {
       window.setTimeout(() => {
         if (!isCurrent()) return;
         const current = resolveAnnotationAnchorElement(note) || anchor;
-        markAnnotationAnchorContext(activeAnchorElementForNote(current, note), "active", anchorType, note);
+        markAnnotationAnchorContext(annotationAnchorElementForNote(current, note), "active", anchorType, note);
         if (state.userAnnotationDrawerOpen) scrollAnnotationDrawerNoteIntoView(note.id, { attempts: 1 });
       }, delay);
     });
@@ -5940,7 +5984,7 @@ function ensureUserFavoritesLoaded() {
     })
     .finally(() => {
       state.userFavoriteLoadPromise = null;
-      if (["capabilities", "maintenance", "content"].includes(state.activeView)) renderActiveUserActionScope();
+      if (["capabilities", "maintenance", "content"].includes(state.activeView)) renderUserAnnotationDrawer({ preserveScroll: true });
     });
   return state.userFavoriteLoadPromise;
 }
@@ -6503,6 +6547,13 @@ async function handleUserNoteCreate() {
     return false;
   }
   return writeDrawerIssue(async () => {
+    let context = state.annotationDraftContext;
+    if (context?.row_id && !context.object_id && pageTarget.code?.startsWith("/standards/")) {
+      const release = await promiseWithTimeout(Promise.resolve().then(() => dataClient.getKnowledgeVersion?.()), 1800);
+      const version = text(release?.data?.knowledge_version).trim();
+      if (!version || release?.ok === false || release?.data?.ok === false) throw new Error("暂时无法核对知识版本，草稿已保留，请重试。");
+      context = { ...context, knowledge_version: version };
+    }
     const envelope = await dataClient.createUserNote({
       target_ref: target.targetRef,
       body,
@@ -6513,7 +6564,7 @@ async function handleUserNoteCreate() {
       object_type: target.objectType,
       object_title: target.title,
       tags: [target.objectLabel, pageTarget.title].filter(Boolean),
-      ...(state.annotationDraftContext ? { context_json: state.annotationDraftContext } : {}),
+      ...(context ? { context_json: context } : {}),
     });
     const note = noteFromWriteResponse(envelope, { targetRef: target.targetRef });
     upsertNoteInState(note);
@@ -6832,11 +6883,30 @@ function resolveMaintenanceSectionId(section) {
   return MAINTENANCE_SECTION_FIELDS[section] ? section : maintenanceSectionForPage(section);
 }
 
+// The route index can arrive before the table and its relationships. Resolve
+// the destination only after those same page loads and their queued repaint.
+async function awaitMaintenanceRows(page) {
+  const framework = state.activeStandardFramework;
+  const table = state.activeStandardTableId;
+  const sections = maintenanceRenderSectionsForPage(page);
+  sections.filter((id) => !isMaintenanceSectionReady(id)).forEach(ensureMaintenanceSectionLoaded);
+  await Promise.all([
+    ...sections.map((id) => state.maintenanceSectionLoads.get(id)),
+    ...maintenanceRenderPackagesForPage(page).map(loadDataPackage),
+    loadDataPackage(page === "standards" ? "standards" : "maintenanceIndex"),
+  ]);
+  if (page === "standards") {
+    await state.standardFrameworkLoads.get(framework);
+    await state.standardFrameworkLoads.get(`${framework}:${table}`);
+  }
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
 let serviceRefreshQueued = false;
 
 function refreshMaintenanceAfterLoad() {
   if (state.activeMaintenancePage !== "services" || !$("sourceList")?.querySelector(".technical-service-maintenance-table")) {
-    return renderMaintenance();
+    return renderMaintenance({ preserveTableScroll: Boolean($("sourceList")?.querySelector(".maintenance-table-scroll")) });
   }
   if (serviceRefreshQueued) return;
   serviceRefreshQueued = true;
@@ -7104,74 +7174,7 @@ function loadScriptOnce(src, isReady) {
   });
 }
 
-function installStandardTooltip() {
-  let activeTrigger = null;
-  let tooltip = null;
-
-  const ensureTooltip = () => {
-    if (tooltip) return tooltip;
-    tooltip = document.createElement("div");
-    tooltip.className = "floating-standard-tooltip";
-    tooltip.setAttribute("role", "tooltip");
-    tooltip.hidden = true;
-    document.body.appendChild(tooltip);
-    return tooltip;
-  };
-
-  const positionTooltip = () => {
-    if (!activeTrigger || !tooltip || tooltip.hidden) return;
-    const triggerRect = activeTrigger.getBoundingClientRect();
-    const tooltipRect = tooltip.getBoundingClientRect();
-    const gap = 8;
-    const viewportGap = 10;
-    let top = triggerRect.top - tooltipRect.height - gap;
-    if (top < viewportGap) top = triggerRect.bottom + gap;
-    const maxLeft = window.innerWidth - tooltipRect.width - viewportGap;
-    const centeredLeft = triggerRect.left + triggerRect.width / 2 - tooltipRect.width / 2;
-    const left = Math.max(viewportGap, Math.min(centeredLeft, maxLeft));
-    tooltip.style.left = `${Math.round(left)}px`;
-    tooltip.style.top = `${Math.round(top)}px`;
-  };
-
-  const showTooltip = (trigger) => {
-    const content = text(trigger?.dataset?.tooltip).trim();
-    if (!content) return;
-    activeTrigger = trigger;
-    const element = ensureTooltip();
-    element.textContent = content;
-    element.hidden = false;
-    requestAnimationFrame(positionTooltip);
-  };
-
-  const hideTooltip = (trigger) => {
-    if (trigger && trigger !== activeTrigger) return;
-    activeTrigger = null;
-    if (tooltip) tooltip.hidden = true;
-  };
-
-  document.addEventListener("mouseover", (event) => {
-    const trigger = event.target.closest(".standard-tooltip-chip[data-tooltip]");
-    if (!trigger) return;
-    showTooltip(trigger);
-  });
-  document.addEventListener("mouseout", (event) => {
-    const trigger = event.target.closest(".standard-tooltip-chip[data-tooltip]");
-    if (!trigger || trigger.contains(event.relatedTarget)) return;
-    hideTooltip(trigger);
-  });
-  document.addEventListener("focusin", (event) => {
-    const trigger = event.target.closest(".standard-tooltip-chip[data-tooltip]");
-    if (trigger) showTooltip(trigger);
-  });
-  document.addEventListener("focusout", (event) => {
-    const trigger = event.target.closest(".standard-tooltip-chip[data-tooltip]");
-    if (trigger) hideTooltip(trigger);
-  });
-  window.addEventListener("resize", positionTooltip);
-  document.addEventListener("scroll", () => hideTooltip(activeTrigger), true);
-}
-
-function emptyState(title, body = "等待数据导出或选择左侧对象") {
+function emptyState(title, body = "请选择要查看的对象") {
   return `<div class="detail-empty"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(body)}</span></div>`;
 }
 
@@ -8819,6 +8822,7 @@ function dashboardSummaries() {
 // These are per-tab display choices. No project summary or visit is persisted.
 const shellDashboard = {
   issueGroup: "", projectOrder: "active", projects: null, visits: [], request: 0,
+  pendingServiceId: null, serviceOrigin: null, focusRestore: null,
 };
 
 function loadDashboardProjects({ force = false } = {}) {
@@ -8866,7 +8870,7 @@ function rememberShellVisit() {
 function resumeShellVisit(visit) {
   if (!visit || deferIssueNavigation(() => resumeShellVisit(visit), visit.title)) return;
   const alias = { measures: "/knowledge/technical-measures", processes: "/knowledge/processes" }[visit.section];
-  activateRoute(alias || visit.route);
+  activateRoute(alias || visit.route, { fromDirectory: visit.fromDirectory });
   if (state.activeRoute !== visit.route) return;
   if (visit.selectedMaintenanceId) {
     state.selectedMaintenanceId = visit.selectedMaintenanceId;
@@ -8875,8 +8879,8 @@ function resumeShellVisit(visit) {
       state.activeStandardFramework = visit.standardFramework;
       state.activeStandardTableId = visit.standardTableId;
     }
-    state.capabilityDirectoryRevealSelection = true;
   } else if (visit.selectedCapabilityId) {
+    if (visit.fromDirectory) clearDestinationSearchForGlobalActivation(visit.route);
     state.selectedCapabilityId = visit.selectedCapabilityId;
     state.activeCapabilityRelationTab = visit.tab;
     state.lastCapabilityRelationSelectionId = visit.selectedCapabilityId;
@@ -8901,6 +8905,26 @@ function resumeShellVisit(visit) {
   persistWorkspaceState();
 }
 
+// The return context belongs to this service visit, never to a catalogue default.
+function captureFocusReturn(service) {
+  const target = state.activeUserTarget;
+  if (state.activeRoute !== "/capability-mapping" || !service.dataset.shellServiceId || !service.closest("#detail")
+      || !target?.id || target.id !== state.selectedCapabilityId || !target.title || !capabilityItemById(target.id)
+      || (service.dataset.capabilityRelationFocusId && service.dataset.capabilityRelationFocusId !== target.id)) return null;
+  return {
+    route: state.activeRoute, selectedCapabilityId: target.id,
+    title: target.title, tab: state.activeCapabilityRelationTab,
+    serviceId: service.dataset.shellServiceId, scopeId: service.dataset.shellScopeId,
+    scroll: window.sapdComponents.AppShell.captureCapabilityScroll(),
+  };
+}
+
+function restoreFocusVisit(visit) {
+  if (state.activeRoute !== visit.route || state.selectedCapabilityId !== visit.selectedCapabilityId
+      || state.activeCapabilityRelationTab !== visit.tab) return;
+  window.sapdComponents.AppShell.restoreCapabilityScroll(visit);
+}
+
 function syncShellShortcuts() {
   const first = shellDashboard.visits[0];
   const resume = $("shellResume");
@@ -8908,6 +8932,12 @@ function syncShellShortcuts() {
   const back = $("shellReturn");
   if (!back || state.activeView === "overview" || state.activeView === "settings") return;
   const parent = window.sapdComponents.AppShell?.getRouteInfo?.(state.activeRoute)?.parent;
+  const origin = state.activeRoute === "/knowledge/technical-services" && shellDashboard.serviceOrigin;
+  if (origin) {
+    back.hidden = false;
+    back.innerHTML = `<button type="button" data-return-to-focus>${window.sapdComponents.shellIcon?.("left", 13) || ""}返回安全能力映射 · ${escapeHtml(origin.title)}</button>`;
+    return;
+  }
   const link = state.workbenchIssueReturn?.noteId ? ["/workbench/annotations", "ISSUE清单"]
     : shellDashboard.returnQuery && state.activeView !== "search" ? [shellDashboard.returnQuery, "搜索结果"]
     : ["/guides", "/knowledge", "/standards"].includes(parent?.route) ? [parent.route, parent.label] : null;
@@ -9504,7 +9534,7 @@ function renderWorkbenchDraftGuard() {
   </section></div>`;
 }
 
-function renderWorkbenchIssueZeroState() { return `<div class="workbench-review-zero-state" role="status" aria-live="polite">${renderWorkbenchIssueNotice()}<span class="workbench-prototype-pill is-muted">0 条</span><h3>暂无 Issue</h3><p>当前用户库没有需要处理的 Issue。</p></div>`; }
+function renderWorkbenchIssueZeroState() { return `<div class="workbench-review-zero-state" role="status" aria-live="polite">${renderWorkbenchIssueNotice()}<span class="workbench-prototype-pill is-muted">0 条</span><h3>暂无 Issue</h3><p>当前没有需要处理的 Issue。</p></div>`; }
 
 function renderWorkbenchIssueInspectorContent(issue) { return issue ? renderWorkbenchIssueDetailInspector(issue) : ""; }
 
@@ -9753,11 +9783,11 @@ function renderWorkbench() {
 }
 
 function sourceSearchPlaceholder(section = state.activeMaintenancePage) {
-  if (section === "standards") return "搜索标准、框架、控制项或条款";
-  if (section === "capability-directory") return "搜索能力、关注点、编码或层级";
+  if (section === "standards") return "搜索标准或控制条款";
+  if (section === "capability-directory") return "搜索能力、关注点或编码";
   if (section === "environment-objects") return "搜索信息化环境、环境子类或信息化对象";
   if (section === "application-systems") return "搜索应用系统、类型或组件";
-  if (section === "services") return "搜索服务、编码、作用域或模块/措施";
+  if (section === "services") return "搜索服务、编码或作用域";
   if (section === "modules") return "搜索模块、编码、服务或作用域";
   if (section === "measures") return "搜索措施、编码、服务或环境对象";
   if (section === "work-functions") return "搜索职能、层级、任务或流程";
@@ -9775,7 +9805,10 @@ function renderSourceLocalSearchToolbar(viewModel = {}, { standardsMode = false 
   const components = window.sapdComponents || {};
   const scope = searchScopeForCurrentState();
   const historyKind = sourceSearchHistoryKind(viewModel.section);
-  const leading = standardsMode ? "" : components.MaintenanceShell?.render({ viewModel }) || "";
+  const leading = viewModel.section === "services"
+    ? `<span class="r31-scope-heading">${components.shellIcon?.("layers", 16) || ""}按作用域分组</span>`
+    : viewModel.section === "capability-directory" ? components.CapabilityDirectoryMaintenanceTable?.renderToolbar?.() || ""
+    : standardsMode ? "" : components.MaintenanceShell?.render({ viewModel }) || "";
   return `
     <div class="source-local-search-toolbar page-local-search-toolbar ${standardsMode ? "is-standards" : "is-knowledge"}" aria-label="${standardsMode ? "标准 / 框架局部搜索" : "知识库字典局部搜索"}">
       <div class="source-local-toolbar-leading">${leading}</div>
@@ -10131,7 +10164,7 @@ function routePreservesQuery(route) {
   return normalized === "/search" || normalized === "/guides";
 }
 
-function syncBrowserRoute(route, { replace = false } = {}) {
+function syncBrowserRoute(route, { replace = false, fromDirectory = false } = {}) {
   const normalized = normalizeAppRoute(route);
   const query = routePreservesQuery(normalized) ? routeQueryString(route) : "";
   const nextHash = normalized === "/" ? "" : `#${normalized}${query}`;
@@ -10140,7 +10173,8 @@ function syncBrowserRoute(route, { replace = false } = {}) {
   const nextUrl = `${nextPath}${window.location.search}${nextHash}`;
   const depth = Number(window.history.state?.sapdDepth || 0);
   if (replace) window.history.replaceState({ route: normalized, sapdDepth: depth }, "", nextUrl);
-  else window.history.pushState({ route: normalized, sapdDepth: depth + 1 }, "", nextUrl);
+  else window.history.pushState({ route: normalized, sapdDepth: depth + 1, r42FromDirectory: fromDirectory }, "", nextUrl);
+  window.sapdComponents?.AppShell?.updateDirectoryBackLink?.(normalized);
 }
 
 function browserRouteForTarget(target, route) {
@@ -10152,13 +10186,19 @@ function activateRoute(route, options = {}) {
   const catalogue = window.sapdComponents?.AppShell?.isCatalogue?.(target.route)
     && !(target.route === "/guides" && new URLSearchParams(routeQueryString(route)).get("collection") === "local");
   const routeChanged = target.route !== state.activeRoute || Boolean(catalogue) !== (state.activeView === "catalogue");
+  const directoryReturn = options.fromBrowser && target.route === "/knowledge/capabilities" && window.history?.state?.r42Directory;
+  const keepDirectory = directoryReturn && state.activeRoute === "/capability-mapping";
   const isWorkbenchIssueRoute = target.route === "/workbench/annotations";
   const enterIssues = isWorkbenchIssueRoute && (routeChanged || options.workbenchIssueId || options.workbenchIssueStatus || options.resetIssueFilters);
   if (!options.skipAnnotationGuard && (routeChanged || enterIssues || target.route === "/search") && deferIssueNavigation(
-    () => activateRoute(route, { ...options, fromBrowser: false, skipAnnotationGuard: true }),
+    () => keepDirectory ? window.history.back() : activateRoute(route, {
+      ...options, returnToFocus: options.returnToFocus || options.fromBrowser,
+      fromBrowser: false, skipAnnotationGuard: true,
+    }),
     target.description || target.route || "新页面",
   )) {
-    if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
+    if (keepDirectory) syncBrowserRoute(state.activeRoute, { fromDirectory: true });
+    else if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
     return;
   }
   if (routeChanged && state.activeView === "search" && target.route && !options.topLevel) {
@@ -10168,9 +10208,17 @@ function activateRoute(route, options = {}) {
     shellDashboard.projects = null;
     shellDashboard.request++;
   }
-  if (routeChanged) {
-    rememberShellVisit();
+  const focusReturn = (options.returnToFocus || options.fromBrowser)
+    && state.activeRoute === "/knowledge/technical-services" && shellDashboard.serviceOrigin?.route === target.route
+    ? shellDashboard.serviceOrigin : null;
+  if (routeChanged || options.topLevel || options.serviceOrigin !== undefined) {
+    shellDashboard.serviceOrigin = target.route === "/knowledge/technical-services" ? options.serviceOrigin || null : null;
     shellDashboard.pendingServiceId = null;
+  }
+  if (routeChanged) {
+    hideAnnotationTooltip();
+    window.sapdComponents?.StandardFrameworkTable?.hideTooltip?.();
+    rememberShellVisit();
   }
   if (routeChanged) resetAnnotationInteraction({ collapse: true, clearDraft: !options.preserveAnnotationDraft });
   if (routeChanged) resetTransientContentOverlaysForRouteChange(target.route);
@@ -10189,6 +10237,16 @@ function activateRoute(route, options = {}) {
     syncSearchInputs();
   }
   if (!catalogue) applyRouteTarget(target);
+  if (routeChanged || options.topLevel) {
+    window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.prepareReturn?.(directoryReturn);
+  }
+  if (focusReturn && capabilityItemById(focusReturn.selectedCapabilityId)) {
+    state.selectedCapabilityId = focusReturn.selectedCapabilityId;
+    state.lastCapabilityRelationSelectionId = focusReturn.selectedCapabilityId;
+    state.activeCapabilityRelationTab = focusReturn.tab;
+    expandCapabilityAncestors(focusReturn.selectedCapabilityId);
+    shellDashboard.focusRestore = focusReturn;
+  } else if (routeChanged) shellDashboard.focusRestore = null;
   restoreScopedSearch();
   setActiveView(catalogue ? "catalogue" : target.view || "overview", {
     syncRoute: false,
@@ -10197,7 +10255,7 @@ function activateRoute(route, options = {}) {
   });
   const browserRoute = browserRouteForTarget(target, route);
   if (!options.fromBrowser) {
-    syncBrowserRoute(browserRoute, { replace: Boolean(options.replace) });
+    syncBrowserRoute(browserRoute, { replace: Boolean(options.replace), fromDirectory: options.fromDirectory });
   } else if (normalizeAppRoute(route) !== state.activeRoute) {
     syncBrowserRoute(state.activeRoute, { replace: true });
   }
@@ -10272,10 +10330,16 @@ function updateApplicationShellChrome() {
     activeModelingLanguageTab: state.activeModelingLanguageTab,
     activeEnvironmentTab: state.activeEnvironmentTab,
   });
+  components.ReferenceTables?.refresh?.();
   updatePageHeaderSummary();
   syncWorkbenchIssueHeaderControls();
   syncShellShortcuts();
   syncSearchInputs();
+}
+
+function capabilityInnerWidth(workspace) {
+  const style = window.getComputedStyle?.(workspace);
+  return Math.max(0, workspace.clientWidth - (parseFloat(style?.paddingLeft) || 0) - (parseFloat(style?.paddingRight) || 0));
 }
 
 function clampCapabilityCatalogWidth(value, workspace = null) {
@@ -10286,7 +10350,7 @@ function clampCapabilityCatalogWidth(value, workspace = null) {
   const availableMaximum = workspace?.clientWidth
     ? Math.max(
         DIRECTORY_PANE_METRICS.minWidth,
-        workspace.clientWidth - CAPABILITY_WORKBENCH_MIN_WIDTH - DIRECTORY_PANE_METRICS.handleWidth,
+        capabilityInnerWidth(workspace) - CAPABILITY_WORKBENCH_MIN_WIDTH - DIRECTORY_PANE_METRICS.handleWidth,
       )
     : DIRECTORY_PANE_METRICS.maxWidth;
   return Math.round(Math.min(DIRECTORY_PANE_METRICS.maxWidth, availableMaximum, requested));
@@ -10299,21 +10363,16 @@ function applyCapabilityCatalogState() {
   workspace?.classList.toggle("catalog-collapsed", collapsed);
   workspace?.classList.toggle("catalog-narrow", narrow);
   if (workspace) {
-    const hasResizer = Boolean(workspace.querySelector(".workspace-resizer"));
-    if (hasResizer) {
-      const currentCatalogWidth = clampCapabilityCatalogWidth(state.capabilityCatalogWidth, workspace);
-      workspace.style.gridTemplateColumns = collapsed
-        ? "0 minmax(0, 1fr)"
-        : workspace._paneWidths
-          ? `${currentCatalogWidth}px 6px minmax(760px, 1fr)`
-          : `${DIRECTORY_PANE_METRICS.defaultWidth}px 6px minmax(760px, 1fr)`;
-      workspace._paneWidths = collapsed
-        ? [0, Math.max(0, workspace.clientWidth)]
-        : [currentCatalogWidth, Math.max(760, workspace.clientWidth - currentCatalogWidth - 6)];
-    } else {
-      workspace.style.gridTemplateColumns = collapsed ? "0 minmax(0, 1fr)" : `${DIRECTORY_PANE_METRICS.defaultWidth}px minmax(760px, 1fr)`;
-      workspace._paneWidths = null;
-    }
+    const resizer = workspace.querySelector(".workspace-resizer");
+    const width = clampCapabilityCatalogWidth(state.capabilityCatalogWidth, workspace);
+    const handle = DIRECTORY_PANE_METRICS.handleWidth;
+    workspace.style.gridTemplateColumns = collapsed
+      ? "0 minmax(0, 1fr)"
+      : `${width}px ${resizer ? `${handle}px ` : ""}minmax(0, 1fr)`;
+    workspace._paneWidths = !resizer ? null : collapsed
+      ? [0, workspace.clientWidth]
+      : [width, Math.max(0, capabilityInnerWidth(workspace) - width - handle)];
+    resizer?.setAttribute("aria-valuenow", String(width));
   }
   const button = $("toggleCapabilityCatalog");
   if (button) {
@@ -10637,7 +10696,7 @@ function resolveCapabilitySelection(viewModel) {
   const query = text(state.search).trim();
   const rowMatchesDirectly = (row) =>
     matchesTextQuery(query, row?.level, row?.code, row?.title, row?.label, row?.subtitle);
-  if (query) {
+  if (query && !shellDashboard.focusRestore) {
     const directMatches = list(viewModel?.navigationTree).filter(rowMatchesDirectly);
     const currentMatch = directMatches.find((row) => row.id === state.selectedCapabilityId);
     const nextRow = currentMatch || directMatches[0];
@@ -10833,6 +10892,11 @@ function renderCapabilityDetail(components, viewModel) {
       }
     `,
   );
+  const returning = shellDashboard.focusRestore;
+  if (returning && selectedCapabilityId === returning.selectedCapabilityId) {
+    shellDashboard.focusRestore = null;
+    requestAnimationFrame(() => restoreFocusVisit(returning));
+  }
 }
 
 function renderCapabilities() {
@@ -11180,69 +11244,46 @@ function captureMaintenanceScrollPosition(enabled = false) {
   };
 }
 
-function restoreMaintenanceScrollPosition(snapshot) {
-  if (!snapshot) return;
-  const sourceList = $("sourceList");
-  const table = sourceList?.querySelector(".maintenance-table-scroll");
-  if (table && list(snapshot.expandedGroupIds).length) {
-    const groupRows = Array.from(table.querySelectorAll(".standard-group-row[data-standard-group]"));
-    const descendants = Array.from(table.querySelectorAll("[data-standard-parent]"));
-    for (const groupId of snapshot.expandedGroupIds) {
-      const groupRow = groupRows.find((row) => text(row.dataset.standardGroup).trim() === groupId);
-      if (!groupRow) continue;
-      groupRow.hidden = false;
-      groupRow.classList.add("expanded");
-      groupRow.querySelector(".standard-group-toggle")?.setAttribute("aria-expanded", "true");
-      descendants
-        .filter((row) => text(row.dataset.standardParent).trim() === groupId)
-        .forEach((row) => {
-          row.hidden = false;
-        });
-    }
-  }
-  window.requestAnimationFrame(() => {
-    const sourceList = $("sourceList");
-    const table = sourceList?.querySelector(".maintenance-table-scroll");
-    if (sourceList) sourceList.scrollTop = Math.min(snapshot.sourceTop, Math.max(0, sourceList.scrollHeight - sourceList.clientHeight));
-    if (table) {
-      table.scrollTop = Math.min(snapshot.tableTop, Math.max(0, table.scrollHeight - table.clientHeight));
-      table.scrollLeft = Math.min(snapshot.tableLeft, Math.max(0, table.scrollWidth - table.clientWidth));
-    }
-  });
+function applySourceSearchInput(input) {
+  const { value, selectionStart } = input;
+  const apply = () => {
+    // A new local filter is not a request to locate the previously inspected row.
+    // Explicit search results and Issue jumps carry their own selected IDs.
+    shellDashboard.pendingServiceId = null;
+    state.selectedMaintenanceId = null;
+    scheduleSearchHistoryCommit(input, value);
+    setScopedSearch(value);
+    queuePageSearchReveal(value);
+    renderMaintenance();
+    flushPageSearchReveal();
+    restoreSearchInputFocus("sourceSearchInput", selectionStart);
+  };
+  if (deferIssueNavigation(apply, "新的筛选结果")) input.value = state.search;
+  else apply();
+}
+
+function dismissMaintenanceOnEscape(event) {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing
+      || state.activeView !== "maintenance" || !state.maintenanceDetail || state.userAnnotationDrawerOpen
+      || state.globalSearchOpen || $("app")?.classList.contains("navigation-open")
+      || event.target.closest?.("input,textarea,select,[contenteditable=true],[role=dialog],.mcp-status-monitor")) return;
+  event.preventDefault();
+  $("sourceDetailPane")?.querySelector("[data-shell-auxiliary-dismiss]")?.click();
 }
 
 function renderMaintenanceDetail(detail) {
   if (state.maintenanceDetail !== detail || state.activeRoute !== detail.route) return;
   setText("sourceDetailType", detail.panel.type || "详情");
   setHtml("sourceDetail", window.sapdComponents.MaintenanceDetailPanel.render({
-    detailPanel: detail.panel, evidence: detail.evidence,
+    detailPanel: detail.panel,
   }));
 }
 
-async function readMaintenanceEvidence(detail) {
-  if (!detail || detail.evidence.status === "loading") return;
-  const client = window.sapdDataClient;
-  detail.evidence = { ...detail.evidence, open: true, status: "loading", versionError: "", error: "" };
-  renderMaintenanceDetail(detail);
-  const [source, release] = await Promise.allSettled([
-    client.getSourceEvidence(detail.targetRef, { byTarget: detail.byTarget }), client.getKnowledgeVersion(),
-  ]);
-  if (state.maintenanceDetail !== detail || state.activeRoute !== detail.route) return;
-  const payload = source.value?.data;
-  const currentVersion = text(release.value?.data?.knowledge_version).trim();
-  const mismatch = Boolean(currentVersion && payload?.knowledgeVersion && currentVersion !== payload.knowledgeVersion);
-  const open = Boolean($("sourceDetail")?.querySelector("[data-maintenance-evidence]")?.open);
-  detail.evidence = {
-    ...detail.evidence, ...payload, open,
-    status: payload && !mismatch ? "ready" : "error",
-    knowledgeVersion: currentVersion,
-    versionError: !currentVersion ? "知识版本未知，可重新读取。" : "",
-    error: mismatch ? "来源与当前知识版本不一致，请重新核对。" : payload ? "" : "来源读取失败，暂时无法核对。",
-  };
-  renderMaintenanceDetail(detail);
-}
-
 function renderMaintenance(options = {}) {
+  if (state.activeView === "maintenance") {
+    hideAnnotationTooltip();
+    window.sapdComponents?.StandardFrameworkTable?.hideTooltip?.();
+  }
   const previous = options.previousDetail;
   state.maintenanceDetail = null;
   const scrollSnapshot = captureMaintenanceScrollPosition(Boolean(options.preserveTableScroll));
@@ -11471,7 +11512,7 @@ function renderMaintenance(options = {}) {
   const standardsMode = viewModel.section === "standards";
   const knowledgeDirectoryMode = !standardsMode;
   state.pageHeaderSummary = standardsMode ? list(viewModel.summaryBadges) : maintenanceHeaderSummary(viewModel);
-  state.pageHeaderNote = standardsMode ? text(viewModel.summaryNote) : "";
+  state.pageHeaderNote = standardsMode && !/唯一口径|数据包|导入批次|来源文件|原始表/.test(text(viewModel.summaryNote)) ? text(viewModel.summaryNote) : "";
   $("maintenanceWorkspace")?.classList.toggle("standards-mode", standardsMode);
   $("maintenanceWorkspace")?.classList.toggle("knowledge-directory-mode", knowledgeDirectoryMode);
   $("maintenanceWorkspace")?.classList.toggle("short-maintenance-table", knowledgeDirectoryMode && list(viewModel.rows).length > 0 && list(viewModel.rows).length <= 12);
@@ -11488,12 +11529,12 @@ function renderMaintenance(options = {}) {
   if (viewModel.section === "capability-directory") {
     tableHtml =
       components.CapabilityDirectoryMaintenanceTable?.render({
-        rows: viewModel.rows,
+        fullCapabilityGroups: viewModel.fullCapabilityGroups,
         capabilityGroups: viewModel.capabilityGroups,
         selectedId: viewModel.selectedId,
         emptyState: viewModel.emptyState,
         search: state.search,
-        revealSelection: state.capabilityDirectoryRevealSelection,
+        revealSelection: Boolean(viewModel.selectedId),
       }) || tableHtml;
   } else if (viewModel.section === "scopes") {
     tableHtml =
@@ -11580,64 +11621,36 @@ function renderMaintenance(options = {}) {
     const targetRef = standardsMode
       ? ["standard_control", viewModel.activeFrameworkId, viewModel.activeStandardTableId, row.id].join(":")
       : row.canonical_ref || row.stable_ref || ["base", maintenanceUserObjectType(viewModel.section, row), row.id].join(":");
-    const saved = activeUserNoteForCurrentPage()?.context_json;
-    const prior = saved?.row_id === row.id && (!standardsMode || (saved.table_id === viewModel.activeStandardTableId
-      && saved.framework_id === viewModel.activeFrameworkId)) ? saved : null;
     const sameTarget = previous?.id === row.id && previous.route === state.activeRoute && previous.targetRef === targetRef;
-    const evidence = sameTarget && $("sourceDetail")?.querySelector("[data-maintenance-evidence]");
-    const focused = evidence && evidence.contains(document.activeElement);
-    if (evidence) previous.evidence.open = evidence.open;
-    // Preserve the request identity used by readMaintenanceEvidence while
-    // updating the panel from the newly arrived relationships.
-    state.maintenanceDetail = sameTarget ? Object.assign(previous, { panel: viewModel.detailPanel }) : {
-      id: row.id, route: state.activeRoute, targetRef, panel: viewModel.detailPanel,
-      byTarget: standardsMode || !(row.canonical_ref || row.stable_ref),
-      evidence: { status: "idle", savedVersion: prior?.knowledge_version, savedSourceHash: prior?.source_hash },
-    };
+    // A late relationship response can refresh the same inspector. It must
+    // never transfer its trigger or scroll position to another selected row.
+    state.maintenanceDetail = sameTarget ? previous : { id: row.id, route: state.activeRoute, targetRef };
+    state.maintenanceDetail.panel = viewModel.detailPanel;
+    if (options.trigger) state.maintenanceDetail.trigger = options.trigger;
     renderMaintenanceDetail(state.maintenanceDetail);
+    if (!sameTarget && $("sourceDetail")) $("sourceDetail").scrollTop = 0;
     components.AppShell?.setAuxiliaryLayerState?.("sourceDetailPane", true);
-    if (focused) $("sourceDetail")?.querySelector("[data-maintenance-evidence] > summary")?.focus({ preventScroll: true });
   }
-  restoreMaintenanceScrollPosition(scrollSnapshot);
+  if (scrollSnapshot) components.AppShell.restoreMaintenanceScrollPosition(scrollSnapshot);
+  components.DirectoryWorkspace?.refresh?.(viewModel);
+  if (viewModel.section === "capability-directory") components.CapabilityDirectoryMaintenanceTable?.mount?.();
   const serviceId = shellDashboard.pendingServiceId;
   if (serviceId) requestAnimationFrame(() => {
     if (shellDashboard.pendingServiceId !== serviceId || state.selectedMaintenanceId !== serviceId) return;
+    shellDashboard.pendingServiceId = null;
     const selected = $("sourceList")?.querySelector(`[data-maintenance-id="${CSS.escape(serviceId)}"].active`);
     selected?.scrollIntoView({ block: "center", inline: "nearest" });
   });
   flushPageSearchReveal();
 }
 
-function setCapabilityDirectoryExpansion(expanded) {
-  const table = $("sourceList")?.querySelector(".capability-directory-maintenance-table");
-  if (!table) return;
-  table.querySelectorAll(".standard-group-row[data-standard-group]").forEach((row) => {
-    row.classList.toggle("expanded", expanded);
-    row.querySelector(".standard-group-toggle")?.setAttribute("aria-expanded", expanded ? "true" : "false");
-  });
-  table.querySelectorAll("[data-standard-parent]").forEach((row) => {
-    row.hidden = !expanded;
-  });
-  if (!expanded) table.closest(".maintenance-table-scroll")?.scrollTo?.({ top: 0, left: 0 });
-}
-
-function runCapabilityDirectoryAction(action) {
-  if (action === "expand-all") setCapabilityDirectoryExpansion(true);
-  if (action === "collapse-l0") {
-    state.capabilityDirectoryRevealSelection = false;
-    setCapabilityDirectoryExpansion(false);
-  }
-}
-
 function maintenanceHeaderSummary(viewModel) {
   if (viewModel.section === "environment-objects") {
     if (viewModel.directoryMode === "master_dictionary") {
       return [
-        { value: viewModel.summary?.totalEnvironments ?? 0, label: "信息化环境主数据", unit: "条" },
-        { value: viewModel.summary?.totalSegmentTypes ?? 0, label: "环境子类主数据", unit: "条" },
-        { value: viewModel.summary?.totalObjects ?? 0, label: "信息化对象主数据", unit: "条" },
-        { value: viewModel.summary?.totalSegmentContexts ?? 0, label: "子类上下文", unit: "条" },
-        { value: viewModel.summary?.totalObjectContexts ?? 0, label: "对象上下文", unit: "条" },
+        { value: viewModel.summary?.totalEnvironments ?? 0, label: "信息化环境", unit: "条" },
+        { value: viewModel.summary?.totalSegmentTypes ?? 0, label: "环境子类", unit: "条" },
+        { value: viewModel.summary?.totalObjects ?? 0, label: "信息化对象", unit: "条" },
       ];
     }
     return [
@@ -11715,16 +11728,18 @@ function workspacePanes(workspace) {
 
 function applyWorkspaceGrid(workspace, widths) {
   const handleWidth = workspace.classList.contains("workbench-prototype-annotation-layout") ? 4 : 6;
-  const columns = widths
+  if (workspace.id === "capabilityWorkspace" && widths.length === 2 && !workspace.classList.contains("catalog-collapsed")) {
+    const width = clampCapabilityCatalogWidth(widths[0], workspace);
+    workspace.style.gridTemplateColumns = `${width}px ${handleWidth}px minmax(0, 1fr)`;
+    workspace._paneWidths = [width, Math.max(0, capabilityInnerWidth(workspace) - width - handleWidth)];
+    return;
+  }
+  workspace.style.gridTemplateColumns = widths
     .map((width, index) => {
       const minWidth = ["capabilityWorkspace", "devLifecycleWorkspace"].includes(workspace.id) && workspace.classList.contains("catalog-collapsed") && index === 0 ? 64 : 160;
-      const constrainedWidth = workspace.id === "capabilityWorkspace" && index === 0 && !workspace.classList.contains("catalog-collapsed")
-        ? clampCapabilityCatalogWidth(width, workspace)
-        : Math.max(minWidth, Math.round(width));
-      return `${constrainedWidth}px${index < widths.length - 1 ? ` ${handleWidth}px` : ""}`;
+      return `${Math.max(minWidth, Math.round(width))}px${index < widths.length - 1 ? ` ${handleWidth}px` : ""}`;
     })
     .join(" ");
-  workspace.style.gridTemplateColumns = columns;
   workspace._paneWidths = widths;
 }
 
@@ -11823,10 +11838,12 @@ function beginWorkspaceResize(event, handle) {
     document.body.classList.remove("is-resizing");
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
+    document.removeEventListener("pointercancel", onUp);
     if (workspace.id === "capabilityWorkspace") persistWorkspaceState();
   };
   document.addEventListener("pointermove", onMove);
   document.addEventListener("pointerup", onUp, { once: true });
+  document.addEventListener("pointercancel", onUp, { once: true });
 }
 
 function adjustWorkspaceResizeFromKeyboard(event, handle) {
@@ -11987,7 +12004,7 @@ function renderContent() {
       isSlideDeck
         ? renderSlideDeck(selected)
       : isSpecificGuideRoute && !rows.length
-        ? emptyState(routeItem.label || "暂无指南内容", routeInfo.description || "当前二级页面已预留，尚未绑定数据包。")
+        ? emptyState(routeItem.label || "暂无指南内容", routeInfo.description || "本页内容暂不可用。")
       : rows.map((row) => `<button class="catalog-row ${row.id === selected?.id ? "active" : ""}" type="button" data-content-id="${escapeHtml(row.id)}"><span class="catalog-main"><strong>${escapeHtml(row.title || "未命名内容")}</strong><small>${escapeHtml(row.view_type || row.category || "")}</small></span><span class="catalog-meta"><span>${escapeHtml(row.slide_number || row.page_index || row.updated_at || "")}</span></span></button>`).join("") || emptyState(contentSelection.message || "暂无内容视图", "HTML / Draw.io / PPT 已预留入口")
     }`,
   );
@@ -12044,8 +12061,8 @@ function globalSearchResultCategory(result = {}) {
 
 function globalSearchResultSnippet(result = {}, query = "") {
   const source = text(result.matchContext || result.match_context || result.summary || result.description || result.subtitle || result.searchText || result.targetText || "");
-  const compact = cleanGlobalSearchDisplayText(source.replace(/\s+/g, " ").trim());
-  if (!compact) return "该结果来自全局轻量索引，可打开目标页查看完整上下文。";
+  const compact = searchDisplayContext(source);
+  if (!compact) return "";
   const q = normalizeSearchText(query);
   const lower = normalizeSearchText(compact);
   const index = q ? lower.indexOf(q) : -1;
@@ -12194,14 +12211,14 @@ function renderSearchPage() {
         <div class="global-search-page-layout">
           <section class="global-search-page-results" aria-label="搜索结果列表">
             <div class="pane-head">
-              <h2>结果队列</h2>
+              <h2>搜索结果</h2>
               ${paginationTop}
             </div>
             ${
               !hasQuery
                 ? `<div class="global-search-page-empty"><strong>请输入关键词</strong><span>建议搜索能力编码、对象名称、安全技术服务、标准名称或流程关键词。</span></div>`
                 : isLoading
-                  ? `<div class="global-search-page-empty"><strong>正在搜索...</strong><span>优先读取轻量索引，不触发全量数据包加载。</span></div>`
+                  ? `<div class="global-search-page-empty"><strong>正在搜索...</strong></div>`
                   : !pageResults.length
                     ? `<div class="global-search-page-empty"><strong>${activeTotal ? "当前页未返回结果" : "未找到匹配结果"}</strong><span>${activeTotal ? "请返回上一页，或使用页码跳转重新定位。" : "可以更换关键词，或进入具体模块使用页面内搜索。"}</span></div>`
                     : `<div class="global-search-page-list">
@@ -12209,13 +12226,14 @@ function renderSearchPage() {
                           .map((result, index) => {
                             const key = globalSearchResultKey(result, index);
                             const metaLine = globalSearchResultMetaLine(result);
+                            const snippet = globalSearchResultSnippetLabel(result, query);
                             return `
                               <div class="global-search-page-row" role="button" tabindex="0" data-search-page-result="${escapeHtml(key)}">
                                 <span class="global-search-page-row-type">${escapeHtml(globalSearchResultCategory(result))}</span>
                                 <span class="global-search-page-row-main">
-                                  <strong>${escapeHtml(result.title || "未命名结果")}</strong>
+                                  <strong>${highlightFirstSearchText(result.title || "未命名结果", query)}</strong>
                                   <small>${escapeHtml(metaLine)}</small>
-                                  <em>${highlightFirstSearchText(globalSearchResultSnippetLabel(result, query), query)}</em>
+                                  ${snippet ? `<em>${highlightFirstSearchText(snippet, query)}</em>` : ""}
                                 </span>
                               </div>
                             `;
@@ -12373,8 +12391,7 @@ function systemSettingsModel(health = {}, desktop = {}) {
   return {
     currentVersion:
       text(desktop.currentVersion).trim()
-      || text(health.app_version || health.version).trim()
-      || "开发环境",
+      || text(health.app_version || health.version).trim(),
     userHome:
       text(desktop.userHome).trim()
       || text(settingsPaths.user_home).trim(),
@@ -12622,31 +12639,12 @@ function renderPlaceholder() {
   const components = window.sapdComponents || {};
   const routeInfo = components.AppShell?.getRouteInfo?.(state.activeRoute) || {};
   const item = routeInfo.item || {};
-  const detachedSecurityOperations = state.activeRoute === "/security-operations"
-    || state.activeRoute === "/guides/security-operations"
-    || state.activeRoute.startsWith("/security-operations/");
-  const pageTitle = detachedSecurityOperations
-    ? "安全运行页面已移入独立审阅 Demo"
-    : item.label || "预留页面";
-  const description = detachedSecurityOperations
-    ? "主版本暂不提供该模块运行时入口，不加载安全运行专用资源；请使用独立审阅 Demo。"
-    : routeInfo.description || "该页面已进入导航规划，等待独立设计和数据契约确认。";
+  const pageTitle = item.label || "预留页面";
   setHtml(
     "placeholderDetail",
     `
       <div class="placeholder-page-card">
-        <span class="placeholder-page-kicker">待设计页面</span>
-        <h2>${escapeHtml(pageTitle)}</h2>
-        <p>${escapeHtml(description)}</p>
-        <div class="placeholder-page-state">
-          <strong>当前状态</strong>
-          <span>页面暂不复用其他模块结构，待完成独立设计、数据契约和交互说明后再进入实现。</span>
-        </div>
-        <ul class="placeholder-page-rules">
-          <li>不套用安全能力映射、信息化环境映射、LC-AP、LC-DT 或知识目录页面。</li>
-          <li>不临时展示无关数据，不在页面内做业务关系推断。</li>
-          <li>不展示 sheet、row、raw_value、source_file 等非业务字段。</li>
-        </ul>
+        <h2>${escapeHtml(pageTitle)}</h2><p>此功能暂未开放。</p>
       </div>
     `,
   );
@@ -12683,7 +12681,7 @@ function setActiveView(view, options = {}) {
     const root = $("workbenchWorkspace");
     if (root) delete root.dataset.mountedMaturityRoute;
   }
-  if (view === "capabilities" && previousView !== "capabilities") {
+  if (view === "capabilities" && previousView !== "capabilities" && !shellDashboard.focusRestore) {
     state.selectedCapabilityId = null;
     state.expandedCapabilityIds = new Set();
     state.expandedSelectionId = null;
@@ -12746,7 +12744,7 @@ function selectCapabilityFromRow(row) {
 function activateAppRouteButton(routeButton) {
   const route = routeButton.dataset.appRoute;
   if (deferIssueNavigation(() => activateAppRouteButton(routeButton), routeButton.textContent?.trim() || route)) return;
-  const topLevel = Boolean(routeButton.closest(".app-sidebar,.shell-compact-brand,.dashboard-domain"));
+  const topLevel = Boolean(routeButton.closest(".app-sidebar,.shell-compact-brand,.dashboard-domain,.r3-hero"));
   if (topLevel) {
     shellDashboard.returnQuery = "";
     state.workbenchIssueReturn = null;
@@ -12824,9 +12822,11 @@ function bindEvents() {
   });
   document.addEventListener("sapd:shell-auxiliary-dismiss", (event) => {
     if (event.detail?.id === "sourceDetailPane") {
+      const selected = state.maintenanceDetail;
       shellDashboard.pendingServiceId = null;
       state.selectedMaintenanceId = null;
-      renderMaintenance();
+      renderMaintenance({ preserveTableScroll: true });
+      window.sapdComponents.AppShell.restoreMaintenanceTrigger(selected, state.activeRoute);
       return;
     }
     if (event.detail?.id === "contentDetailPane") {
@@ -13117,19 +13117,27 @@ function bindEvents() {
     open.dataset.shellServiceId = picker.value;
   });
   document.addEventListener("click", (event) => {
+    if (event.target.closest?.("[data-return-to-focus]")) {
+      const visit = shellDashboard.serviceOrigin;
+      if (visit && state.activeRoute === "/knowledge/technical-services") {
+        navigateWithIssueGuard(() => activateRoute(visit.route, { returnToFocus: true }), "安全能力映射");
+      }
+      return;
+    }
     const service = event.target.closest?.("[data-shell-service-id]");
     if (service) {
       const serviceId = service.dataset.shellServiceId;
       if (!serviceId) return;
+      const serviceOrigin = captureFocusReturn(service);
       navigateWithIssueGuard(() => {
-        activateRoute("/knowledge/technical-services");
+        activateRoute("/knowledge/technical-services", { serviceOrigin });
         clearDestinationSearchForGlobalActivation("/knowledge/technical-services");
         state.selectedMaintenanceId = serviceId;
         shellDashboard.pendingServiceId = serviceId;
         renderMaintenance();
         updateApplicationShellChrome();
         persistWorkspaceState();
-      }, "服务定义");
+      }, "服务详情");
       return;
     }
     const visit = event.target.closest?.("[data-shell-visit]");
@@ -13563,20 +13571,15 @@ function bindEvents() {
   document.addEventListener("input", (event) => {
     if (event.target?.id !== "sourceSearchInput") return;
     if (isComposingSearchInput(event)) return;
-    const cursor = event.target.selectionStart;
-    scheduleSearchHistoryCommit(event.target, event.target.value);
-    setScopedSearch(event.target.value);
-    if (state.activeMaintenancePage === "capability-directory") state.capabilityDirectoryRevealSelection = false;
-    queuePageSearchReveal(event.target.value);
-    renderMaintenance();
-    flushPageSearchReveal();
-    restoreSearchInputFocus("sourceSearchInput", cursor);
+    applySourceSearchInput(event.target);
   });
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-source-page]");
     if (!button) return;
     if (!button.closest("#maintenanceWorkspace")) return;
     const switchMaintenancePage = () => {
+      shellDashboard.serviceOrigin = null;
+      shellDashboard.pendingServiceId = null;
       state.activeMaintenancePage = button.dataset.sourcePage;
       if (button.dataset.referenceTab) state.activeReferenceTab = button.dataset.referenceTab;
       state.activeRoute = routeForCurrentState("maintenance");
@@ -13584,7 +13587,6 @@ function bindEvents() {
       if (state.activeMaintenancePage === "standards") state.activeRoute = `/standards/${state.activeStandardFramework}`;
       restoreScopedSearch();
       state.selectedMaintenanceId = null;
-      state.capabilityDirectoryRevealSelection = false;
       renderMaintenance();
       syncBrowserRoute(state.activeRoute);
       ensureRoutePackages();
@@ -13592,28 +13594,42 @@ function bindEvents() {
     };
     requestAnnotationContextSwitch(switchMaintenancePage, button.textContent.trim() || "知识库页面");
   });
-  $("sourceDetail")?.addEventListener("toggle", (event) => {
-    if (!event.target.matches?.("[data-maintenance-evidence]") || !event.target.open) return;
-    const detail = state.maintenanceDetail;
-    if (detail?.evidence.status === "idle") readMaintenanceEvidence(detail);
-  }, true);
-  $("sourceDetail")?.addEventListener("click", (event) => {
-    if (event.target.closest("[data-maintenance-evidence-retry]")) readMaintenanceEvidence(state.maintenanceDetail);
+  window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.bind?.($("sourceList"), {
+    guard: navigateWithIssueGuard, map: resumeShellVisit, scope: searchScopeForCurrentState,
+    restore(scope, query) {
+      state.pageSearches = { ...state.pageSearches, [scope]: query };
+      state.pendingPageSearchReveal = null;
+    },
+    select(row) {
+      state.selectedMaintenanceId = row?.id || null;
+      setCurrentAnnotationTarget(maintenanceUserTarget({ section: "capability-directory", selectedId: state.selectedMaintenanceId }));
+    },
+    match(query, index, count, row, reveal) {
+      state.pendingPageSearchReveal = null;
+      state.pageSearchNavigation = { scope: searchScopeForCurrentState(), query, index, count };
+      updatePageSearchControls();
+      clearPageSearchHighlights();
+      if (row) markPageSearchTarget(row);
+      if (row && reveal) scrollSearchTargetIntoView(row, 1);
+    },
   });
+  document.addEventListener("keydown", dismissMaintenanceOnEscape);
   $("sourceList")?.addEventListener("click", (event) => {
     const detail = event.target.closest("[data-maintenance-detail]");
     if (detail) {
       const id = detail.dataset.maintenanceDetail;
-      if (!id || detail.closest("[data-maintenance-id]")?.dataset.maintenanceId !== id) return;
+      const row = detail.closest("[data-maintenance-id]");
+      if (!id || row?.dataset.maintenanceId !== id) return;
+      const trigger = {
+        parent: row.dataset.standardParent,
+        index: [...row.querySelectorAll(`[data-maintenance-detail="${CSS.escape(id)}"]`)].indexOf(detail),
+      };
       navigateWithIssueGuard(() => {
+        shellDashboard.pendingServiceId = null;
         state.selectedMaintenanceId = id;
-        renderMaintenance({ preserveTableScroll: true, detailId: id });
+        renderMaintenance({ preserveTableScroll: true, detailId: id, previousDetail: state.maintenanceDetail, trigger });
+        $("sourceDetailPane")?.querySelector("[data-shell-auxiliary-dismiss]")?.focus({ preventScroll: true });
       }, "对象详情");
-      return;
-    }
-    const directoryAction = event.target.closest("[data-capability-directory-action]");
-    if (directoryAction) {
-      if (event.detail === 0) runCapabilityDirectoryAction(directoryAction.dataset.capabilityDirectoryAction);
       return;
     }
     const tab = event.target.closest("[data-reference-tab]");
@@ -13634,10 +13650,6 @@ function bindEvents() {
       state.selectedMaintenanceId = row.dataset.maintenanceId;
       renderMaintenance({ preserveTableScroll: true });
     }, "其他知识对象");
-  });
-  $("sourceList")?.addEventListener("mouseup", (event) => {
-    const directoryAction = event.target.closest("[data-capability-directory-action]");
-    if (directoryAction) runCapabilityDirectoryAction(directoryAction.dataset.capabilityDirectoryAction);
   });
   document.addEventListener("sapd:standard-table-select", (event) => {
     const tableId = event.detail?.tableId || "";
@@ -13958,7 +13970,7 @@ async function init() {
   if (!dataClient) throw new Error("SAPD Wiki dataClient 未加载");
   await loadScriptOnce("./models/relationGraphModel.js?v=capability-graph-focus-untangle-20260608-3", () => Boolean(window.sapdModels?.buildLocalRelationGraphModel));
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
-  await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
+  await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1-native-r31-20261226-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
   await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
   mountAppShellComponents();

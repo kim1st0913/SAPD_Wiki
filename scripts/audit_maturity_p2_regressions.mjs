@@ -146,7 +146,7 @@ function maturityHarness(storage = new Map()) {
   };
   const marker = "  components.MaturityAssessmentWorkbench = {";
   assert(component.includes(marker), "maturity test harness injection point missing");
-  const instrumented = component.replace(marker, `  window.__maturityTest = { model, archivePending: () => archiveRead?.pending, projectPrimaryAction, handleClick, handleInput, handleChange, renderFeedback, renderL2ScoreFooter, updateScoreEntry, deleteProjectFromLocalWorkspace, flushWrites, templateImportHistory, openCreateWizard, reportSurfaceDetail, downloadReport, previewTemplateExchange, scoreImportButton, mountMaturityDialog, closeDepartedDialog, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
+  const instrumented = component.replace(marker, `  window.__maturityTest = { model, archivePending: () => archiveRead?.pending, projectPrimaryAction, restoreDeleteReturnFocus, saveAndAdvanceScoreItem, flushScoreInspector, capabilityL2SideLockState, reportV2Facts, renderReportV2AuthoringRow, REPORT_V2_FIELDS, renderReportNavigation, renderExchangeBatches, handleClick, handleInput, handleChange, renderFeedback, renderL2ScoreFooter, updateScoreEntry, deleteProjectFromLocalWorkspace, flushWrites, templateImportHistory, openCreateWizard, reportSurfaceDetail, downloadReport, previewTemplateExchange, scoreImportButton, mountMaturityDialog, closeDepartedDialog, persistDetail, scheduleDetailPersistence, flushScheduledDetailPersistence, hydrateWorkspace, dashboardSnapshot, bindRoot, handleDeleteModalKeydown, applyDeleteModalInertBoundary, clearDeleteModalInertBoundary, restoreRenderPosition, render, renderProjectList, displayTemplateName, standardProjectTemplateName, standardCustomTemplateName, syncMaturityShellHeader, copyTemplateSubtree, createStandaloneTemplateWorkspace, refreshHydratedAssessments, restorePersistedReports, importTemplate, importScoreExchange, generateReport, calculateDetail, saveCreateDraft, createProject, saveProjectInfo, validateTemplate, completeAssessment, unlockAssessmentForEditing, beginScoreDirectoryResize, safeStore, writeStore, localStoreFailureSnapshot, localStoreFailureMessage, persistenceFailureFeedback, maturityAdaptiveScale, maturityLogicalPoint, maturityLogicalRectSize, maturityContextMenuPosition, fitMaturityContextMenuToViewport, maturityLogicalWheelDelta, closestTemplateContextTarget, unmount: typeof unmount === "function" ? unmount : undefined };\n${marker}`);
   vm.runInNewContext(instrumented, {
     window,
     document,
@@ -463,6 +463,16 @@ function readyCalculation(marker) {
     target: { closest(selector) { return selector === "[data-maturity-score-directory-resizer]" ? handle : null; } },
   });
   assert.equal(harness.documentListeners.has("pointermove:false"), true, "directory resize did not register its active document listener");
+  // This harness omits AppShell. Its fallback must use the same bounds as the shared directory.
+  const directory = harness.model.scoreDirectoryUiByProject[project.project.id];
+  const move = harness.documentListeners.get("pointermove:false");
+  assert.equal(directory.width, 276);
+  move({ clientX: 100 });
+  assert.equal(directory.width, 260);
+  move({ clientX: 600 });
+  assert.equal(directory.width, 520);
+  move({ clientX: 360 });
+  assert.equal(directory.width, 336);
   harness.unmount();
   harness.unmount();
   assert.equal(dragCancelled, 1, "active template drag was not cancelled exactly once on unmount");
@@ -951,7 +961,7 @@ function attachImportDialog(harness, project) {
   assert.equal(project.report.id, "unsaved-generated", "backend-persisted report receipt was discarded after local storage failure");
   assert.equal(project.localSaveState, "error");
   assert.equal(harness.model.toastTone, "error", "local persistence failure was not surfaced");
-  assert.match(harness.model.toast, /已在后端生成/);
+  assert.match(harness.model.toast, /评估报告已生成.*本地工作区保存失败/);
   assert.match(harness.model.toast, /本地工作区保存失败/);
   assert.doesNotMatch(harness.model.toast, /报告生成失败/);
   assert.equal(project.reportLocalPersistencePending, true);
@@ -2150,4 +2160,170 @@ for (const missing of [false, true]) {
   harness.runTimers();
 }
 
-console.log("result=pass checks=79");
+{
+  const h = maturityHarness();
+  const listeners = new Map();
+  let focused = 0;
+  const create = { focus() { focused++; }, dataset: { maturityAction: "new-project" } };
+  const slot = {
+    hidden: true, dataset: {}, innerHTML: "",
+    replaceChildren() { this.innerHTML = ""; },
+    querySelector(selector) { return selector === "#maturityNewProjectButton" && this.innerHTML.includes("maturityNewProjectButton") ? create : null; },
+    addEventListener(type, callback) {
+      assert(!listeners.has(type), "the shell must not duplicate listeners on a list refresh");
+      listeners.set(type, callback);
+    },
+    insertAdjacentHTML(position, html) { this.innerHTML += html; },
+  };
+  const listRoot = { querySelector(selector) { return selector === ".maturity-v1-list-page" ? {} : null; } };
+  h.document.getElementById = (id) => id === "maturityShellHeaderActions" ? slot : id === "maturityNewProjectButton" ? create : null;
+  h.model.workspace = { persistence: "isolated_sqlite", template: assessmentDetail().template };
+  h.model.root = listRoot;
+  h.syncMaturityShellHeader(null);
+  h.syncMaturityShellHeader(null);
+  assert.equal(slot.hidden, false);
+  assert.match(slot.innerHTML, /新建评估项目/);
+  assert.doesNotMatch(h.renderProjectList(), /maturityNewProjectButton/, "list duplicated the shell action");
+  h.model.root = null;
+  listeners.get("click")({ target: { closest(selector) { return selector === "[data-maturity-action]" ? create : null; } } });
+  assert.equal(h.model.createOpen, true);
+  h.model.createDraft.name = "保留未提交的项目";
+  clickMaturity(h, "new-project");
+  assert.match(h.renderProjectList(), /保留未提交的项目/);
+  clickMaturity(h, "close-create");
+  h.model.root = listRoot;
+  h.runTimers();
+  assert.equal(focused, 1, "closing creation must return focus to the shared header");
+  h.restoreDeleteReturnFocus("#maturityNewProjectButton");
+  h.runTimers();
+  assert.equal(focused, 2, "a deleted project must fall back to the shared header");
+  const example = assessmentDetail("fixed-score");
+  Object.assign(example.project, { status: "scoring", fixedExample: true });
+  h.model.activeTab = "scoring";
+  h.syncMaturityShellHeader(example);
+  assert.match(slot.innerHTML, /只读示例.*创建临时试用副本/);
+  assert.doesNotMatch(slot.innerHTML, /new-project/);
+  h.syncMaturityShellHeader({ project: { ...example.project, browserArchive: true } });
+  assert.equal(slot.hidden, true, "migrated records cannot expose trial or write actions");
+}
+
+{
+  const h = maturityHarness();
+  const example = assessmentDetail("fixed/score");
+  Object.assign(example.project, { status: "scoring", fixedExample: true, owner: "甲", industry: "电力", templateType: "base" });
+  const user = assessmentDetail("real-project");
+  Object.assign(user.project, { status: "scoring", readOnly: false, owner: "乙", industry: "金融", templateType: "base" });
+  const done = assessmentDetail("done");
+  done.project.fixedExample = true;
+  h.model.workspace = { persistence: "isolated_sqlite", template: example.template, standardSource: { version: 1 } };
+  h.model.details = Object.fromEntries([example, user, done].map(d => [d.project.id, d]));
+  const list = h.renderProjectList();
+  assert.match(list, /<h2>评估项目<.*评估模板<\/h2>.*模板归属.*系统内置.*用此模板建项目/s);
+  assert.match(list, /data-project-id="fixed\/score" data-project-tab="scoring">查看评分/);
+  assert.match(list, /data-project-id="real-project" data-project-tab="scoring">继续评分/);
+  assert.match(list, /data-project-id="done" data-project-tab="results">查看结果/);
+  assert.deepEqual([...list.matchAll(/data-maturity-action="request-project-delete" data-project-id="([^"]+)"/g)].map(m => m[1]), ["real-project"]);
+  h.model.listStatus = "active";
+  h.model.listOwner = "乙";
+  h.model.listIndustry = "金融";
+  assert.doesNotMatch(h.renderProjectList(), /data-project-id="(fixed\/score|done)"/);
+  clickMaturity(h, "clear-list-filters");
+  assert.match(h.renderProjectList(), /data-project-id="fixed\/score"/);
+  assert.doesNotMatch(h.renderProjectList(), /data-project-id="done"/, "clear filters changed status scope");
+  let route;
+  h.model.navigate = value => { route = value; };
+  const target = { dataset: { maturityAction: "open-project-tab", projectId: example.project.id, projectTab: "scoring" } };
+  h.handleClick({ target: { closest(selector) { return selector === "[data-maturity-action]" ? target : null; } } });
+  assert.equal(route, "/workbench/maturity/fixed%2Fscore");
+  assert.equal(h.model.activeTab, "scoring");
+}
+
+{
+  const record = localLockedProject("reported");
+  record.project.templateName = "原件模板";
+  const { harness } = archiveHarness(record);
+  harness.model.listSearch = "原件模板";
+  const html = harness.renderProjectList();
+  assert.match(html, /只读原件.*原件模板.*查看原记录/s);
+  assert.doesNotMatch(html, /request-project-delete|maturity-v28-completion|继续评分|查看报告/);
+}
+
+{
+  const h = maturityHarness();
+  const project = assessmentDetail("report");
+  const item = { id: "internal-batch", status: "success", direction: "IMPORT", exchangeType: "TEMPLATE_STRUCTURE", importedAt: "2026-12-25" };
+  project.exchangeBatches = [item, { ...item, id: "other-batch", direction: "EXPORT", importedAt: "2026-12-26" }];
+  h.model.details = { report: project };
+  h.model.templateManagerView = "history";
+  assert.match(h.renderProjectList(), /2026-12-25/);
+  assert.doesNotMatch(h.renderProjectList(), /internal-batch|other-batch|2026-12-26|TEMPLATE_STRUCTURE/);
+  assert.match(h.renderExchangeBatches(project), /评估模板导出.*评估模板导入/s);
+  assert.doesNotMatch(h.renderExchangeBatches(project), /internal-batch|other-batch|TEMPLATE_STRUCTURE/);
+  assert.doesNotMatch(h.renderReportNavigation(project), /old-receipt/);
+}
+
+{
+  const h = maturityHarness();
+  const project = assessmentDetail("report-priority");
+  // The largest gap can rank outside the top five by composite priority.
+  project.result.gapItems = [[1, 62.5], [3, 57.5], [2, 55], [1.5, 53.8], [1.25, 50.6], [3.2, 50]]
+    .map(([gapIndex, priorityScore], index) => ({ capabilityCode: "C" + index, gapIndex, priorityScore }));
+  for (const id of ["diagnosticInterpretation", "managementRecommendations", "executiveDecisionRecommendation", "decisionResponsibility", "decisionResources"]) {
+    const field = h.REPORT_V2_FIELDS.find(row => row.id === id);
+    const html = h.renderReportV2AuthoringRow(field, {}, h.reportV2Facts(project));
+    assert.match(html, /系统依据<\/span><p>[^<]*改进优先级前五项：C0、C1、C2、C3、C4/, id);
+    assert.doesNotMatch(html, /差距最大的五项|Top 5 差距|C5/, id);
+  }
+}
+
+{
+  const h = maturityHarness();
+  const detail = editableAssessment("writable-next");
+  Object.assign(detail.project, { revision: 4, binding: "frozen" });
+  Object.assign(detail, { resultStale: false, dirty: false });
+  detail.template.capabilities = [{ id: "cap" }];
+  detail.template.focuses = [{ id: "focus", capabilityId: "cap" }];
+  detail.template.scoreItems = ["first", "second"].map((id, sortOrder) =>
+    ({ id, capabilityId: "cap", focusId: "focus", sortOrder, itemType: "SERVICE" }));
+  detail.scoreEntries = detail.template.scoreItems.map(({ id }) => ({
+    scoreItemId: id, elements: {}, dimensionNotes: {}, targetElements: {}, targetDimensionNotes: {},
+  }));
+  const entry = detail.scoreEntries[0];
+  Object.assign(entry, { elements: { organization: "L3" }, dimensionNotes: { organization: "合成组织说明" },
+    lastUpdateScope: "ITEM", lastUpdatedAt: "2026-12-21 14:05", l2CurrentIndividuallyAdjusted: true,
+    reviewElements: { organization: "L3" }, evidenceSummary: "现场说明" });
+  const control = (dataset, value) => ({ dataset: { scoreItemId: "first", ...dataset }, value });
+  const controls = ["organization", "process", "tool", "data"].flatMap(key => [
+    control({ scoreDimensionNote: key }, entry.dimensionNotes[key] || ""),
+    control({ scoreTargetDimensionNote: key }, ""),
+  ]);
+  controls.push(control({ scoreField: "evidenceLevel" }, "E0"), control({ scoreText: "note" }, ""));
+  const calls = [];
+  h.window.sapdDataClient = { maturityProject(args) { calls.push(args); return { data: { ok: true, unchanged: true } }; } };
+  Object.assign(h.model, { workspace: { persistence: "isolated_sqlite" },
+    route: "/workbench/maturity/" + detail.project.id, details: { [detail.project.id]: detail },
+    selectedCapabilityId: "cap", selectedFocusId: "focus", selectedScoreItemId: "first",
+    selectedScoreViewId: "focus", selectedScoreViewLevel: "FOCUS",
+    root: { querySelector() { return null; }, querySelectorAll(selector) {
+      return selector === ".maturity-v3-score-form [data-score-item-id]" ? controls : [];
+    } } });
+  const before = JSON.stringify(detail.scoreEntries);
+  await h.saveAndAdvanceScoreItem(detail, "first");
+  assert.equal(JSON.stringify(detail.scoreEntries), before, "untouched controls must not materialize blank notes or mark a manual target");
+  assert.equal(calls.length, 0, "an unchanged score should advance without another save");
+  assert.equal(h.model.selectedScoreItemId, "second");
+  assert.equal(h.capabilityL2SideLockState(detail, detail.template.scoreItems).target, false);
+  controls[0].value = "";
+  controls[1].value = "主动录入目标";
+  assert.equal(h.flushScoreInspector(detail, "first"), true);
+  await h.flushWrites(detail);
+  assert.equal(calls.length, 1);
+  const saved = calls[0].scoreEntries[0];
+  assert.equal(saved.dimensionNotes.organization, "", "an intentional clear must still persist");
+  assert.equal(saved.targetDimensionNotes.organization, "主动录入目标");
+  assert.equal(saved.l2TargetIndividuallyAdjusted, true);
+  assert.equal(saved.evidenceSummary, "现场说明");
+  assert.equal(saved.elements.organization, "L3");
+}
+
+console.log("result=pass checks=85");

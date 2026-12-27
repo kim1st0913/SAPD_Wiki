@@ -14,35 +14,8 @@
     return normalized && normalized !== "[object Object]" ? normalized : empty;
   }
 
-  function chipClass(kind) {
-    if (display.chipClass) return display.chipClass(kind);
-    if (kind === "安全技术模块") return "technical-chip module-chip";
-    if (kind === "安全技术措施") return "technical-chip measure-chip";
-    if (kind === "能力关注点") return "ownership-chip";
-    if (kind === "安全系统") return "system-chip";
-    if (kind === "信息化环境") return "environment-chip";
-    return "technical-chip";
-  }
-
   function annotationAttrs(value) {
     return display.annotationValueAttrs?.(utils, value) || "";
-  }
-
-  function chipList(items, empty = "待补充", fallbackKind = "", showKind = false) {
-    if (display.relationChipList) {
-      return display.relationChipList(utils, items, { empty, kind: fallbackKind, showKind });
-    }
-    const rows = utils.list(items).filter(Boolean);
-    if (!rows.length) return `<span class="empty-inline">${utils.escapeHtml(empty)}</span>`;
-    return rows
-      .map((item) => {
-        const kind = utils.text(item.objectKind || item.kind || fallbackKind).trim();
-        const label = displayValue(item, empty);
-        const isService = kind.includes("服务");
-        const annotationText = [showKind && kind && !isService ? kind : "", label].filter(Boolean).join(" | ");
-        return `<span class="relation-chip ${chipClass(kind)}"${annotationAttrs(annotationText)}>${showKind && kind && !isService ? `<em>${utils.escapeHtml(kind)}</em>` : ""}${utils.escapeHtml(label)}</span>`;
-      })
-      .join("");
   }
 
   function ownershipParts(item) {
@@ -126,46 +99,85 @@
       .replace(/^-+|-+$/g, "");
   }
 
+  // Keep the original copy value, kind prefix and ordering used by saved field anchors.
+  function relationValue(item, tone, collapsed) {
+    const kind = utils.text(item.objectKind || item.kind).trim();
+    const showKind = tone === "modules" && display.inferredKindKey?.(item, kind) !== "security_technical_service";
+    const full = display.itemText?.(utils, item) || displayValue(item);
+    const copy = [showKind && kind, full].filter(Boolean).join(" | ");
+    const attrs = collapsed ? ' hidden data-annotation-collapsed="true"' : "";
+    return `<span${attrs} title="${utils.escapeHtml(copy)}"${annotationAttrs(copy)}>${utils.escapeHtml(collapsed ? copy : utils.titleOf(item))}</span>`;
+  }
+
+  function relationSummary(row, items, tone) {
+    const values = utils.list(items).filter(Boolean);
+    if (!values.length) return '<span class="r3-none" aria-label="暂无关联">—</span>';
+    if (!row.id) return values.map((item) => `<div class="r3-links ${tone}">${relationValue(item, tone, false)}</div>`).join("");
+    const more = values.length - 1;
+    return `
+      <div class="r3-links ${tone}">
+        ${relationValue(values[0], tone, false)}
+        ${more ? `<button type="button" class="r3-more" data-maintenance-detail="${utils.escapeHtml(row.id)}" aria-label="查看${utils.escapeHtml(row.title)}的全部关联">+${more}</button>` : ""}
+      </div>
+      ${values.slice(1).map((item) => relationValue(item, tone, true)).join("")}
+    `;
+  }
+
+  function revealAnnotationValue(anchor) {
+    if (anchor?.dataset?.annotationCollapsed !== "true") return;
+    const cell = anchor.closest("td");
+    if (!cell) return;
+    anchor.hidden = false;
+    const more = cell.querySelector(".r3-more");
+    if (!more) return;
+    const remaining = Array.from(cell.querySelectorAll("[data-annotation-collapsed]")).filter((value) => value.hidden).length;
+    more.hidden = remaining === 0;
+    more.textContent = remaining ? `+${remaining}` : "";
+  }
+
   function renderServiceRow(row, selectedId, parentId, hidden = false) {
     const hiddenAttr = hidden ? " hidden" : "";
+    const label = displayValue(row.serviceLabel);
+    const id = utils.escapeHtml(row.id);
+    const title = utils.escapeHtml(row.title);
+    const identity = row.id ? ` data-annotation-row-label="${utils.escapeHtml(label)}" data-maintenance-id="${id}"` : "";
+    const labelCell = row.id
+      ? `<button type="button" class="r3-service" data-maintenance-detail="${id}" data-service-code="${utils.escapeHtml(row.code)}" aria-label="${utils.escapeHtml(label)}的详情">
+           <strong${annotationAttrs(label)}>${title}</strong>
+           <small>${utils.escapeHtml(row.code)}</small>
+         </button>`
+      : `<strong>${title}</strong>`;
     return `
-      <tr class="maintenance-data-row standard-group-detail ${row.id === selectedId ? "active" : ""}" data-standard-parent="${utils.escapeHtml(parentId)}" data-standard-lineage="${utils.escapeHtml(parentId)}" data-maintenance-id="${utils.escapeHtml(row.id)}"${hiddenAttr}>
-        <td>${utils.escapeHtml(displayValue(row.index))}</td>
-        <td>
-          <strong${annotationAttrs(displayValue(row.serviceLabel))}>${utils.escapeHtml(displayValue(row.serviceLabel))}</strong>
-          <button type="button" class="maintenance-count-bubble" data-maintenance-detail="${utils.escapeHtml(row.id)}" data-service-code="${utils.escapeHtml(row.code)}" aria-label="${utils.escapeHtml(displayValue(row.serviceLabel))}的定义与来源">详情</button>
-        </td>
-        <td>${ownershipList(row.ownershipFocuses, "待补充安全能力 / 关注点")}</td>
-        <td>${chipList(row.linkedModuleMeasures, display.state?.("no_module_or_measure") || "/", "", true)}</td>
-        <td>${chipList(row.linkedSystems, "待补充安全系统", "安全系统")}</td>
-        <td>
-          <div class="environment-combo-chip-list">
-            ${chipList(environmentItemsForRow(row), "待补充关联信息化环境", "信息化环境")}
-          </div>
-        </td>
-      </tr>
-    `;
+      <tr class="maintenance-data-row standard-group-detail ${row.id && row.id === selectedId ? "active" : ""}" data-standard-parent="${utils.escapeHtml(parentId)}" data-standard-lineage="${utils.escapeHtml(parentId)}"${identity}${hiddenAttr}>
+        <td data-annotation-column="1">${labelCell}</td>
+        <td data-annotation-column="2">${ownershipList(row.ownershipFocuses, "—")}</td>
+        <td data-annotation-column="3">${relationSummary(row, row.linkedModuleMeasures, "modules")}</td>
+        <td data-annotation-column="4">${relationSummary(row, row.linkedSystems, "systems")}</td>
+        <td data-annotation-column="5">${relationSummary(row, environmentItemsForRow(row), "env")}</td>
+      </tr>`;
   }
 
   function renderGroupedRows(rows, scopeGroups, selectedId, search) {
     const groups = utils.list(scopeGroups).length ? utils.list(scopeGroups) : [{ id: "ungrouped", label: "全部服务", count: utils.list(rows).length, rows }];
-    const { expandedGroups } = expandedGroupState();
+    const { expandedGroups, hasSavedExpandedGroups } = expandedGroupState();
     const expandAll = shouldExpandGroups(search);
     return groups
       .map((group, index) => {
         const id = groupId(`technical-service-scope-${index}-${group.id || group.label}`);
         const serviceRows = utils.list(group.rows);
-        const expanded = expandAll || expandedGroups.has(id) || Boolean(selectedId && serviceRows.some((row) => row.id === selectedId));
+        // Named management and operations categories use their own keys, not a scope code.
+        const scopeCode = group.code && group.code === group.id ? group.code : "";
+        const expanded = (!hasSavedExpandedGroups && !selectedId && index === 0) || expandAll || expandedGroups.has(id) || Boolean(selectedId && serviceRows.some((row) => row.id === selectedId));
         return `
-          <tr class="standard-group-row service-scope-table-group depth-0 ${expanded ? "expanded" : ""}" data-standard-group="${utils.escapeHtml(id)}">
-            <td colspan="6">
+          <tr class="standard-group-row service-scope-table-group depth-0 ${expanded ? "expanded" : ""}" data-standard-group="${utils.escapeHtml(id)}"
+              data-service-group-id="${utils.escapeHtml(group.id)}" data-service-scope-code="${utils.escapeHtml(scopeCode)}">
+            <td colspan="5">
               <button class="standard-group-toggle" type="button" aria-expanded="${expanded ? "true" : "false"}">
                 <span class="standard-group-caret">›</span>
-                  <span class="standard-group-main">
+                <span class="standard-group-main">
                   <strong>${utils.escapeHtml(group.label || "待补充作用域")}</strong>
-                  <span class="standard-group-description">组内按安全能力 / 关注点顺序排列</span>
                 </span>
-                <em>${utils.escapeHtml(`${group.count ?? serviceRows.length} 项服务`)}</em>
+                <em>${scopeCode ? "本域分组" : "本组"} ${utils.escapeHtml(group.count ?? serviceRows.length)} 项服务</em>
               </button>
             </td>
           </tr>
@@ -213,19 +225,18 @@
   function render({ rows, scopeGroups, selectedId, emptyState, search }) {
     const tableRows = utils.list(rows);
     if (!tableRows.length) {
-      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术服务数据，请确认 ETL 是否已导出 security_technical_services。")}</div>`;
+      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术服务。")}</div>`;
     }
     const html = `
       <div class="maintenance-table-scroll">
         <table class="maintenance-data-table technical-service-maintenance-table" data-technical-service-table="true">
           <thead>
             <tr>
-              <th>序号</th>
               <th>${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
-              <th>归属安全能力 / 关注点</th>
-              <th>${utils.escapeHtml(display.relationLabel?.("security_module_or_measure") || "关联安全技术模块/措施")}</th>
-              <th>${utils.escapeHtml(display.relationLabel?.("security_system") || "关联安全系统")}</th>
-              <th>${utils.escapeHtml(display.relationLabel?.("information_environment") || "关联信息化环境")}</th>
+              <th>能力 / 关注点</th>
+              <th>技术模块 / 措施</th>
+              <th>安全系统</th>
+              <th>信息化环境</th>
             </tr>
           </thead>
           <tbody>
@@ -255,5 +266,5 @@
     true,
   );
 
-  components.TechnicalServiceMaintenanceTable = { render };
+  components.TechnicalServiceMaintenanceTable = { render, revealAnnotationValue };
 })();

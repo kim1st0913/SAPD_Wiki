@@ -14546,7 +14546,7 @@ summary:focus-visible {
 
 @media (max-width: 1500px) {
   .app-shell-integrated .capability-workspace {
-    grid-template-columns: 196px 6px minmax(0, 1fr) !important;
+    grid-template-columns: 276px 6px minmax(0, 1fr);
   }
 
   .app-shell-integrated .capability-map-v2 {
@@ -16145,7 +16145,7 @@ summary:focus-visible {
 
 @media (max-width: 1500px) {
   .app-shell-integrated .capability-workspace {
-    grid-template-columns: 218px 6px minmax(0, 1fr) !important;
+    grid-template-columns: 276px 6px minmax(0, 1fr);
   }
 
   .capability-map-v3-grid {
@@ -31778,6 +31778,10 @@ mark[data-page-search-current="true"] {
   background: rgba(247, 250, 254, 0.78);
   color: var(--shell-muted);
   font-weight: 760;
+}
+
+.topbar-license-status[hidden] {
+  display: none;
 }
 
 .topbar-license-status {

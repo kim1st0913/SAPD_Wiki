@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import vm from "node:vm";
 import { hasSearchEntryScripts } from "./search_entry_scripts.mjs";
 import path from "node:path";
 
@@ -47,6 +48,34 @@ const ensurePackages = snippet(appJs, "async function ensureGlobalSearchPackages
 const ensureStandards = snippet(appJs, "async function ensureGlobalSearchStandardDetails()", "function buildGlobalSearchResults(query)");
 const runGlobalSearch = snippet(appJs, "async function runGlobalSearch()", "function clearGlobalSearchPanel");
 const searchPageClick = snippet(appJs, 'const filter = event.target.closest("[data-search-page-filter]")', '$("capabilitySearchInput")');
+
+function serviceGroupSelectionMatches() {
+  let saved = {};
+  const window = {
+    addEventListener() {}, requestAnimationFrame() {},
+    localStorage: { getItem: () => JSON.stringify(saved) },
+  };
+  const context = vm.createContext({ window, document: { addEventListener() {} } });
+  vm.runInContext(read("frontend/capability-browser/components/AppShell.js"), context);
+  vm.runInContext(technicalServiceMaintenanceTableJs, context);
+  const rows = ["X", "Y", "Z"].map((id) => ({ id, title: "服务" + id, serviceLabel: id }));
+  const scopeGroups = rows.map((row) => ({ id: row.id, label: row.id, rows: [row] }));
+  const render = (selectedId = "", search = "") =>
+    window.sapdComponents.TechnicalServiceMaintenanceTable.render({ rows, scopeGroups, selectedId, search });
+  function matches(html, expanded, selected = "") {
+    const groups = [...html.matchAll(/class="standard-group-toggle"[^>]*aria-expanded="(true|false)"/g)];
+    const serviceRows = [...html.matchAll(/<tr class="([^"]*)"[^>]+data-maintenance-id="([^"]+)"([^>]*)>/g)];
+    return groups.length === rows.length && serviceRows.length === rows.length
+      && rows.every(({ id }, index) => serviceRows[index][2] === id
+        && (groups[index][1] === "true") === expanded.includes(id)
+        && /\bhidden\b/.test(serviceRows[index][3]) === !expanded.includes(id)
+        && /\bactive\b/.test(serviceRows[index][1]) === (id === selected));
+  }
+  if (!matches(render(), "X") || !matches(render("Y"), "Y", "Y")
+      || !matches(render("absent"), "") || !matches(render("", "服务"), "XYZ")) return false;
+  saved = { expandedGroups: [] };
+  return matches(render(), "") && matches(render("Z"), "Z", "Z");
+}
 
 const checks = [
   {
@@ -265,15 +294,13 @@ const checks = [
     message: "LC-DT policy matrix search must reveal exact row/chip anchors by target_ref for local and global search.",
   },
   {
-    id: "technical_service_dictionary_search_uses_destination_query_without_default_selection_expand",
+    id: "technical_service_dictionary_search_reveals_explicit_selection_without_default_selection",
     ok:
-      technicalServiceMaintenanceTableJs.includes("const expandAll = shouldExpandGroups(search)") &&
-      technicalServiceMaintenanceTableJs.includes("const expanded = expandAll || expandedGroups.has(id)") &&
-      !technicalServiceMaintenanceTableJs.includes("groupHasSelectedService") &&
+      serviceGroupSelectionMatches() &&
       technicalServiceMaintenanceTableJs.includes("if (!selectedId) scheduleScrollRestore()") &&
       appJs.includes("queuePageSearchReveal(activationQuery, searchScopeForCurrentState(), globalSearchPageRevealOptions(result))") &&
       indexHtml.includes("oi188-selected-row-expand-20260706-1"),
-    message: "technical service search activation must reveal through the destination query while normal selection keeps dictionary groups collapsed.",
+    message: "Service search must reveal exact selections, respect saved folds and never select the first service by default.",
   },
   {
     id: "capability_tree_search_uses_own_fields_not_parent_trail",
@@ -364,10 +391,12 @@ const checks = [
       appJs.includes("function globalSearchResultMetaLine") &&
       appJs.includes("function globalSearchResultSnippetLabel") &&
       appJs.includes("function highlightSearchText") &&
-      appJs.includes("命中：") &&
+      appJs.includes("function searchDisplayContext") &&
+      appJs.includes("highlightFirstSearchText(result.title") &&
       appJs.includes("globalSearchResultMetaLine(result)") &&
       appJs.includes("globalSearchResultSnippetLabel(result, query)") &&
-      appJs.includes("highlightFirstSearchText(globalSearchResultSnippetLabel(result, query), query)") &&
+      appJs.includes("highlightFirstSearchText(snippet, query)") &&
+      !appJs.includes("该结果来自全局轻量索引") &&
       stylesCss.includes(".global-search-snippet-mark"),
     message: "global search result rows must show route/type context, the matched snippet, and a visible query highlight.",
   },

@@ -26,7 +26,7 @@ function createHarness() {
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;"),
       },
-      AppShell: { directoryPaneMetrics: { defaultWidth: 304, minWidth: 240, maxWidth: 520, handleWidth: 6 } },
+      AppShell: { directoryPaneMetrics: { defaultWidth: 276, minWidth: 260, maxWidth: 520, handleWidth: 6 } },
     },
     localStorage: {
       getItem(key) { return storage.get(key) ?? null; },
@@ -101,6 +101,7 @@ ${marker}`);
   test.bindRoot(rootElement);
   return {
     ...test,
+    window,
     rootElement,
     storage,
     setStorageWriteFailure(value) { failStorageWrites = Boolean(value); },
@@ -415,6 +416,19 @@ assert.equal(harness.model.toast, "L2 组织维度存在冲突", "error feedback
 harness.runEvent("click", eventTarget("dismiss-feedback"));
 assert.equal(harness.model.toast, "", "error feedback must be dismissible");
 const detail = useCapability(harness, makeDetail());
+{
+  const directory = createHarness();
+  const project = useCapability(directory, makeDetail("resizable-directory"));
+  const html = directory.renderScoringTab(project);
+  assert.match(html, /--maturity-score-directory-width:276px/);
+  assert.match(html, /aria-valuemin="260" aria-valuemax="520" aria-valuenow="276"/);
+  fire(directory, "toggle-score-directory");
+  assert.match(directory.renderScoringTab(project), /maturity-v4-scoring-shell is-directory-collapsed/);
+  fire(directory, "toggle-score-directory");
+  const restored = directory.renderScoringTab(project);
+  assert.doesNotMatch(restored, /maturity-v4-scoring-shell is-directory-collapsed/);
+  assert.match(restored, /aria-valuenow="276"/);
+}
 const capabilityItems = harness.capabilityScoreItems(detail, "cap-A");
 assertJsonEqual(capabilityItems.map((item) => item.id), ["item-A-direct", "item-A-service", "item-A-na"], "L2 batch must include FOCUS and SERVICE items but exclude sibling L2");
 const initialNaSnapshot = currentSnapshot(entry(detail, "item-A-na"));
@@ -886,6 +900,43 @@ assert.match(readOnlySummary, /data-capability-applicability-toggle[^>]*disabled
 const readOnlyApplicabilityBefore = JSON.stringify(readOnlyApplicability.scoreEntries);
 harness.runEvent("change", capabilityApplicabilityTarget("cap-A", false));
 assert.equal(JSON.stringify(readOnlyApplicability.scoreEntries), readOnlyApplicabilityBefore, "read-only capability applicability must not write entries");
+
+// Read-only navigation uses the same matrix and hierarchy as an editable assessment.
+for (const fixedExample of [true, false]) {
+  const h = createHarness();
+  const calls = [];
+  h.window.sapdDataClient = {
+    maturityProject(params) { calls.push(params); },
+    calculateMaturityAssessment(params) { calls.push(params); },
+  };
+  const project = makeDetail(fixedExample ? "fixed-example" : "completed-locked");
+  h.model.workspace = { persistence: "isolated_sqlite" };
+  Object.assign(project.project, { readOnly: true, fixedExample, status: fixedExample ? "scoring" : "completed" });
+  useCapability(h, project, "cap-A");
+  const frozen = () => JSON.stringify([project.project, project.scoreEntries, project.result]);
+  const original = frozen();
+  const assertReadOnly = (action) => {
+    const html = h.renderScoringTab(project);
+    assert.match(html, fixedExample ? /只读示例/ : /评分只读/);
+    assert.doesNotMatch(html, /已自动保存|已保存|保存并转到下一项|data-maturity-save-state/);
+    assert.match(html, new RegExp('data-maturity-action="' + action + '"[^>]*>查看下一项'));
+  };
+  assertReadOnly("next-l2-capability");
+  fire(h, "next-l2-capability");
+  assert.equal(h.model.selectedScoreViewId, "cap-B");
+  assert.match(h.renderScoringTab(project), /data-maturity-action="next-l2-capability"[^>]* disabled>已是最后一项/);
+  h.setScoringItem(project, "item-A-direct", { persist: false });
+  assertReadOnly("next-score-item");
+  h.runEvent("click", eventTarget("next-score-item", { scoreItemId: "item-A-direct" }));
+  assert.equal(h.model.selectedScoreItemId, "item-A-service");
+  assertReadOnly("next-score-item");
+  h.setScoringItem(project, "item-B-service", { persist: false });
+  assert.match(h.renderScoringTab(project), /data-maturity-action="next-score-item"[^>]* disabled>已是最后一项/);
+  assert.equal(frozen(), original, "reading the next item must preserve the original scores, result and project");
+  assert.equal(h.storage.size, 0, "read-only next-item navigation wrote local storage");
+  assert.deepEqual(calls, [], "read-only next-item navigation requested a save or recalculation");
+  assert.equal(h.pendingTimerCount(), 0);
+}
 
 const draftFooterDetail = makeDetail("l2-footer-draft");
 useCapability(harness, draftFooterDetail, "cap-A");

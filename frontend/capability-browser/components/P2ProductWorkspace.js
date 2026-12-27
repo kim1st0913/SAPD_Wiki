@@ -3,7 +3,8 @@
   const utils = components.utils;
 
   function formatNumber(value) {
-    return value != null && Number.isFinite(Number(value)) ? Number(value).toLocaleString("zh-CN") : "待核";
+    const number = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
+    return Number.isFinite(number) ? number.toLocaleString("zh-CN") : "待核";
   }
 
   function formatValue(value, unit = "") {
@@ -48,7 +49,7 @@
       { label: "技术服务", value: catalog.technical_services ?? counts.services, route: "/knowledge/technical-services" },
       { label: "技术模块", value: catalog.technical_modules ?? counts.modules, route: "/knowledge/technical-modules" },
       { label: "技术措施", value: catalog.technical_measures ?? counts.measures, route: "/knowledge/technical-measures" },
-      { label: "安全工作", value: catalog.security_works || counts["security-works"], route: "/knowledge/work-items" },
+      { label: "安全工作", value: catalog.security_works ?? counts["security-works"], route: "/knowledge/work-items" },
       { label: "安全流程", value: catalog.security_processes ?? counts.processes, route: "/knowledge/processes" },
       {
         label: "应用系统 / 组件",
@@ -271,34 +272,68 @@
     </section>`;
   }
 
+  function renderKnowledgeHeader(summary, ready) {
+    const counts = summary.dictionaryCounts || {};
+    const capabilityMap = summary.capabilityMap || {};
+    const metrics = [
+      [capabilityMap.capabilities, "项 L2 能力", "/knowledge/capabilities"],
+      [capabilityMap.focuses ?? summary.totalFocuses, "个关注点", "/capability-mapping"],
+      [counts.services, "项技术服务", "/knowledge/technical-services"],
+      [counts.modules, "项模块", "/knowledge/technical-modules"],
+      [counts.measures, "项措施", "/knowledge/technical-measures"],
+    ];
+    return `<section class="r3-hero" aria-label="安全能力与技术服务">
+      <div class="r3-hero-left">
+        <h2>安全能力与技术服务</h2>
+        ${ready ? `<div class="r3-metrics">${metrics.map(([count, label, route]) => `
+          <button type="button" data-app-route="${route}"><strong>${formatNumber(count)}</strong><span>${label}</span></button>`).join("")}</div>`
+          : `<p role="status">${summary.unavailable
+            ? `知识统计读取失败，可继续浏览目录。<button type="button" data-runtime-state-retry="${esc(summary.unavailable)}">重试</button>`
+            : "正在读取知识统计…"}</p>`}
+        <div class="r3-actions">
+          <button type="button" data-app-route="/capability-mapping">查看能力映射 ${icon("right",14)}</button>
+          <button type="button" data-app-route="/knowledge/technical-services">技术服务清单</button>
+        </div>
+      </div>
+      <div class="r3-orbit">${components.DashboardOrbit?.render() || ""}</div>
+    </section>`;
+  }
+
   function renderKnowledge(summary) {
-    const ready = summary.dataState === "ready" && summary.dictionaryDataState === "ready" && summary.knowledgeSummary?.data_state === "ready";
+    const ready = !summary.unavailable && summary.dataState === "ready" && summary.dictionaryDataState === "ready" && summary.knowledgeSummary?.data_state === "ready";
     const groupCount = (id) => utils.list(components.AppShell?.manifest?.navigation?.find((item) => item.id === id)?.children)
       .filter((item) => item.type !== "placeholder-page").length;
+    const stages = summary.knowledgeSummary?.lifecycles || {};
     const domains = [
       ["/capability-mapping","layers","安全能力映射",ready ? `${formatNumber(summary.capabilityMap?.capabilities)} 项 L2 能力` : "", "查看能力、技术与管理支撑"],
       ["/environment-mapping","env","环境映射",ready ? `${formatNumber(summary.knowledgeSummary.environment?.information_environments)} 个环境` : "", "按环境分段定位对象"],
-      ["/development-security","dev","安全开发生命周期","LC-AP","核对开发阶段与安全活动"],
-      ["/data-security","db","数据生命周期安全","LC-DT","核对数据场景与分级策略"],
+      ["/development-security","dev","安全开发生命周期",ready ? `${formatNumber(stages.lc_ap_stages)} 个阶段` : "LC-AP","核对开发阶段与安全活动"],
+      ["/data-security","db","数据生命周期安全",ready ? `${formatNumber(stages.lc_dt_stages)} 个过程` : "LC-DT","核对数据场景与分级策略"],
       ["/guides","book","安全指南",`${groupCount("guides")} 份指南`,"阅读设计方法与建模语言"],
       ["/knowledge","dict","知识库字典",`${groupCount("knowledge")} 个目录`,"查看定义和适用范围"],
       ["/standards","shield","安全标准 / 框架",`${groupCount("standards")} 个入口`,"含安全框架与人力资源参考标准"],
       ["/search","search","全局搜索",/Mac|iPhone|iPad/.test(window.navigator?.platform || "") ? "⌘ K" : "Ctrl K","按名称、编码或关键词检索"],
     ];
-    return `<section class="dashboard-knowledge-panel dashboard-surface" aria-label="知识目录">
-      <header class="dashboard-section-heading"><h2>${icon("layersFill", 23)}知识目录</h2><small>${icon("db",16)}本地知识库</small></header>
-      <div class="dashboard-domains">${domains.map(([route, symbol, title, hint, detail]) => `
-        <button type="button" class="dashboard-domain" data-app-route="${route}" title="${detail}" aria-describedby="dashboard-help-${symbol}">
-          ${glyph(symbol,25)}<span class="dashboard-recent-copy"><strong>${title}</strong><small>${hint || detail}</small></span>
-          <span id="dashboard-help-${symbol}" class="sapd-visually-hidden">${detail}</span>${icon("right",14)}
-        </button>`).join("")}</div>
-      ${ready ? `<div class="dashboard-knowledge-stats" aria-label="知识库基础数量">${knowledgeStats(summary).map(renderKnowledgeStat).join("")}</div>
-        <details class="dashboard-stat-details"><summary>系统数据总览</summary>
+    return `<section class="dashboard-knowledge-panel" aria-label="知识目录">
+      ${renderKnowledgeHeader(summary, ready)}
+      <div class="r3-domain-panel">
+        <header class="dashboard-section-heading"><h2>知识目录</h2></header>
+        <div class="dashboard-domains">${domains.map(([route, symbol, title, hint, detail]) => `
+          <button type="button" class="dashboard-domain tile-${symbol}" data-app-route="${route}" title="${esc(detail)}" aria-describedby="dashboard-help-${symbol}">
+            <span class="r3-glyph-wrap">${glyph(symbol,25)}${icon("right",14)}</span>
+            <strong>${esc(title)}</strong><small>${esc(hint || detail)}</small>
+            <span id="dashboard-help-${symbol}" class="sapd-visually-hidden">${esc(detail)}</span>
+          </button>`).join("")}</div>
+      </div>
+      ${ready ? `<details class="dashboard-stat-details"><summary>系统数据总览</summary>
+        <div class="dashboard-surface">
+          <div class="dashboard-knowledge-stats" aria-label="知识库基础数量">${knowledgeStats(summary).map(renderKnowledgeStat).join("")}</div>
           <div class="dashboard-stat-mosaic-secondary" aria-label="全局导航数据">
             <div class="dashboard-navigation-stats">${secondaryNavigationStats(summary).map(renderNavigationStat).join("")}</div>
             ${insightBands(summary).map(renderInsightBand).join("")}
           </div>
-        </details>` : `<p role="status">${summary.unavailable ? `知识统计读取失败，可继续浏览目录。<button type="button" data-runtime-state-retry="${esc(summary.unavailable)}">重试</button>` : "正在读取知识统计…"}</p>`}
+        </div>
+      </details>` : ""}
     </section>`;
   }
 
@@ -363,7 +398,7 @@
   }
 
   function renderLayout(knowledge, workbench) {
-    return `<section class="dashboard-p2-layout">${workbench}${knowledge}${renderUsageGuide(usageGuideGroups().operational)}</section>`;
+    return `<section class="dashboard-p2-layout">${knowledge}${workbench}${renderUsageGuide(usageGuideGroups().operational)}</section>`;
   }
 
   function panels({ summary, issueSummary, issueDataState = "loading", maturitySummary = {}, selectedIssueGroup, projectOrder }) {
@@ -393,6 +428,7 @@
       if (previous.knowledge !== next.knowledge) knowledge.outerHTML = next.knowledge.trim();
       if (previous.workbench !== next.workbench) workbench.outerHTML = next.workbench.trim();
     }
+    components.DashboardOrbit?.bind(root);
     lastPanels.set(root, next);
   }
 

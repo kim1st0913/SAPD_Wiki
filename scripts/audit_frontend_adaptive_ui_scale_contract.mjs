@@ -23,7 +23,7 @@ assert.match(scaleCss, /\.app-shell\.app-shell-integrated\s*\{[\s\S]*?display:\s
 assert.match(scaleCss, /calc\(var\(--sapd-ui-logical-viewport-width\) - var\(--app-sidebar-width\)\)/, "main pane must use the compensated logical viewport");
 assert.doesNotMatch(scaleCss, /transform:\s*scale/, "fixed and sticky shell geometry must not use transform scaling");
 assert.match(scaleJs, /BASE_VIEWPORT_WIDTH\s*=\s*1920/, "1920px desktop baseline must remain 1:1");
-assert.match(scaleJs, /COMPACT_VIEWPORT_WIDTH\s*=\s*1180/, "compact layout must align with the shared shell breakpoint");
+assert.match(scaleJs, /COMPACT_VIEWPORT_WIDTH\s*=\s*1280/, "compact layout must align with the shared shell breakpoint");
 assert.match(scaleJs, /MIN_READABLE_SCALE\s*=\s*1/, "compact viewports must not shrink readable text below 1:1");
 assert.match(scaleJs, /MAX_SCALE\s*=\s*1\.6/, "extreme-width scale must stay capped");
 assert.match(scaleJs, /MIN_LOGICAL_HEIGHT\s*=\s*700/, "short wide viewports must preserve a usable logical height");
@@ -82,10 +82,11 @@ assert.equal(documentElement.dataset.sapdUiLayout, "compact", "restoring the tab
 const viewportMatrix = [
   { width: 390, height: 844, expectedScale: 1, expectedLayout: "compact" },
   { width: 1180, height: 820, expectedScale: 1, expectedLayout: "compact" },
-  { width: 1181, height: 820, expectedScale: 1, expectedLayout: "desktop" },
+  { width: 1181, height: 820, expectedScale: 1, expectedLayout: "compact" },
   { width: 2560, height: 800, expectedScale: 1.143, expectedLayout: "wide" },
   { width: 1024, height: 768, expectedScale: 1, expectedLayout: "compact" },
-  { width: 1280, height: 720, expectedScale: 1, expectedLayout: "desktop" },
+  { width: 1280, height: 720, expectedScale: 1, expectedLayout: "compact" },
+  { width: 1281, height: 720, expectedScale: 1, expectedLayout: "desktop" },
   { width: 1366, height: 768, expectedScale: 1, expectedLayout: "desktop" },
   { width: 1440, height: 900, expectedScale: 1, expectedLayout: "desktop" },
   { width: 1680, height: 1050, expectedScale: 1, expectedLayout: "desktop" },

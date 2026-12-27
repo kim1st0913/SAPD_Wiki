@@ -16,7 +16,7 @@
 
 | 状态 | 数量 |
 |---|---:|
-| 已定位，待补来源 | 1 |
+| 来源已确认，待修复数据库引用 | 1 |
 | 已修复 | 127 |
 | 业务接受 | 6 |
 | 已修复，后续可继续优化 | 1 |
@@ -238,7 +238,7 @@
 | OI-192 | 已关闭 | 成熟度评分工作台服务、评分定义与主动作契约未按截图落地 | 前端 / 成熟度评分 / 产品设计 / 防回归审计 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-191 | 已关闭 | 全局共享标题区视觉 token 偏离旧 DMG 基线 | 前端 / 共享 App Shell / 设计 / 审计 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-206 | 隔离验收通过，正式环境待验 | 岗位关联在三个导出视图回退为候选 | 字典 / 导出 / 人工裁定 | docs/06-implementation/open-issues.md |
-| OI-207 | 已定位，待补来源 | 安全技术措施缺少正式来源归属，整库发布预检被拦截 | 来源 / 审批 / 发布 | docs/06-implementation/open-issues.md |
+| OI-207 | 来源已确认，待修复数据库引用 | 26 项技术措施的数据库来源引用缺失，整库发布预检被拦截 | 来源 / 审批 / 发布 | docs/06-implementation/open-issues.md |
 | OI-205 | 隔离验收通过，正式环境待验 | 跨模块定位与证据回看可能落到错误分支 | shared runtime / 标准 / 环境 / 生命周期 | docs/06-implementation/open-issues.md |
 | OI-204 | 隔离验收通过，正式环境待验 | 草稿保护、批量结果与 Issue 回到原对象 | shared runtime / 用户状态 / 导航 | docs/06-implementation/open-issues.md |
 | OI-203 | 隔离验收通过，正式环境待验 | 重导可能覆盖人工裁定，阻断批次仍能批准 | ETL / 数据治理 / 审批与发布 | docs/06-implementation/open-issues.md |

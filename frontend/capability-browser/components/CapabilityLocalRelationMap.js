@@ -392,9 +392,9 @@
         <div class="matrix-section-head">
           <div>
             <h3>标准 / 框架映射</h3>
-            <p>当前关注点 -> 标准 / 框架 -> 条款 / 控制项</p>
+            <p>与当前关注点相关的标准条款和控制项</p>
           </div>
-          <span>${escape(summary || "0 控制项")}</span>
+          ${summary ? `<span>${escape(summary)}</span>` : ""}
         </div>
         <div class="relationship-matrix-scroll semantic-scroll">
           <table class="semantic-mapping-table standard-mapping-table">
@@ -478,7 +478,7 @@
   function childStatsLine(child = {}) {
     const structure = child.structure || {};
     const stats = child.stats || {};
-    if (child.type === "capability_focus") return "关注点";
+    if (child.type === "capability_focus") return "";
     if (child.type === "capability") return stats.focusCount ? `${stats.focusCount} 关注点` : "暂无关注点";
     return [
       structure.l2Count ? `${structure.l2Count} L2 能力` : "",
@@ -490,12 +490,12 @@
 
   function renderOverviewChildRow(child = {}) {
     const title = entityName(child, "未命名能力");
-    const statsLine = childStatsLine(child) || "暂无下级统计";
+    const statsLine = childStatsLine(child);
     return `
       <button type="button" class="capability-overview-row" data-capability-id="${escape(child.id || "")}">
         <span class="capability-overview-row-main">
-          <b>${escape([child.code, title].filter(Boolean).join(" "))}</b>
-          <span class="capability-overview-row-stats">${escape(statsLine)}</span>
+          ${child.code ? `<span class="r3-child-code">${escape(child.code)}</span>` : ""}<b>${escape(title)}</b>
+          ${statsLine ? `<span class="capability-overview-row-stats">${escape(statsLine)}</span>` : ""}
         </span>
       </button>
     `;
@@ -536,7 +536,7 @@
         label: "技术覆盖",
         value: technical.serviceCount || 0,
         unit: "安全技术服务",
-        meta: `${technical.technologyModuleCount || 0} 安全技术模块 / ${technical.measureCount || 0} 安全技术措施`,
+        meta: `${technical.technologyModuleCount || 0} 项模块 · ${technical.measureCount || 0} 项措施`,
       },
       {
         key: "management",
@@ -568,15 +568,13 @@
 
   function renderOverviewBrief(overview = {}) {
     const selected = overview.selected || {};
-    const selectedTitle = [selected.code, entityName(selected, "当前能力")].filter(Boolean).join(" ");
-    const selectedDefinition = text(selected.description).trim() || "暂无定义";
+    const selectedDefinition = text(selected.description).trim();
     const scopeLine = overviewMetricLine(overview) || "当前层级暂无结构统计";
     return `
       <section class="capability-overview-pane capability-overview-brief">
         <header class="capability-overview-brief-header">
           <div class="capability-overview-definition">
-            <strong>${escape(selectedTitle)}</strong>
-            <p>${escape(selectedDefinition)}</p>
+            ${selectedDefinition ? `<p>${escape(selectedDefinition)}</p>` : ""}
           </div>
         </header>
         <div class="capability-overview-brief-body">
@@ -597,24 +595,46 @@
     `;
   }
 
-  function renderOverviewHomePanel(overview = {}, panelClass = "overview-panel") {
+  function overviewServices(rows, focusId) {
+    if (!focusId) return [];
+    return list(rows)
+      .filter((row) => row?.focus?.id === focusId && row.status !== "ambiguous_service_mapping")
+      .flatMap((row) => list(row.services).map((item) => {
+        const link = item.navigationId && item.id === item.navigationId;
+        const tag = link ? "button" : "div";
+        const action = link
+          ? `type="button" data-shell-service-id="${escape(item.navigationId)}" data-capability-relation-focus-id="${escape(focusId)}" data-shell-scope-id="${escape(row.scope?.id || row.scope?.code || "")}"`
+          : "";
+        return `<${tag} ${action} class="r3-focus-service">
+          <span>${escape(row.scope?.title || "")}</span>
+          <strong>${escape(utils.codeTitleOf(item))}</strong>
+          ${link ? '<i aria-hidden="true">›</i>' : ""}
+        </${tag}>`;
+      }));
+  }
+
+  function renderOverviewHomePanel(overview, matrices, focusId) {
+    const isFocus = overview.selectedType === "capability_focus" || overview.levelLabel === "关注点";
     const children = list(overview.children);
+    const entries = isFocus
+      ? overviewServices(matrices.technicalMappingRows, overview.selected?.id === focusId ? focusId : null)
+      : children.map(renderOverviewChildRow);
     const isL2 = overview.selectedType === "capability" || overview.levelLabel === "L2 能力";
-    const childTitle = isL2 ? "关注点入口" : "下级能力入口";
-    const emptyText = isL2 ? "暂无关注点" : "暂无下级能力";
+    const childTitle = isFocus ? "关联技术服务" : isL2 ? "关注点" : "下级能力";
+    const emptyText = isFocus ? "暂无可展示的服务" : isL2 ? "暂无关注点" : "暂无下级能力";
     const showSlidingScale = shouldRenderSlidingScaleReference(overview, children);
     const rowListClass = `capability-overview-row-list${showSlidingScale ? " is-five-up" : ""}`;
     return `
-      <div id="capability-relation-panel-overview" class="preview-tab-panel ${escape(panelClass)}" role="tabpanel" aria-labelledby="capability-relation-tab-label-overview">
+      <div id="capability-relation-panel-overview" class="preview-tab-panel overview-panel" role="tabpanel" aria-labelledby="capability-relation-tab-label-overview">
         <section class="capability-overview-shell capability-overview-summary-shell">
           ${renderOverviewBrief(overview)}
           <div class="capability-overview-summary-grid">
-            <section class="capability-overview-pane capability-overview-children-pane${showSlidingScale ? " has-sliding-scale" : ""}">
+            <section class="capability-overview-pane capability-overview-children-pane${showSlidingScale ? " has-sliding-scale" : ""}${isL2 ? " r3-focus-list" : ""}">
               <header>
                 <strong>${escape(childTitle)}</strong>
               </header>
-              <div class="${escape(rowListClass)}">
-                ${children.length ? children.map(renderOverviewChildRow).join("") : `<div class="capability-overview-empty">${escape(emptyText)}</div>`}
+              <div class="${isFocus ? "r3-focus-services" : escape(rowListClass)}">
+                ${entries.length ? entries.join("") : `<div class="capability-overview-empty">${escape(emptyText)}</div>`}
               </div>
               ${showSlidingScale ? renderSlidingScaleReference() : ""}
             </section>
@@ -894,13 +914,13 @@
         emptyBody: "",
         mode: "standard",
         title: "标准 / 框架映射",
-        description: "当前关注点 -> 标准 / 框架 -> 条款 / 控制项",
+        description: "与当前关注点相关的标准条款和控制项",
         summary: "0 控制项",
       });
     }
     return `
       <section class="preview-view-graph">
-        <header><h3>标准 / 框架映射</h3><span>当前关注点 -> 标准 / 框架 -> 条款 / 控制项</span></header>
+        <header><h3>标准 / 框架映射</h3><span>与当前关注点相关的标准条款和控制项</span></header>
         <div class="preview-service-grid">
           ${standards.map((item) => `<article class="preview-service-node"><strong>${escape(entityName(item))}</strong><small>${escape(entityCode(item) || "标准 / 框架")}</small></article>`).join("")}
         </div>
@@ -908,61 +928,27 @@
     `;
   }
 
-  function renderTechnicalEmpty(map = {}) {
-    return `
-      <section class="semantic-panel technical-mapping-section">
-        <div class="matrix-section-head">
-          <div>
-            <h3>技术视角映射矩阵</h3>
-            <p>当前关注点 -> 作用域 -> 安全技术服务 -> 安全技术模块/措施</p>
-          </div>
-          <span>0 服务</span>
-        </div>
-        <div class="relationship-matrix-scroll semantic-scroll">
-          <table class="semantic-mapping-table">
-            <thead>
-              <tr>
-                <th>${escape(display.label?.("scope_type", "作用域") || "作用域")}</th>
-                <th>${escape(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
-                <th>${escape(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr class="semantic-empty-row">
-                <td colspan="3"><div class="reference-empty">暂无作用域对应安全技术服务</div></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    `;
-  }
-
   function renderOriginalTechnicalMatrix(rows = [], summary = "") {
     if (!components.FocusScopeServiceMatrix?.render) {
-      return `<section class="preview-matrix-panel"><div class="preview-table-empty"><strong>技术视角映射矩阵未加载</strong><span>原矩阵组件 FocusScopeServiceMatrix 当前不可用。</span></div></section>`;
+      return `<section class="preview-matrix-panel"><div class="preview-table-empty"><strong>技术视角映射矩阵未加载</strong><span>请稍后重试。</span></div></section>`;
     }
     return components.FocusScopeServiceMatrix.render({ rows, summary });
   }
 
   function renderOriginalManagementMatrix(rows = [], summary = "") {
     if (!components.FocusManagementMapping?.render) {
-      return `<section class="preview-matrix-panel"><div class="preview-table-empty"><strong>管理视角映射矩阵未加载</strong><span>原矩阵组件 FocusManagementMapping 当前不可用。</span></div></section>`;
+      return `<section class="preview-matrix-panel"><div class="preview-table-empty"><strong>管理视角映射矩阵未加载</strong><span>请稍后重试。</span></div></section>`;
     }
     return components.FocusManagementMapping.render({ rows, summary });
   }
 
-  function renderViewPanel(map, focusOverview, mode, matrices = {}) {
+  function renderViewPanel(map, focusOverview, mode, matrices = {}, overview = {}) {
+    const current = overview.selectedType === "capability_focus" && overview.selected?.id === map.focus.id ? overview.stats : null;
+    const functionCount = current?.managementSummary?.securityFunctionCount;
+    const controlCount = current?.standardSummary?.controlCount;
     const stats = relationshipStats(map);
     if (mode === "technical") {
       const technicalRows = visibleTechnicalMappingRows(matrices.technicalMappingRows);
-      if (!technicalRows.length) {
-        return `
-          <div id="capability-relation-panel-technical" class="preview-tab-panel technical-panel original-matrix-panel" role="tabpanel" aria-labelledby="capability-relation-tab-label-technical">
-            ${renderTechnicalEmpty(map)}
-          </div>
-        `;
-      }
       return `
         <div id="capability-relation-panel-technical" class="preview-tab-panel technical-panel original-matrix-panel" role="tabpanel" aria-labelledby="capability-relation-tab-label-technical">
           ${renderOriginalTechnicalMatrix(technicalRows, countLabel(confirmedTechnicalServiceCount(technicalRows), "服务"))}
@@ -973,7 +959,7 @@
     if (mode === "management") {
       return `
         <div id="capability-relation-panel-management" class="preview-tab-panel management-panel original-matrix-panel" role="tabpanel" aria-labelledby="capability-relation-tab-label-management">
-          ${renderOriginalManagementMatrix(matrices.managementMappingRows, countLabel(stats.functions, "职能"))}
+          ${renderOriginalManagementMatrix(matrices.managementMappingRows, Number.isInteger(functionCount) ? countLabel(functionCount, "项职能") : "")}
         </div>
       `;
     }
@@ -982,7 +968,7 @@
       const rows = standardTableRows(map);
       return `
         <div id="capability-relation-panel-standard" class="preview-tab-panel standard-panel original-matrix-panel" role="tabpanel" aria-labelledby="capability-relation-tab-label-standard">
-          ${renderStandardMappingMatrix(rows, rows.length ? countLabel(stats.standardStatus, "控制项") : "0 控制项")}
+          ${renderStandardMappingMatrix(rows, Number.isInteger(controlCount) ? countLabel(controlCount, "个控制项") : "")}
         </div>
       `;
     }
@@ -1038,7 +1024,7 @@
       return `
         <div id="capability-relation-panel-summary" class="preview-tab-panel ${escape(panelClass)}" role="tabpanel" aria-labelledby="capability-relation-tab-label-summary">
           <section class="local-relation-network-graph">
-            <div class="preview-table-empty"><strong>本地关联网络图未加载</strong><span>LocalRelationNetworkGraph 或 relationGraphModel 当前不可用。</span></div>
+            <div class="preview-table-empty"><strong>本地关联网络图未加载</strong><span>请稍后重试。</span></div>
           </section>
         </div>
       `;
@@ -1100,12 +1086,12 @@
     };
     const activePanel =
       activeTab === "overview"
-        ? renderOverviewHomePanel(capabilityOverview)
+        ? renderOverviewHomePanel(capabilityOverview, matrices, map.focus.id)
         : activeTab === "summary"
           ? renderSummaryPanel(map, focusOverview, matrices)
           : condensedDetail
             ? renderCondensedDetailPanel(capabilityOverview, activeTab)
-            : renderViewPanel(map, focusOverview, activeTab, matrices);
+            : renderViewPanel(map, focusOverview, activeTab, matrices, capabilityOverview);
     const panels = availableTabs
       .map((tab) =>
         tab === activeTab

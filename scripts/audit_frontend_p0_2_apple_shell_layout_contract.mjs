@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { frontendIndexAsset } from "./search_entry_scripts.mjs";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const DEFAULT_BASE_URL = "http://127.0.0.1:5173";
 const FOUNDATION_MARKER = "/* P0-2 Apple Shell shared layout foundation */";
 
@@ -35,22 +34,43 @@ async function fetchText(baseUrl, pathname) {
   return response.text();
 }
 
-function validateMetrics(contract, foundation, index, shell) {
+function validateMetrics(contract, foundation, index, shell, nativeShell, inspection) {
   const viewport = contract.viewport_case;
+  const fallback = viewport.fallback;
   const mainHeight = viewport.height - viewport.topbar_height - viewport.page_header_height;
   assert(mainHeight >= viewport.minimum_main_height, `main height ${mainHeight}px is below ${viewport.minimum_main_height}px`);
-  assertToken(foundation, "--topbar-height", viewport.foundation_topbar_height);
+  assertToken(foundation, "--topbar-height", fallback.foundation_topbar_height);
   const adaptive = index.indexOf("./adaptive-ui-scale.css");
   const icons = index.indexOf("./components/ShellIcons.js");
-  assert(adaptive > 0 && index.indexOf("./apple-shell.css") > adaptive, "active shell stylesheet must follow adaptive scale");
+  const legacy = index.indexOf("./apple-shell.css");
+  assert(adaptive > 0 && legacy > adaptive && index.indexOf("./native-shell.css") > legacy,
+    "R3.1 shell must follow adaptive scale and the Apple Shell foundation");
   assert(icons > 0 && index.indexOf("./components/AppShell.js") > icons, "shell icons must load before navigation");
   const integrated = shell.match(/#app\.app-shell-integrated\s*\{[^}]*\}/)?.[0] || "";
   const dashboard = shell.match(/#app\[data-shell-route="\/"\]\s*\{[^}]*\}/)?.[0] || "";
-  assertToken(integrated, "--topbar-height", viewport.topbar_height);
-  assertToken(integrated, "--page-header-height", viewport.page_header_height);
-  assertToken(dashboard, "--page-header-height", viewport.dashboard_header_height);
+  assertToken(integrated, "--topbar-height", fallback.topbar_height);
+  assertToken(integrated, "--page-header-height", fallback.page_header_height);
+  assertToken(dashboard, "--page-header-height", fallback.dashboard_header_height);
+  const active = nativeShell.match(/#app\.app-shell-integrated\s*\{[^}]*\}/)?.[0] || "";
+  assertToken(active, "--topbar-height", viewport.topbar_height);
+  assertToken(active, "--page-header-height", viewport.page_header_height);
+  assertToken(active, "--shell-type-title", viewport.title_size);
+  assertToken(active, "--shell-radius", viewport.shell_radius);
+  const short = viewport.short_layout;
+  const compact = nativeShell.replace(/\s+/g, "").split(
+    `@media(max-height:${short.max_height}px)and(min-width:${short.min_width}px)`
+  )[1]?.split("}")[0] || "";
+  assertToken(compact, "--topbar-height", short.topbar_height);
+  assertToken(compact, "--page-header-height", short.page_header_height);
+
+  // The existing overlay state controls dismissal. R3.1 changes its placement.
+  const split = contract.auxiliary_contract.maintenance_inspector.split_min_width;
+  const [wide, narrow] = inspection.replace(/\s+/g, "").split(`@media(max-width:${split - 1}px)`);
+  const inspector = /#sourceDetailPane\[data-shell-open="true"\]\{([^}]+)\}/;
+  assert(wide.match(inspector)?.[1].includes("grid-area:1/2"), "wide inspector must sit next to the catalogue");
+  assert(narrow?.match(inspector)?.[1].includes("grid-area:2/1"), "narrow inspector must sit below local search");
   assert(/#app \.app-main\s*\{[^}]*grid-template-rows:\s*var\(--topbar-height\) auto minmax\(0,\s*1fr\)/.test(shell), "integrated shell must reserve the active topbar and let the header size itself");
-  assertToken(foundation, "--page-header-height", viewport.page_header_height);
+  assertToken(foundation, "--page-header-height", fallback.page_header_height);
   assertToken(foundation, "--sapd-shell-main-min-height", viewport.minimum_main_height);
   assert(/\.app-shell\.app-shell-integrated\s*\{[\s\S]*?--topbar-height:\s*56px;[\s\S]*?--page-header-height:\s*96px;[\s\S]*?\}/.test(foundation), "shell-local metric override missing");
   assert(foundation.includes("grid-template-rows: var(--topbar-height) var(--page-header-height) minmax(0, 1fr);"), "app-main row contract missing");
@@ -109,6 +129,7 @@ function validateAuxiliaryContract(contract, sources, foundation) {
 function validateDirectoryContract(contract, sources, directoryCss) {
   const directory = contract.directory_contract;
   assert(directory.shared_class === "shell-directory-pane", "shared directory class changed");
+  assert(sources.appShell.includes(`defaultWidth: ${directory.default_width},`), "R3.1 directory default width changed");
   assert(directory.contour_owner === "outer-pane-only", "directory contour owner must remain the outer pane");
   assert(directory.surface_radius === contract.visual_tokens.radii.surface, "directory surface radius must reuse the Apple Shell surface token");
   assert(directory.body_border === 0 && directory.body_radius === 0, "directory scroll body must remain borderless and square");
@@ -235,8 +256,9 @@ async function main() {
   const foundation = css.slice(markerIndex);
   const sources = { appShell, app, index, css, maturity, maturityCss, environmentLocal, statVibrancy };
 
-  const shell = await read("frontend/capability-browser/apple-shell.css");
-  const mainHeight = validateMetrics(contract, foundation, index, shell);
+  const shellFiles = ["apple-shell.css", "native-shell.css", "native-inspection.css"];
+  const layers = await Promise.all(shellFiles.map(file => read(`frontend/capability-browser/${file}`)));
+  const mainHeight = validateMetrics(contract, foundation, index, ...layers);
   validateTopbarOperationContract(sources, foundation);
   validateTitleContract(contract, sources);
   validateNavigationContract(contract, appShell);
@@ -262,8 +284,14 @@ async function main() {
   assert(runtimeIndex.includes('id="contentDetailPane"'), "runtime index is not serving the P0-2 auxiliary target");
   assert(runtimeAppShell.includes("syncNavigationGroups"), "runtime AppShell is not serving P0-2 navigation");
   assert(runtimeCss.includes(FOUNDATION_MARKER), "runtime CSS is not serving the P0-2 foundation");
-  const runtimeShell = await fetchText(baseUrl, "/apple-shell.css");
-  validateMetrics(contract, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)), runtimeIndex, runtimeShell);
+  const runtimeLayers = await Promise.all(shellFiles.map(async (file, i) => {
+    const asset = frontendIndexAsset(runtimeIndex, file);
+    assert(asset === frontendIndexAsset(index, file), `${file} cache key differs from the workspace`);
+    const css = await fetchText(baseUrl, "/" + asset);
+    assert(css === layers[i], `${file} content differs from the workspace`);
+    return css;
+  }));
+  validateMetrics(contract, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)), runtimeIndex, ...runtimeLayers);
   assert(runtimeIndex.includes("shared-directory-shell.css?v=shared-directory-frame-20260720-1"), "runtime index is not loading the shared directory shell");
   validateTopbarOperationContract({ appShell: runtimeAppShell, app: runtimeApp }, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)));
   validatePageHeaderRhythmContract(contract, runtimeCss.slice(runtimeCss.lastIndexOf(FOUNDATION_MARKER)));
@@ -281,6 +309,8 @@ async function main() {
       width: contract.viewport_case.width,
       height: contract.viewport_case.height,
       mainHeight,
+      topbarHeight: contract.viewport_case.topbar_height,
+      pageHeaderHeight: contract.viewport_case.page_header_height,
       minimum: contract.viewport_case.minimum_main_height,
     },
     title: { pageH1: 1, competingBrandH1: 0 },

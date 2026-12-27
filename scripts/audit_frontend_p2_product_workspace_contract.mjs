@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { frontendIndexAsset } from "./search_entry_scripts.mjs";
 
@@ -25,8 +26,119 @@ function functionSlice(source, startName, endName) {
   return start >= 0 ? source.slice(start, end >= 0 ? end : undefined) : "";
 }
 
-function capabilityDirectoryActions(source) {
-  return [...source.matchAll(/data-capability-directory-action="([^"]+)"/g)].map((match) => match[1]);
+// Render a real hierarchy. Ancestors retained to explain a hit must not become hits.
+function checkDirectory(shell, source, policy, issues) {
+  const context = vm.createContext({ window: { innerWidth: 1440 }, innerWidth: 1440 });
+  for (const script of [shell, read("frontend/capability-browser/viewModels.js"), source]) {
+    vm.runInContext(script, context);
+  }
+  const directory = context.window.sapdComponents.CapabilityDirectoryMaintenanceTable;
+  const capabilityTree = { categories: [{
+    id: "category", code: "T", title: "技术", domains: [{
+      id: "domain", code: "T-AS", title: "基础架构", capabilities: [{
+        id: "capability", code: "T-AS.AD", title: "架构", focuses: [
+          { id: "one", code: "T-AS.AD-01", title: "架构管控" },
+          { id: "two", code: "T-AS.AD-02", title: "冗余设计", source_file: "DO_NOT_DISPLAY" },
+          { id: "three", code: "T-AS.AD-03", title: "可恢复性" },
+        ],
+      }],
+    }],
+  }] };
+  for (const [search, expected] of [["T-AS.AD-02", ["two"]], ["冗余设计", ["two"]],
+    ["T-AS.AD", ["capability", "one", "two", "three"]], ["不存在的条目", []]]) {
+    const model = context.window.sapdViewModels.buildMaintenanceWorkspaceViewModel({
+      capabilityTree, section: "capability-directory", search,
+    });
+    const ids = [];
+    function collect(row) {
+      if (row.directMatch) ids.push(row.id);
+      (row.domains || row.capabilities || row.focuses || []).forEach(collect);
+    }
+    model.capabilityGroups.forEach(collect);
+    assert(JSON.stringify(ids) === JSON.stringify(expected), "目录命中对象不一致 " + search, issues);
+    const rows = directory.render({ ...model, search, selectedId: null });
+    assert(!rows.includes("DO_NOT_DISPLAY"), "目录存在非业务字段", issues);
+    if (expected.length === 1) {
+      assert(includesAll(rows, ["category", "domain", "capability", 'data-capability-directory-target-id="two"']) &&
+        !rows.includes('data-capability-directory-target-id="one"'), "精确查找缺失祖先路径或夹带邻项", issues);
+      const toolbar = directory.renderToolbar();
+      const depths = [...toolbar.matchAll(/<option[^>]*value="([^"]+)"/g)].map(match => match[1]);
+      assert(JSON.stringify(depths) === JSON.stringify(policy?.depthOptions) && toolbar.includes("切换能力目录"),
+        "目录层级选项或切换入口不完整", issues);
+    }
+  }
+}
+
+// Exercise the shipped scripts in entry order. The optional orbit API must
+// actually be present at mount time and bind just once across summary refreshes.
+function checkDashboardOrbit(shell, workspace, issues) {
+  const context = vm.createContext({
+    window: {}, document: { addEventListener() {} },
+    MouseEvent: class { constructor(type, options) { this.type = type; this.bubbles = options.bubbles; } },
+  });
+  for (const source of [shell, workspace, read("frontend/capability-browser/native-orbit.js")]) {
+    vm.runInContext(source, context);
+  }
+  const { AppShell, P2ProductWorkspace } = context.window.sapdComponents;
+  const keys = [];
+  const root = {
+    querySelector: () => null,
+    addEventListener(type, listener) { if (type === "keydown") keys.push(listener); },
+  };
+  P2ProductWorkspace.mount(root, { summary: {} });
+  P2ProductWorkspace.mount(root, { summary: { unavailable: "dashboardKnowledgeSummary" } });
+  const nodes = [...root.innerHTML.matchAll(/<g [^>]*data-app-route="([^"]+)"[^>]*>/g)];
+  const targets = new Set(nodes.map(([, route]) => route));
+  for (const route of ["/capability-mapping", "/environment-mapping", "/development-security", "/standards"]) {
+    assert(targets.has(route) && AppShell.getRouteTarget(route).route === route, `知识导航缺少可用路由 ${route}`, issues);
+  }
+  for (const [tag, route] of nodes) {
+    assert(includesAll(tag, ['role="button"', 'tabindex="0"']) && /aria-label="[^"]+"/.test(tag),
+      `知识导航缺少键盘或读屏入口 ${route}`, issues);
+  }
+  const clicks = [];
+  const button = { dispatchEvent: event => clicks.push(event) };
+  const target = { closest: selector => selector.includes(".r3-orbit") ? button : null };
+  for (const listener of keys) {
+    for (const [key, repeat] of [["Enter", false], [" ", false], ["Enter", true], ["Tab", false]]) {
+      listener({ key, repeat, target, preventDefault() {} });
+    }
+  }
+  assert(keys.length === 1 && clicks.length === 2 && clicks.every(e => e.type === "click" && e.bubbles),
+    "星盘刷新后，回车与空格应各触发一次可冒泡的导航操作", issues);
+}
+
+// Use the production renderer and storage key. An explicit empty list means
+// the user closed every group. A deep link must still reveal its own row.
+function checkServiceGroups(appShell, services, issues) {
+  let saved = {};
+  const context = vm.createContext({
+    document: { addEventListener() {} },
+    window: {
+      addEventListener() {}, requestAnimationFrame() {},
+      localStorage: { getItem: key => key === "sapd:technical-service-maintenance-table:v5" ? JSON.stringify(saved) : null },
+    },
+  });
+  vm.runInContext(appShell, context);
+  vm.runInContext(services, context);
+  const rows = ["a", "b"].map(id => ({ id, title: id, code: id, serviceLabel: id }));
+  const scopeGroups = rows.map(row => ({ id: row.id, label: row.title, rows: [row] }));
+  const render = context.window.sapdComponents.TechnicalServiceMaintenanceTable.render;
+  function check(state, selectedId, expected, label) {
+    saved = state;
+    const html = render({ rows, scopeGroups, selectedId });
+    const expanded = [...html.matchAll(/class="standard-group-toggle"[^>]*aria-expanded="(true|false)"/g)]
+      .map(match => match[1] === "true");
+    const visible = [...html.matchAll(/<tr [^>]*data-maintenance-id="[^"]+"[^>]*>/g)]
+      .map(match => !/\shidden\b/.test(match[0]));
+    assert([expanded, visible].every(result => JSON.stringify(result) === JSON.stringify(expected)),
+      `安全技术服务分组展开状态与可见行不一致（${label}）`, issues);
+  }
+  check({}, "", [true, false], "首次进入");
+  check({ expandedGroups: [] }, "", [false, false], "手工全部收起");
+  check({ expandedGroups: ["technical-service-scope-1-b"] }, "", [false, true], "恢复已保存分组");
+  check({ expandedGroups: [] }, "b", [false, true], "跨页定位");
+  check({}, "unknown", [false, false], "找不到指定服务时不回落到第一组");
 }
 
 async function fetchText(baseUrl, relativePath) {
@@ -65,7 +177,7 @@ async function main() {
   const overviewSource = functionSlice(appSource, "renderOverview", "workbenchRouteType");
   const directoryRenderStart = directorySource.indexOf("function render({");
   const directoryRenderSource = directoryRenderStart >= 0 ? directorySource.slice(directoryRenderStart) : "";
-  const directoryActions = capabilityDirectoryActions(directoryRenderSource);
+  checkDirectory(appShellSource, directorySource, config.p2_2.capabilityDirectory, issues);
 
   assert(routePackagesSource.includes('return ["analyticsSummary", "maintenanceIndex", "dashboardKnowledgeSummary"]'), "P2-1 总览未使用三个轻量权威摘要", issues);
   assert(includesAll(overviewSource, ["P2ProductWorkspace", "workbenchIssueSummary", "selectedIssueGroup", "loadDashboardProjects()", "projectOrder", "dashboardSummaries"]), "P2-1 工作台与知识库概览组件接入不完整", issues);
@@ -92,7 +204,10 @@ async function main() {
   assert(excludesAll(workspaceSource, ["生成本机安全连接证书", "本机批准授权"]), "快速开始仍引导使用退役的 MCP 证书或授权流程", issues);
   assert(excludesAll(workspaceSource, ["知识库概况", "知识库与指南说明", "KNOWLEDGE GUIDE", "dashboard-dictionary-summary"]), "P2-1 首页仍保留知识概况或独立导航统计表", issues);
   assert(!workspaceSource.includes("选择知识域 → 展开目录") && !workspaceSource.includes("打开安全指南 → 选择主题"), "P2-1 知识库与指南静态说明仍保留重复流程解释", issues);
-  assert(workspaceSource.includes('${workbench}${knowledge}${renderUsageGuide(usageGuideGroups().operational)}'), "首页应依次呈现工作区、目录与快速开始", issues);
+  assert(workspaceSource.includes('${knowledge}${workbench}${renderUsageGuide(usageGuideGroups().operational)}') &&
+    config.p2_1.dashboardComposition.layers[0] === "knowledge-header-and-orbit",
+    "首页应先展示知识概览和目录，再展示工作区与快速开始", issues);
+  checkDashboardOrbit(appShellSource, workspaceSource, issues);
   assert(includesAll(cssSource, [".dashboard-p2-action-grid", "grid-template-columns: repeat(2,minmax(0,1fr))", ".dashboard-usage-guide", ".dashboard-usage-guide-list", ".dashboard-usage-guide-copy", ".dashboard-usage-guide-action", ".dashboard-usage-guide-item", ".dashboard-stat-mosaic-secondary", ".dashboard-navigation-stats", ".dashboard-domain", ".dashboard-status-groups", "@media (max-width: 720px)", "font-size: 13px"]), "首页业务目录、双列工作区、统计和窄屏布局不完整", issues);
   assert(config.p2_1?.knowledgeLayout?.pattern === "eight-domain-links-with-statistics" && config.p2_1?.knowledgeLayout?.globalNavigationData === "folded-below-key-counts" && config.p2_1?.knowledgeLayout?.crossGrainAggregation === "forbidden", "导航入口与各类统计对象的口径未分离", issues);
   assert(includesAll(workspaceSource, ["成熟度评估", "Issue 办理", "dashboard-status-groups", "dashboard-summary-line", "dashboard-order", "最近更新", "进行中", "状态待核", "dashboard-stat-details", "dashboard-projects", "dashboard-issues", "shell-workplace", "最近访问"]) && includesAll(appSource, ["继续核对", "resumeShellVisit", "workbenchRecentIssueRows"]), "独立工作流、快捷继续或分组摘要不完整", issues);
@@ -104,13 +219,13 @@ async function main() {
   assert(!/\.dashboard-knowledge-stat\[data-dashboard-stat=[^}]+grid-(?:column|row):\s*span/s.test(cssSource), "P2-1 核心统计仍存在跨列或跨行布局，无法保持宽屏单排", issues);
   assert(!cssSource.includes("dashboard-workbench-overview"), "P2-1 混合工作进度样式仍残留", issues);
 
-  assert(includesAll(directoryRenderSource, ['revealSelection = false', 'data-capability-directory-action="expand-all"', 'data-capability-directory-action="collapse-l0"']), "P2-2 能力目录默认收起或操作不完整", issues);
-  assert(JSON.stringify(directoryActions) === JSON.stringify(["expand-all", "collapse-l0"]), `P2-2 能力目录工具栏必须且只能保留两个动作，实际为 ${directoryActions.join(",") || "空"}`, issues);
-  assert(excludesAll(`${directorySource}\n${appSource}`, ["locate-recent", "capabilityDirectoryRecent", "rememberCapabilityDirectorySelection", "locateRecentCapabilityDirectorySelection", "定位最近", "目录层级", "默认全部收起"]), "P2-2 工具栏说明、最近定位控件或无用状态仍残留", issues);
-  assert(includesAll(directorySource, ["hasSearchMatchBelowCapability", "hasSearchMatchBelowDomain", "hasSearchMatchBelowCategory"]), "P2-2 能力目录搜索祖先路径契约未固化", issues);
-  assert(!directorySource.includes("Boolean(utils.text(search).trim())"), "P2-2 能力搜索仍触发全目录展开", issues);
-  assert(includesAll(serviceSource, ['technical-service-maintenance-table:v5', "const expanded = expandAll || expandedGroups.has(id)"]), "P2-2 安全技术服务未默认收起", issues);
-  assert(!serviceSource.includes("!hasSavedExpandedGroups") && !serviceSource.includes("groupHasSelectedService"), "P2-2 安全技术服务仍由旧状态或选中项自动展开", issues);
+  assert(includesAll(appSource, ["prepareReturn", "revealHit", "renderToolbar", "DirectoryWorkspace"]) &&
+    includesAll(directorySource, ["directMatch", "data-r4-index", "aria-selected", "r4-scroll"]),
+    "P2-2 分层目录未接入查找、选择与返回", issues);
+  assert(excludesAll(directorySource, ["locate-recent", "定位最近", "data-capability-directory-action"]),
+    "P2-2 保留了过期的定位或展开按钮", issues);
+  assert(config.p2_2.technicalServices?.initial === "first-group-only", "缺少技术服务首次展开规则", issues);
+  checkServiceGroups(appShellSource, serviceSource, issues);
   assert(!moduleSource.includes("hasSelected(") && includesAll(moduleSource, ["const categoryExpanded = expandAll", "const systemExpanded = expandAll"]), "P2-2 安全技术模块未默认收起", issues);
   assert(!functionSource.includes("hasSelected(") && includesAll(functionSource, ["const layerExpanded = expandAll", "const groupExpanded = expandAll"]), "P2-2 工作职能未默认收起", issues);
   assert(!roleSource.includes("hasSelected(") && roleSource.includes("const expanded = expandAll"), "P2-2 岗位 / 职能参考未默认收起", issues);
@@ -122,7 +237,10 @@ async function main() {
   assert(appSource.includes("density=p2-3-guide-density-20260716-2"), "P2-3 指南 iframe 缓存版本未更新", issues);
   assert(includesAll(cssSource, ["grid-template-columns: 244px minmax(0, 1fr)", "min-height: 44px", "font-size: 14px"]), "P2-3 指南目录宽度或可读性未放大", issues);
   const assets = ["app.js", "components/AppShell.js", "components/CapabilityDirectoryMaintenanceTable.js",
-    "components/P2ProductWorkspace.js", "components/MaturityAssessmentWorkbench.js", "p2-product-workspace.css"];
+    "components/P2ProductWorkspace.js", "components/MaturityAssessmentWorkbench.js", "p2-product-workspace.css",
+    "native-orbit.js", "native-workspace.css", "native-inspection.css", "native-assessment.css",
+    "native-directory.css", "native-tables.css", "native-catalog.css", "native-groups.css", "native-reference.css",
+    "components/DirectoryWorkspace.js", "components/DirectoryTables.js", "components/DirectoryGroups.js", "components/ReferenceTables.js"];
   const indexed = assets.map((asset) => frontendIndexAsset(indexSource, asset));
 
   const forbiddenFields = ["raw_value", "source_file", "import_id", "source_id", "source_ref", "source_label", "generated_at", "metadata", "intermediate"];
@@ -134,16 +252,19 @@ async function main() {
       const liveIndex = await fetchText(baseUrl, "index.html");
       const paths = assets.map((path) => frontendIndexAsset(liveIndex, path));
       assert(paths.every((path, i) => path === indexed[i]), "当前网页的工作台资源版本不匹配", issues);
-      const [liveApp, liveAppShell, liveDirectory, liveWorkspace, liveMaturity, liveCss, liveGuide, liveSummary] = await Promise.all([
-        ...paths.map((path) => fetchText(baseUrl, path)),
+      const [liveAssets, liveGuide, liveSummary] = await Promise.all([
+        Promise.all(paths.map((path) => fetchText(baseUrl, path))),
         fetchText(baseUrl, "assets/guides/maturity-model-usage.html?embed=1&density=p2-3-guide-density-20260716-2"),
         fetchJson(baseUrl, "api/v1/dashboard/knowledge-summary"),
       ]);
+      const [liveApp, liveAppShell, liveDirectory, liveWorkspace, liveMaturity, liveCss] = liveAssets;
       const summary = liveSummary?.data || liveSummary;
-      assert(liveApp === appSource && liveWorkspace === workspaceSource && liveCss === cssSource, "网页没有加载本次验收的首页代码", issues);
+      for (const [i, asset] of assets.entries()) {
+        assert(liveAssets[i] === read(`frontend/capability-browser/${asset}`), `网页资源与工作区不一致，${asset}`, issues);
+      }
       assert(liveApp.includes("dashboardKnowledgeSummary") && liveApp.includes("loadDashboardProjects()") && liveApp.includes("dashboardSnapshot?.(3)") && liveApp.includes("p2-3-guide-density-20260716-2") && !liveApp.includes("capabilityDirectoryRecent"), "5173 app 未接入 P2 V7", issues);
       assert(liveAppShell.includes('title: "工作概览"') && liveAppShell.includes("shellResume") && liveAppShell.includes("shellHistoryBack") && liveAppShell.includes("hideTypeLabel: true"), "5173 AppShell 未加载全局导航标题契约", issues);
-      assert(JSON.stringify(capabilityDirectoryActions(liveDirectory)) === JSON.stringify(["expand-all", "collapse-l0"]) && excludesAll(liveDirectory, ["定位最近", "目录层级", "默认全部收起"]), "5173 能力目录工具栏不是无外框双动作", issues);
+      assert(includesAll(liveDirectory, ["renderToolbar", "revealHit", "prepareReturn"]), "网页缺少目录控制或定位入口", issues);
       assert(liveWorkspace.includes("recentIssues.slice(0, 3)") && liveWorkspace.includes("projects.slice(0, 3)") && liveWorkspace.includes("Issue 办理") && !liveWorkspace.includes("dashboard-workbench-overview") && liveWorkspace.includes("dashboard-status-groups") && liveWorkspace.includes("dashboard-order") && liveWorkspace.includes("知识目录") && liveWorkspace.includes("全局导航数据") && liveWorkspace.includes("快速开始") && !liveWorkspace.includes("知识库与指南说明") && liveWorkspace.includes("复制本机 HTTP 地址") && !liveWorkspace.includes("生成本机安全连接证书") && liveWorkspace.includes("dashboard-stat-mosaic-secondary"), "5173 首页缺少系统统计、待办工作、快速开始或本机连接步骤", issues);
       assert(liveMaturity.includes("function dashboardSnapshot(limit = 3)") && liveMaturity.includes("statisticsReadyForDisplay(detail)") && liveMaturity.includes("resultReadyCount"), "5173 成熟度项目摘要不是正式统计口径", issues);
       assert(!liveCss.includes("dashboard-workbench-overview") && liveCss.includes("dashboard-status-groups") && liveCss.includes("dashboard-order") && liveCss.includes("dashboard-domains") && liveCss.includes("dashboard-stat-mosaic-secondary") && liveCss.includes("dashboard-navigation-stats") && liveCss.includes("dashboard-p2-action-grid") && liveCss.includes("grid-template-columns: repeat(6, minmax(0, 1fr))") && liveCss.includes("@media (max-width: 720px)") && liveCss.includes("grid-template-rows: auto minmax(0, 1fr) auto") && liveCss.includes("justify-content: flex-end"), "5173 CSS 不是 P2 V9 或缺少紧凑统计 / 行动区样式", issues);
@@ -161,7 +282,7 @@ async function main() {
   console.log(`contract=${config.version}`);
   console.log(`routes_checked=${config.routes.length}`);
   console.log(`knowledge_statistics_checked=${config.p2_1.statistics.length}`);
-  console.log(`collapsed_families_checked=${config.p2_2.families.length}`);
+  console.log(`expansion_families_checked=${config.p2_2.families.length}`);
   if (issues.length) {
     console.error("result=fail");
     issues.forEach((issue) => console.error(`issue=${issue}`));

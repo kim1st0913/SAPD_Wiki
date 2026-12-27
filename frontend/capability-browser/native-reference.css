@@ -1,0 +1,224 @@
+/* Standards use the existing framework tabs, scope search and row controls.
+   Keep overrides local. The shared table header and lifecycle stage sizing
+   in styles.css are locked, including the compact Apple shell rules. */
+#app #maintenanceWorkspace #sourceList .source-local-search-toolbar.r4-ref-bar {
+  display:flex; align-items:center; justify-content:space-between;
+  flex-wrap:nowrap; gap:12px; box-sizing:border-box; min-height:44px;
+  height:44px; padding:4px 12px; margin:0; border:0;
+  background:#fff; border-bottom:1px solid #e5eaf1;
+}
+#app #maintenanceWorkspace #sourceList .r4-ref-bar .source-local-toolbar-leading {
+  display:flex; min-width:0; flex:1 1 auto; overflow:auto hidden; scrollbar-width:none;
+}
+#app #maintenanceWorkspace #sourceList .r4-ref-bar .source-catalog-tools { flex:0 1 275px; width:clamp(205px,20vw,300px); min-width:205px; margin:0 }
+#app #maintenanceWorkspace #sourceList .r4-ref-tools,
+#app #maintenanceWorkspace #sourceList .r4-ref-tools :is(.standard-framework-tabs,.standard-framework-tab-group,.standard-framework-tab-options,.r4-ref-expansion) {
+  display:flex; flex-flow:row nowrap; align-items:center; flex:none;
+  min-width:0; width:max-content; height:auto; min-height:0; gap:2px;
+  padding:0; margin:0; background:none; border:none; box-shadow:none; overflow:visible;
+}
+#app #maintenanceWorkspace #sourceList .r4-ref-tools .standard-framework-tab-group-label { display:none }
+#app #maintenanceWorkspace #sourceList .r4-ref-tools .standard-framework-tabs { background:#edf1f6; border-radius:10px; padding:3px }
+#app #maintenanceWorkspace #sourceList .r4-ref-tools :is(.standard-framework-tab,.r4-ref-expansion button) {
+  display:inline-flex; align-items:center; justify-content:center; min-height:0;
+  height:26px; padding:0 10px; color:#455a71; min-width:0;
+  white-space:nowrap; background:transparent; border:none; border-radius:7px;
+  box-shadow:none; font:550 12.5px/1.2 var(--r3font); cursor:pointer;
+}
+#app #maintenanceWorkspace #sourceList .r4-ref-tools .standard-framework-tab.active {
+  background:white; color:#1264bf; font-weight:650;
+  box-shadow:0 1px 3px #1e355326,0 0 0 1px #1e35530a;
+}
+#app #maintenanceWorkspace #sourceList .r4-ref-tools .standard-framework-tabs + .r4-ref-expansion { border-left:1px solid #dce4ec; margin-left:11px; padding-left:8px }
+#app #maintenanceWorkspace #sourceList .r4-ref-tools .r4-ref-expansion button { color:#166ac0; padding-inline:7px }
+#app #maintenanceWorkspace #sourceList .r4-ref-tools button:hover { background:#e3efff; color:#065eb7 }
+#app #maintenanceWorkspace #sourceList :is(.standard-framework-stack,.standard-framework-tab-panels,.standard-framework-tab-panel:not([hidden])) {
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+  min-height:0; min-width:0; height:100%; padding:0; margin:0; gap:0; overflow:hidden;
+}
+#app #maintenanceWorkspace #sourceList :is(.standard-framework-stack,.standard-framework-tab-panel):has(> .standard-framework-render-limit) { grid-template-rows:auto minmax(0,1fr) }
+#app #maintenanceWorkspace #sourceList .standard-framework-stack [hidden] { display:none }
+#app #maintenanceWorkspace #sourceList .standard-framework-table-scroll { min-width:0; min-height:0; width:100%; overflow:auto; border:0; border-radius:0 }
+#app #maintenanceWorkspace #sourceList table.standard-framework-table {
+  width:100%; min-width:0; table-layout:fixed; border-spacing:0; border-collapse:separate;
+}
+#app #maintenanceWorkspace #sourceList .standard-framework-table :is(th,td).standard-column {
+  box-sizing:border-box; width:auto; min-width:0; max-width:none;
+  border:0; border-bottom:1px solid #e8edf3; padding:10px 13px;
+  height:46px; text-align:left; line-height:1.65; vertical-align:middle;
+  white-space:pre-line; overflow-wrap:anywhere; word-break:normal; color:#293c52;
+}
+#app #maintenanceWorkspace #sourceList .standard-framework-table th.standard-column,
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-workbench-table thead th {
+  position:sticky; top:0; z-index:3; height:34px; box-sizing:border-box;
+  padding-block:0!important; background:#f4f7fb; color:#475569; font:600 12.5px/1.3 var(--r3font)!important;
+  white-space:nowrap; text-align:left; border:0; border-bottom:1px solid #dce4ec; box-shadow:none;
+}
+#app #maintenanceWorkspace #sourceList .standard-framework-table tr.standard-group-detail:hover td { background:#f3f8ff }
+#app #maintenanceWorkspace #sourceList .standard-framework-table tr.standard-group-detail.active td { background:#e8f3ff }
+#app #maintenanceWorkspace #sourceList .standard-framework-table tr.standard-group-detail.active td:first-child,
+#app #maintenanceWorkspace #sourceList .workforce-reference-table tr.active td[data-column="序号"] + td { box-shadow:inset 3px 0 #087afa }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-row td { padding:0; background:#f8fafd; border:0; border-bottom:1px solid #e6ecf3 }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-toggle {
+  display:grid; grid-template-columns:14px minmax(0,1fr) max-content; align-items:center;
+  box-sizing:border-box; width:100%; min-width:0; height:auto; min-height:43px;
+  gap:8px; padding:9px 16px; text-align:left; color:#263e5b; border:none;
+  background:none; border-radius:0; box-shadow:none;
+}
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-row:not(.depth-0) .standard-group-toggle { padding-left:34px; background:#fcfdff }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-toggle:hover { background:#eef5fe }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-main { min-width:0; white-space:normal; overflow-wrap:anywhere }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-main strong { color:#284260; font:640 13.5px/1.5 var(--r3font) }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-description { color:#596c82; font:420 12.5px/1.6 var(--r3font) }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-toggle em {
+  position:static; width:auto; margin:0; padding:2px 8px; border-radius:7px;
+  font:560 12px/1.4 var(--r3font); font-variant-numeric:tabular-nums;
+  background:#eaf0f7; color:#4a627f; white-space:nowrap; text-align:right;
+}
+#app #maintenanceWorkspace #sourceList table.standard-framework-table.crf-safeguards-table { min-width:836px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-column[data-column="CRF成熟度等级"] { width:118px; word-break:normal; overflow-wrap:normal }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-column[data-column="Safeguard ID"] { width:116px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-column[data-column="保障措施系统"] { width:160px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-column[data-column="关联安全能力/关注点"] { width:156px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-column[data-column="等保三级控制要求"] { line-height:1.82; padding-block:12px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .r4-clause { font-weight:675; color:#214469; margin-right:3px }
+#app #maintenanceWorkspace #sourceList .workforce-reference-table .standard-column[data-column="序号"],
+#app #maintenanceWorkspace #sourceList .workforce-reference-table.r4-no-desc [data-column="任务描述"] { display:none }
+#app #maintenanceWorkspace #sourceList .workforce-reference-table .standard-column[data-column="所属工作类别"] { width:18% }
+#app #maintenanceWorkspace #sourceList .workforce-reference-table .standard-column[data-column="关联安全职能"] { width:37% }
+#app #maintenanceWorkspace #sourceList .workforce-reference-table .standard-column[data-column="分类数量"] { width:115px; text-align:right!important; font-variant-numeric:tabular-nums }
+#app #maintenanceWorkspace #sourceList .workforce-reference-table .standard-column[data-column="工作任务"] { font-weight:550 }
+#app #maintenanceWorkspace #sourceList .standard-framework-table :is(.workforce-function-chip-list,.standard-focus-code-list) { display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:5px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table :is(.workforce-function-chip:not([hidden]),.r4-ref-more,.standard-focus-code),
+#app .r4-ref-link {
+  display:inline-flex; max-width:100%; white-space:normal; overflow-wrap:anywhere;
+  margin:0; padding:3px 7px; border:0; border-radius:8px; box-shadow:none;
+  font:540 12px/1.5 var(--r3font); background:#f0f1fc; color:#514d88;
+}
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-focus-code,
+#app .r4-ref-link { background:#eaf3fe; color:#1f5d9f; font:550 12px/1.5 ui-monospace,'SF Mono',monospace }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .r4-ref-more, #app .r4-ref-link { cursor:pointer }
+#app #maintenanceWorkspace #sourceList .standard-framework-table :is(.r4-ref-more,.r4-ref-link):hover,
+#app .r4-ref-link:is(:hover,:focus-visible) { background:#d9ebff; color:#045db9; text-decoration:underline }
+@media(max-width:1360px) {
+  #app #maintenanceWorkspace #sourceList .r4-ref-tools :is(.standard-framework-tab,.r4-ref-expansion button) { padding-inline:6px; font-size:12px }
+  #app #maintenanceWorkspace #sourceList .r4-ref-bar .source-catalog-tools { flex-basis:215px }
+}
+
+/* Keep the matrix and the business split between management levels intact. */
+#app #capabilityWorkspace .management-mapping-section .function-layer-buckets { display:grid; gap:9px }
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket {
+  display:grid; grid-template-columns:56px minmax(0,1fr); gap:7px;
+  align-items:start; min-width:0;
+}
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket small {
+  display:block; width:56px; color:#536981; font:600 12px/1.55 var(--r3font);
+  padding:4px 0; white-space:normal; overflow-wrap:anywhere;
+}
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket em {
+  display:flex; min-width:0; flex-wrap:wrap; gap:5px; align-items:flex-start;
+}
+#app :is(#capabilityWorkspace,#environmentWorkspace) .semantic-mapping-table :is(td,th) {
+  border:0; border-bottom:1px solid #e6ecf3; text-align:left;
+}
+#app :is(#capabilityWorkspace,#environmentWorkspace) .semantic-mapping-table tr > :not(:last-child) { border-right:1px solid #edf1f6 }
+#app :is(#capabilityWorkspace,#environmentWorkspace,#devLifecycleWorkspace,#dataLifecycleWorkspace) .semantic-mapping-table thead th {
+  height:34px; box-sizing:border-box; padding-block:4px; color:#475569;
+  font:600 12.5px/1.35 var(--r3font)!important; background:#f4f7fb; text-align:left;
+}
+#app :is(#capabilityWorkspace,#environmentWorkspace) .semantic-mapping-table :is(.relation-chip,.function-layer-bucket em span) { border-radius:8px; box-shadow:none; min-width:0; overflow-wrap:anywhere }
+#app :is(#capabilityWorkspace,#environmentWorkspace,#devLifecycleWorkspace,#dataLifecycleWorkspace) .empty-inline { color:#94a3b7!important; background:transparent; border:0; font-weight:400!important }
+#app #capabilityWorkspace #detail [data-runtime-state="no-selection"] .runtime-state__content {
+  background:#f4f8fe; border:1px solid #deebfa; color:#405f82; box-shadow:none;
+}
+#app #capabilityWorkspace #detail [data-runtime-state="no-selection"] :is(.runtime-state__title,.runtime-state__eyebrow) { color:#365d88; background:none }
+#app #capabilityWorkspace #detail [data-runtime-state="no-selection"] .runtime-state__message { color:#657b92 }
+#app #capabilityWorkspace #detail [data-runtime-state="no-selection"] .runtime-state__eyebrow i { background:#78a6df }
+#app #environmentWorkspace .environment-workspace-control-row.page-local-search-toolbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap;
+  padding:5px 14px; gap:12px; min-height:44px; box-sizing:border-box;
+  border-bottom:1px solid #e4eaf1; background:#fff;
+}
+
+/* Use the stage counts and selection treatment already owned by native-inspection.css.
+   The search node moves into the header when the two controls cannot fit side by side. */
+#app #devLifecycleNav { --selected:#0968c8 }
+#app #dataLifecycleNav { --selected:#087e77 }
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-stage-bar.page-local-search-toolbar {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(204px,18vw)!important; align-items:center;
+  gap:14px!important; padding:7px 12px!important; background:#fff; border-bottom:1px solid #e3eaf3;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) {
+  display:grid!important; width:100%; grid-template-columns:repeat(var(--stages),minmax(0,1fr));
+  gap:6px!important; padding:0!important; box-sizing:border-box; overflow:visible!important;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row {
+  width:100%!important; min-width:0; height:auto; min-height:56px!important; padding:5px 3px!important;
+  box-sizing:border-box; border-radius:10px!important; white-space:normal!important; text-align:center;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row:not(.active) { color:#374e67!important; background:#f5f8fc!important; border:1px solid #e7edf4!important; box-shadow:none!important }
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row:not(.active):hover { background:#eaf2fb!important }
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active { background:var(--selected); border-color:var(--selected)!important }
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row strong {
+  display:block; width:100%; min-width:0; max-height:none; height:auto;
+  font:600 12.5px/1.42 var(--r3font)!important; overflow:visible!important; text-overflow:clip!important; white-space:normal!important;
+  word-break:normal; overflow-wrap:anywhere; text-wrap:balance; -webkit-line-clamp:unset;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) .stage-tab-code { font:550 11px/1.4 ui-monospace,'SF Mono',monospace!important; letter-spacing:0 }
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-stage-context { background:#f7fafd; border-color:#e5ebf3; min-height:64px; padding:10px 16px }
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-workbench-table tbody td {
+  text-align:left; border:0; border-bottom:1px solid #e7edf4; color:#30455d;
+}
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) :is(.lifecycle-inline-chips,.data-lifecycle-technical-table) :is(.relation-chip,span:not(.relation-chip-text)) {
+  background:#edf3fa!important; color:#355878!important; border:0!important; border-radius:8px; box-shadow:none;
+}
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) :is(.lifecycle-inline-chips,.data-lifecycle-technical-table) .relation-chip-text { color:inherit; background:transparent }
+#app #appPageHeader > .lifecycle-stage-search { flex:0 1 263px; width:clamp(204px,22vw,280px); min-width:204px; margin-left:auto; align-self:center }
+@media(max-width:1359px) {
+  #app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-stage-bar.page-local-search-toolbar { grid-template-columns:minmax(0,1fr)!important; gap:0!important }
+  #app #appPageHeader:has(> .lifecycle-stage-search) { display:flex; gap:10px; align-items:center; justify-content:space-between }
+}
+
+/* Budget only the compact fields. Long statements receive the remaining space. */
+#app #maintenanceWorkspace #sourceList .r4-ref-bar + .source-local-search-body { padding:0; grid-template-columns:minmax(0,1fr) }
+#app #maintenanceWorkspace #sourceList .standard-framework-render-limit { padding:6px 13px; margin:0; font-size:12px; border:0; border-radius:0; background:#f7faff; color:#5a6f85 }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-row > td[colspan] { width:auto; max-width:none; min-width:0 }
+#app #maintenanceWorkspace #sourceList :is(.cis-csc-v8-table,.nist-800-53-rev5-table,.dsp-scf-controls-table) .standard-column.standard-column-control-code { width:108px }
+#app #maintenanceWorkspace #sourceList :is(.cis-csc-v8-table,.nist-800-53-rev5-table,.dsp-scf-controls-table) .standard-column.standard-column-control-title { width:17% }
+#app #maintenanceWorkspace #sourceList :is(.cis-csc-v8-table,.nist-800-53-rev5-table) .standard-column.standard-column-compact-status { width:83px; padding-inline:8px }
+#app #maintenanceWorkspace #sourceList .dsp-scf-controls-table .standard-column.standard-column-compact-status { width:150px }
+#app #maintenanceWorkspace #sourceList .iso-27001-2022-table .standard-column[data-column="控制编号"] { width:77px }
+#app #maintenanceWorkspace #sourceList .iso-27001-2022-table .standard-column[data-column="控制描述"] { width:25% }
+#app #maintenanceWorkspace #sourceList table.standard-framework-table.iso-27001-2022-table { min-width:1000px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table.iso-27001-2022-table .standard-column { padding-inline:7px }
+#app #maintenanceWorkspace #sourceList table.standard-framework-table:is(.cis-csc-v8-table,.nist-800-53-rev5-table,.dsp-scf-controls-table) { min-width:844px }
+#app #maintenanceWorkspace #sourceList table.standard-framework-table:is(.crf-maturity-table,.dsp-scf-maturity-table) { min-width:970px }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-detail .standard-column { font-weight:425 }
+#app #maintenanceWorkspace #sourceList .standard-framework-table .standard-group-detail :is(.standard-column-control-code,.standard-column-work-task) { font-weight:600 }
+#app #capabilityWorkspace .management-mapping-section .function-layer-empty-note { font-size:12px; color:#8797ab }
+#app #sourceDetail .r3-facts dd:has([data-r4-focus-code]){display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+#app #sourceDetail button[data-r4-focus-code] {
+  border:0; border-radius:8px; padding:3px 7px; white-space:nowrap;
+  background:#eaf3fe; color:#1f5d9f; font:550 12px/1.5 ui-monospace,'SF Mono',monospace;
+}
+#app #sourceDetail button[data-r4-focus-code]:hover{background:#d9e8ff;color:#045bbb}
+
+#app #maintenanceWorkspace #sourceList .crf-safeguards-table td[data-column="CRF成熟度等级"] *{word-break:normal;overflow-wrap:normal}
+
+/* Keep the entire relation label above the original set of navigation chips. */
+#app #sourceDetailPane #sourceDetail .r3-facts > .r42-clause-mappings {
+  grid-template-columns:minmax(0,1fr);
+  gap:7px;
+  padding-block:12px;
+}
+#app #sourceDetail .r42-clause-copy {
+  border-top:1px solid var(--shell-hair);
+  padding-top:4px;
+}
+#app #sourceDetail .r42-clause-copy > summary {
+  cursor:pointer;
+  color:var(--shell-blue);
+  font:550 13px/1.6 var(--r3font);
+  padding:8px 0;
+}
+#app #sourceDetail .r42-clause-copy > .source-entity-desc { margin:0 }

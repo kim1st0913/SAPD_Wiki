@@ -12,6 +12,7 @@ const appShellPath = path.join(root, "frontend/capability-browser/components/App
 
 const component = fs.readFileSync(componentPath, "utf8");
 const styles = fs.readFileSync(stylesPath, "utf8");
+const nativeStyles = fs.readFileSync(path.join(root, "frontend/capability-browser/native-assessment.css"), "utf8");
 const index = fs.readFileSync(indexPath, "utf8");
 const app = fs.readFileSync(appPath, "utf8");
 const maturity = fs.readFileSync(maturityPath, "utf8");
@@ -293,7 +294,7 @@ requireContract(
     "const baseTemplate = clone(libraryTemplate || model.workspace.template)",
     "sourceTemplateId: libraryTemplate?.id || baseTemplate.id",
     "looseNodes: clone(list(baseTemplate.looseNodes))",
-    "默认来源：基础模板",
+    "sourceTemplateName(record)",
   ]),
   "新建自定义模板必须默认深拷贝基础模板，并在模板属性中保留可审阅的来源信息。",
 );
@@ -770,7 +771,7 @@ requireContract(
     "maturity-v52-template-source-picker",
     "data-create-template-library-id",
     "reusableTemplates.map((item) => `<option",
-    "创建后生成新模板 ID，来源保持不变",
+    "本次评估不会更改原模板",
   ]) && !component.includes("reusableTemplates.map((item) => { const stats"),
   "新建项目第二步必须只有固定/自定义两个一级选项，自定义来源在二级选择器中选择。",
 );
@@ -790,34 +791,39 @@ requireContract(
   "项目来源模板必须回项目优化或创建独立副本，不能在模板管理中直接改写原件。",
 );
 
+const shellHeader = component.slice(component.indexOf("function syncMaturityShellHeader("), component.indexOf("function syncFixedScoreContextPosition("));
 requireContract(
-  includesAll(component, [
-    "maturity-v52-project-heading-actions",
+  includesAll(shellHeader, [
+    'document.getElementById("maturityShellHeaderActions")',
+    '!detail && model.root.querySelector(".maturity-v1-list-page")',
     'id="maturityNewProjectButton"',
-    "slot.hidden = true",
+    'data-maturity-action="new-project"',
+    'slot.addEventListener("click", handleClick)',
   ])
-    && !component.includes('slot.innerHTML = `<div class="maturity-v2-page-actions"><button id="maturityNewProjectButton"')
+    && component.split('id="maturityNewProjectButton"').length === 2
     && !component.includes("<dl><div><dt>进行中</dt><dd>${viewCounts.active}</dd></div><div><dt>已完成</dt>"),
-  "新建评估项目按钮必须位于项目管理标题区；进行中与已完成数量只保留在状态标签，不在标题区重复展示。",
+  "列表页的新建评估项目按钮唯一，位于共享页头并沿用项目创建操作。项目数量仅在状态标签展示。",
 );
 
 requireContract(
   includesAll(component, [
     "maturity-v60-project-control-header",
     "maturity-v60-project-heading-copy",
+    "<h2>评估项目</h2>",
     "maturity-v60-project-header-filters",
     'aria-label="评估项目筛选"',
     "maturity-v60-template-control-header",
+    'id="maturityTemplateManagerTitle">评估模板</h2>',
   ])
-    && includesAll(styles, [
-      "--maturity-v60-home-header-height: 158px",
-      ".maturity-v1-list-page .maturity-v60-project-control-header",
-      ".maturity-v1-list-page .maturity-v60-project-header-filters",
-      ".maturity-v1-list-page .maturity-v60-template-control-header",
-      "grid-template-rows: auto auto minmax(0, 1fr) auto",
+    && includesAll(nativeStyles, [
+      "--maturity-v60-home-header-height:auto",
+      ".maturity-v60-project-control-header",
+      ".maturity-v60-project-header-filters",
+      ".maturity-v60-template-control-header",
+      ".maturity-v2-list-views,.maturity-v24-template-views",
     ])
     && !component.includes('</header>\n        <div class="maturity-v1-filterbar"'),
-  "项目标题、新建入口与筛选控件必须共用同一头部；项目与模板头部等高，状态视图位于头部下方。",
+  "项目标题与筛选共用项目头部，两个模块按内容自适应高度，状态与模板视图位于各自头部下方。",
 );
 
 requireContract(
@@ -846,7 +852,7 @@ requireContract(
     ".maturity-v54-project-identity",
     ".maturity-v53-project-row-actions",
   ]),
-  "成熟度首页必须默认展示全部测试项目；项目名是首列主身份且可搜索，客户名称作为辅助身份，操作按钮不得越出表格。",
+  "成熟度首页必须默认展示全部项目；项目名是首列主身份且可搜索，客户名称作为辅助身份，操作按钮不得越出表格。",
 );
 
 requireContract(
@@ -863,8 +869,10 @@ requireContract(
 );
 
 requireContract(
-  includesAll(styles, [
-    ".maturity-v1-list-page .maturity-v28-project-table th:nth-child(4) { width: 18%; }",
+  includesAll(nativeStyles, [
+    ".maturity-v28-project-table th:nth-child(4) { width:20% }",
+    ".maturity-v53-project-row-actions { display:flex; flex-wrap:wrap",
+  ]) && includesAll(styles, [
     ".maturity-v1-list-page .maturity-v28-template-table th:nth-child(2) { width: 12%; }",
     ".maturity-v1-list-page .maturity-v28-template-table th:nth-child(3) { width: 18%; }",
     ".maturity-v1-list-page .maturity-v28-template-table th:nth-child(5) { width: 29%; }",
@@ -931,8 +939,6 @@ requireContract(
   includesAll(styles, [
     ".app-shell-integrated .maturity-v1-list-page",
     "Maturity home has one vertical scroll owner",
-    "Maturity home keeps the two desktop modules side by side",
-    "grid-template-columns: repeat(2, minmax(0, 1fr))",
     "container-name: maturity-project-module",
     "container-name: maturity-template-module",
     "@container maturity-project-module (max-width: 720px)",
@@ -948,9 +954,16 @@ requireContract(
     ".maturity-v1-list-page .maturity-v26-home-grid .maturity-v24-template-table table",
     "min-width: 0",
   ])
+    && includesAll(nativeStyles, [
+      ".maturity-v1-list-page .maturity-v26-home-grid",
+      "grid-template-columns:minmax(0,1fr);",
+      "grid-template-rows:auto auto;",
+      "@container maturity-project-module (max-width:725px)",
+      ".maturity-v1-table-wrap,.maturity-v24-template-table) { overflow-x:auto }",
+    ])
     && !styles.includes("repeat(auto-fit, minmax(min(100%, 730px), 1fr))")
     && !styles.includes(".maturity-v1-list-page .maturity-v1-filterbar label:nth-of-type(4)"),
-  "成熟度模块首页必须在桌面端保持项目管理与模板管理左右并列，并在模块内部紧凑适配筛选、标题和操作控件。",
+  "成熟度首页的项目与模板上下排列，窄窗重排筛选控件，宽表在所属模块内横向滚动。",
 );
 
 requireContract(

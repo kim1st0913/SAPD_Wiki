@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-21.apple-shell-morandi-043",
+  "version": "2026-12-26.native-r4.2-050",
   "impact": "shared runtime",
   "routes": [
     "/",
@@ -45,7 +45,7 @@
     "dashboardComposition": {
       "owner": "independent-work-items-dashboard",
       "sections": ["成熟度评估", "Issue 办理"],
-      "layers": ["maturity-summary-and-list", "issue-groups-and-list", "knowledge-directory", "statistics", "quick-start"],
+      "layers": ["knowledge-header-and-orbit", "knowledge-directory", "statistics", "maturity-summary-and-list", "issue-groups-and-list", "quick-start"],
       "rule": "action-lists-are-bounded-subsections-not-recent-content-walls",
       "crossStreamSummary": "forbidden",
       "quickContinue": "latest-explicit-business-object",
@@ -98,12 +98,21 @@
     "forbidden": ["achievement-rate", "coverage-rate", "progress-bar", "donut-chart", "cross-grain-total"]
   },
   "p2_2": {
-    "defaultExpansion": "all-collapsible-groups-collapsed",
+    "defaultExpansion": "collapsed-unless-specified",
+    "technicalServices": {
+      "initial": "first-group-only",
+      "restore": "honour-saved-groups-including-empty",
+      "selection": "reveal-explicit-service-group"
+    },
     "flatTables": "remain-visible-without-fake-collapse",
     "searchExpansion": "matching-content-only",
     "families": ["capability-directory", "technical-services", "technology-modules", "work-functions", "workforce-references", "standards-frameworks"],
-    "actions": ["expand-all", "collapse-to-l0"],
-    "toolbarChrome": "actions-only-without-label-description-or-container-frame"
+    "capabilityDirectory": {
+      "depthOptions": ["domain", "all", "top"],
+      "search": "direct-match-with-ancestor-context",
+      "return": "restore-history-entry-only"
+    },
+    "toolbarChrome": "shared-search-and-directory-controls"
   },
   "p2_3": {
     "readingColumnWidth": 1120,

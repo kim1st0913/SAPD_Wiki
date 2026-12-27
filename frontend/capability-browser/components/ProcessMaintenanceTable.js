@@ -33,6 +33,7 @@
     if (!tableRows.length) {
       return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无流程清单数据。")}</div>`;
     }
+    const headers = components.DirectoryTables?.groupHeaders(tableRows, "processes");
     return `
       <div class="maintenance-table-scroll">
         <table class="maintenance-data-table process-maintenance-table">
@@ -48,7 +49,8 @@
           <tbody>
             ${tableRows
               .map(
-                (row) => `
+                (row, index) => `
+                  ${headers?.get(index) || ""}
                   <tr class="${row.id === selectedId ? "active" : ""}" data-maintenance-id="${utils.escapeHtml(row.id)}">
                     <td>${cell(row.domain)}</td>
                     <td>${cell(row.processGroup)}</td>

@@ -549,6 +549,7 @@ function renderLifecycleSamples() {
 function renderGlobalSamples() {
   const sandbox = createSandbox();
   [
+    "frontend/capability-browser/viewModels.js",
     "frontend/capability-browser/displayLabels.js",
     "frontend/capability-browser/components/FocusScopeServiceMatrix.js",
     "frontend/capability-browser/components/FocusManagementMapping.js",

@@ -3,8 +3,8 @@
   const display = window.sapdDisplay || {};
 
   const DIRECTORY_PANE_METRICS = Object.freeze({
-    defaultWidth: 304,
-    minWidth: 240,
+    defaultWidth: 276,
+    minWidth: 260,
     maxWidth: 520,
     handleWidth: 6,
   });
@@ -74,8 +74,8 @@
       },
       { id: "capability-mapping", label: "安全能力映射", route: "/capability-mapping", type: "capability-mapping-workbench", children: [] },
       { id: "environment-mapping", label: "信息化环境安全能力映射", route: "/environment-mapping", type: "environment-mapping-workbench", children: [] },
-      { id: "development-security", label: "LC-AP安全开发生命周期", route: "/development-security", type: "domain-module", children: [] },
-      { id: "data-security", label: "LC-DT数据生命周期安全", route: "/data-security", type: "domain-module", children: [] },
+      { id: "development-security", label: "LC-AP 安全开发生命周期", route: "/development-security", type: "domain-module", children: [] },
+      { id: "data-security", label: "LC-DT 数据生命周期安全", route: "/data-security", type: "domain-module", children: [] },
       {
         id: "knowledge",
         label: "知识库字典",
@@ -261,7 +261,7 @@
     "/knowledge": "从对象定义进入适用范围和关联依据。",
     "/knowledge/capabilities": "安全能力清单按 L0 能力分类、L1 能力域、L2 安全能力逐层归纳展开，并展示安全关注点表格。",
     "/knowledge/environment-objects": "按信息化环境、环境子类和信息化对象三级结构维护环境对象字典，并与信息化环境安全能力映射共用权威数据。",
-    "/knowledge/technical-services": "安全技术服务清单用于核对服务编号、定义补充状态、归属安全能力/关注点和模块关联关系。",
+    "/knowledge/technical-services": "查看安全技术服务的适用范围、关联能力与技术模块或措施。",
     "/knowledge/technical": "安全系统（为解决某一场景 / 领域的安全问题，由多个安全模块组成、协同运行的实体）；安全技术模块（实现一个或多个安全能力的安全技术逻辑实体，可以独立部署运行，通常代表一类安全产品）。",
     "/knowledge/management-workflows": "用页签集中维护安全工作清单和安全职能流程清单。",
     "/knowledge/application-systems": "来自 LC-AP 应用安全开发生命周期元素目录，按应用系统、定义和应用组件归纳展开。",
@@ -430,6 +430,20 @@
     return VIEW_ROUTES[view] || "/";
   }
 
+  function canRestoreMaintenanceTab(route, current, note, meta) {
+    const section = meta.context[2];
+    const shared = ["security-works", "processes", "modules", "measures"];
+    if (!shared.includes(current) || !shared.includes(section) ||
+        MAINTENANCE_ROUTES[current] !== route || MAINTENANCE_ROUTES[section] !== route) return false;
+    if (!["field_value", "table_row"].includes(meta.objectType) || !meta.rowHash ||
+        !/^t\d+r\d+c\d+v(?:\d+|cell)$/.test(meta.coordinate)) return false;
+    return [meta.route, note.page_route].every(source => {
+      const target = ROUTE_TARGETS[source];
+      return target?.view === "maintenance" && (target.canonicalRoute || source) === route
+        && (source === route || target.maintenancePage === section);
+    });
+  }
+
   function childRouteActive(parent, route) {
     return components.utils.list(parent.children).some((child) => child.route === route || childRouteActive(child, route));
   }
@@ -506,7 +520,7 @@
   }
 
   function renderNavigationItem(item, activeRoute) {
-    const children = components.utils.list(item.children);
+    const children = components.utils.list(item.children).filter((child) => child.type !== "placeholder-page");
     const active = item.route === activeRoute || childRouteActive(item, activeRoute);
     const code = { "development-security": "AP", "data-security": "DT" }[item.id];
     const button = `<button class="shell-nav-link" type="button" data-app-route="${escapeHtml(item.route)}" aria-label="${escapeHtml(item.label)}" title="${escapeHtml(item.label)}" ${item.route === activeRoute ? 'aria-current="page"' : ""}>
@@ -541,12 +555,13 @@
       </nav>
       <div class="shell-nav-bottom">
         <div class="shell-nav-row"><button class="shell-nav-link" type="button" data-app-route="/settings/system" title="系统设置" aria-label="系统设置">${glyph("settings")}<span>系统设置</span></button></div>
-        <div class="shell-runtime"><span>本地模式</span><small id="shellVersion"></small></div>
+        <div class="shell-runtime"><span>本地模式</span></div>
       </div>
     `;
   }
 
-  const compactNavigation = () => Boolean(window.matchMedia?.("(max-width: 1180px)")?.matches);
+  const compactNavigationMedia = "(max-width: 1280px)";
+  const compactNavigation = () => Boolean(window.matchMedia?.(compactNavigationMedia)?.matches);
 
   function setNavigationDrawer(open, { focus = true } = {}) {
     const app = document.getElementById("app");
@@ -586,7 +601,7 @@
       setNavigationDrawer(false, { focus: false });
       if (hadFocus) toggle?.focus();
     };
-    window.matchMedia?.("(max-width: 1180px)")?.addEventListener("change", updateMode);
+    window.matchMedia?.(compactNavigationMedia)?.addEventListener("change", updateMode);
     updateMode();
     document.addEventListener("keydown", (event) => {
       const area = event.target.closest?.(".app-sidebar, .shell-catalogue, .dashboard-domains");
@@ -749,7 +764,7 @@
     "capabilities": ["layers", "能力分类、能力域和关注点"],
     "scopes": ["target", "作用域及其关联范围"],
     "environment-objects": ["env", "信息化环境、子类和对象"],
-    "technical-services": ["service", "服务定义与适用范围"],
+    "technical-services": ["service", "适用范围与关联能力"],
     "technical": ["measures", "技术模块和技术措施"],
     "management-workflows": ["flow", "安全工作和流程"],
     "application-systems": ["domain", "应用系统与应用组件"],
@@ -797,14 +812,12 @@
     const manifestRoute = manifestRouteFor(activeRoute);
     const headerOverride = PAGE_HEADER_OVERRIDES[activeRoute] || PAGE_HEADER_OVERRIDES[manifestRoute] || null;
     const pageTitle = headerOverride?.title || (activeRoute === "/development-security"
-        ? "LC-AP安全开发生命周期"
+        ? "LC-AP 安全开发生命周期"
         : activeRoute === "/data-security"
-          ? "LC-DT数据生命周期安全"
+          ? "LC-DT 数据生命周期安全"
           : activeRoute === "/search"
             ? "全局搜索"
             : item.label);
-    const rootRoute = parentForRoute(activeRoute)?.route || manifestRoute;
-    const description = headerOverride?.description ?? PAGE_DESCRIPTIONS[activeRoute] ?? PAGE_DESCRIPTIONS[manifestRoute] ?? PAGE_DESCRIPTIONS[rootRoute] ?? "";
     const target = getRouteTarget(activeRoute);
     const isSourceTablePage = target.view === "maintenance" && !isCatalogue(activeRoute);
     const isGuidePage = activeRoute.startsWith("/guides/");
@@ -826,7 +839,6 @@
             ${activeRoute === "/guides/security-architecture-modeling-language" ? renderModelingLanguageHeaderTabs(activeModelingLanguageTab) : ""}
             ${activeRoute === "/environment-mapping" ? renderEnvironmentHeaderTabs(activeEnvironmentTab) : ""}
           </div>
-          ${description ? `<p title="${escapeHtml(description)}">${escapeHtml(description)}</p>` : ""}
         </div>
         ${
           activeRoute === "/"
@@ -932,9 +944,140 @@
     configureAuxiliary("#devLifecycleWorkspace .lifecycle-detail-pane", { kind: "inspector", mode: "resident" });
     configureAuxiliary("#dataLifecycleWorkspace .lifecycle-detail-pane", { kind: "inspector", mode: "resident" });
     configureAuxiliary("#sourceNavPane", { kind: "directory", mode: "resident" });
-    configureAuxiliary("#sourceDetailPane", { kind: "inspector", mode: "overlay", dismissLabel: "关闭实体关系详情" });
+    configureAuxiliary("#sourceDetailPane", { kind: "inspector", mode: "overlay", dismissLabel: "关闭详情" });
     configureAuxiliary("#contentWorkspace .content-nav-pane", { kind: "directory", mode: "resident" });
     configureAuxiliary("#contentWorkspace .content-detail-pane", { kind: "inspector", mode: "overlay", dismissLabel: "关闭内容详情" });
+  }
+
+  // The original service table had a sequence column. Its logical columns,
+  // full row labels and copy values are part of the persisted v2 Issue key.
+  function serviceAnnotationAnchor(note, meta, { hashText, valueSelector, valueText, coordinate }) {
+    const ctx = note.context_json || {};
+    const field = meta.objectType === "field_value";
+    const match = /^t\d+r\d+c(\d+)v(\d+|cell)$/.exec(meta.coordinate);
+    if (!match || note.context_invalid || (note.context_json && !ctx.row_id)) return null;
+    const rows = Array.from(document.getElementById("sourceList")?.querySelectorAll("[data-annotation-row-label]") || []);
+    const matches = rows.filter((row) => ctx.row_id ? row.dataset.maintenanceId === ctx.row_id
+      : hashText(row.dataset.annotationRowLabel) === meta.rowHash);
+    if (matches.length !== 1) return null;
+    const row = matches[0];
+    const label = row.dataset.annotationRowLabel;
+    if (!row.dataset.maintenanceId || !label || hashText(label) !== meta.rowHash) return null;
+    if (!ctx.row_id) {
+      // Older stores have no context_json. A name by itself is not an object key.
+      const code = row.querySelector("[data-service-code]")?.dataset.serviceCode?.trim();
+      if (!code || code === "待补充" || !label.startsWith(code + " ")) return null;
+    }
+    if (!field) {
+      if (note.object_title && note.object_title !== label) return null;
+      return ctx.row_id || coordinate(row) === meta.coordinate ? row : null;
+    }
+    const column = match[1];
+    if (!/^[1-5]$/.test(column) || (ctx.column_id && ctx.column_id !== column)) return null;
+    const cells = Array.from(row.cells).filter((cell) => cell.dataset.annotationColumn === column);
+    if (cells.length !== 1) return null;
+    const values = Array.from(cells[0].querySelectorAll(valueSelector));
+    if (match[2] === "cell" && !values.length) values.push(cells[0]);
+    const hits = values.filter((node) => {
+      const value = valueText(node);
+      return value && hashText(value) === meta.valueHash && (!note.object_title || value === note.object_title);
+    });
+    if (hits.length !== 1 || (!ctx.row_id && coordinate(hits[0]) !== meta.coordinate)) return null;
+    return hits[0];
+  }
+
+  // A loading destination must never pull the viewport back after the
+  // reader has started scrolling or interacting with the new page.
+  let pendingSearchNavigation = null;
+  function watchSearchNavigation(ready, reveal, clearPending) {
+    pendingSearchNavigation?.();
+    const events = ["pointerdown", "wheel", "keydown", "touchstart"];
+    let timer;
+    const stop = () => {
+      if (pendingSearchNavigation !== stop) return;
+      pendingSearchNavigation = null;
+      for (const type of events) document.removeEventListener?.(type, stop, true);
+      if (timer != null) window.clearTimeout(timer);
+      clearPending();
+    };
+    const locate = (attempt = 0) => {
+      if (pendingSearchNavigation !== stop) return;
+      // Only a valid destination still waiting for its row may retry.
+      if (reveal(attempt) !== false || attempt >= 14) return stop();
+      timer = window.setTimeout(() => locate(attempt + 1), attempt < 4 ? 120 : 260);
+    };
+    pendingSearchNavigation = stop;
+    for (const type of events) document.addEventListener(type, stop, { capture: true, passive: true });
+    ready.then(() => locate(), stop);
+  }
+
+  function restoreMaintenanceScrollPosition(snapshot) {
+    if (!snapshot) return;
+    const sourceList = document.getElementById("sourceList");
+    const table = sourceList?.querySelector(".maintenance-table-scroll");
+    if (table && components.utils.list(snapshot.expandedGroupIds).length) {
+      const groupRows = Array.from(table.querySelectorAll(".standard-group-row[data-standard-group]"));
+      const descendants = Array.from(table.querySelectorAll("[data-standard-parent]"));
+      for (const groupId of snapshot.expandedGroupIds) {
+        const groupRow = groupRows.find((row) => text(row.dataset.standardGroup).trim() === groupId);
+        if (!groupRow) continue;
+        groupRow.hidden = false;
+        groupRow.classList.add("expanded");
+        groupRow.querySelector(".standard-group-toggle")?.setAttribute("aria-expanded", "true");
+        descendants
+          .filter((row) => text(row.dataset.standardParent).trim() === groupId)
+          .forEach((row) => {
+            row.hidden = false;
+          });
+      }
+    }
+    window.requestAnimationFrame(() => {
+      const sourceList = document.getElementById("sourceList");
+      const table = sourceList?.querySelector(".maintenance-table-scroll");
+      if (sourceList) sourceList.scrollTop = Math.min(snapshot.sourceTop, Math.max(0, sourceList.scrollHeight - sourceList.clientHeight));
+      if (table) {
+        table.scrollTop = Math.min(snapshot.tableTop, Math.max(0, table.scrollHeight - table.clientHeight));
+        table.scrollLeft = Math.min(snapshot.tableLeft, Math.max(0, table.scrollWidth - table.clientWidth));
+      }
+    });
+  }
+
+  function restoreMaintenanceTrigger(detail, activeRoute) {
+    if (!detail?.id || detail.route !== activeRoute) return;
+    const rows = [...(document.getElementById("sourceList")?.querySelectorAll(`[data-maintenance-id="${CSS.escape(detail.id)}"]`) || [])];
+    const visible = rows.filter((row) => !row.hidden && (!detail.trigger?.parent || row.dataset.standardParent === detail.trigger.parent));
+    if (visible.length !== 1) return;
+    const buttons = visible[0].querySelectorAll(`[data-maintenance-detail="${CSS.escape(detail.id)}"]`);
+    const button = buttons[detail.trigger?.index ?? 0];
+    if (button?.classList?.contains("r4-trigger") || (activeRoute === "/knowledge/scopes" && visible[0].classList?.contains("r4-click"))) {
+      const row = visible[0];
+      requestAnimationFrame(() => {
+        if (!row.isConnected || !row.getClientRects().length || row.dataset.maintenanceId !== detail.id) return;
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+      });
+      return;
+    }
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function captureCapabilityScroll() {
+    const panels = ["#tree", "#detail", ".preview-stage-scroll", ".preview-tab-panel:not([hidden])", ".relationship-matrix-scroll", ".r3-focus-services"];
+    return panels.flatMap(selector => {
+      const pane = document.getElementById("capabilityWorkspace")?.querySelector(selector);
+      return pane ? [[selector, pane.scrollTop, pane.scrollLeft]] : [];
+    });
+  }
+
+  function restoreCapabilityScroll(visit) {
+    for (const [selector, top, left] of visit.scroll) {
+      const pane = document.getElementById("capabilityWorkspace")?.querySelector(selector);
+      if (pane) pane.scrollTo({ top, left, behavior: "instant" });
+    }
+    const scope = visit.scopeId ? `[data-shell-scope-id="${CSS.escape(visit.scopeId)}"]` : "";
+    const links = document.getElementById("detail")?.querySelectorAll(`[data-shell-service-id="${CSS.escape(visit.serviceId)}"]${scope}`);
+    if (links?.length === 1) links[0].focus({ preventScroll: true });
   }
 
   function setAuxiliaryLayerState(id, open, { restoreFocus = false } = {}) {
@@ -969,11 +1112,22 @@
     updateApplicationShell({ activeRoute, activeModelingLanguageTab, activeEnvironmentTab });
   }
 
+  function updateDirectoryBackLink(activeRoute) {
+    const back = document.getElementById("shellHistoryBack");
+    if (!back) return;
+    const known = activeRoute === "/capability-mapping" && window.history?.state?.r42FromDirectory === true;
+    back.classList.toggle("r42-return-directory", known);
+    back.title = known ? "返回安全能力清单" : "返回上一页";
+    back.setAttribute("aria-label", back.title);
+  }
+
   function updateApplicationShell({ activeRoute = "/", activeModelingLanguageTab = "overview", activeEnvironmentTab = "topology" } = {}) {
     const app = document.getElementById("app");
     const normalized = normalizeRoute(activeRoute);
+    updateDirectoryBackLink(normalized);
     const routeChanged = app?.dataset.shellRoute !== normalized;
     if (app) app.dataset.shellRoute = normalized;
+    if (routeChanged) syncLicenseStatusBadge();
     const manifestRoute = manifestRouteFor(activeRoute);
     document.querySelectorAll("[data-app-route]").forEach((element) => {
       const active = element.dataset.appRoute === manifestRoute;
@@ -1047,7 +1201,7 @@
             <div class="capability-workbench-tools page-search-control" aria-label="能力页局部搜索">
               <label class="page-search-input-shell" for="capabilitySearchInput">
                 <span class="capability-search-icon" aria-hidden="true">⌕</span>
-                <input id="capabilitySearchInput" type="search" placeholder="搜索能力、服务、流程或模块/措施" autocomplete="off" data-search-history-kind="capability" />
+                <input id="capabilitySearchInput" type="search" placeholder="搜索能力、服务或流程" aria-label="搜索能力、服务、流程或模块及措施" autocomplete="off" data-search-history-kind="capability" />
               </label>
               <span class="page-search-match-status" data-page-search-status="capability-mapping" aria-live="polite"></span>
               <button class="page-search-step" type="button" data-page-search-step="-1" data-page-search-scope="capability-mapping" title="上一个匹配" aria-label="上一个匹配">‹</button>
@@ -1133,11 +1287,15 @@
     target.replaceWith(next);
   }
 
-  function renderLocalModeStatus(license = window.sapdLicenseStatus) {
+  function renderLocalModeStatus(license = window.sapdLicenseStatus, route = "/") {
     const state = text(license?.state || "").trim();
     const displayText = text(license?.display_text || "").trim();
+    // Only the two known, non-actionable build labels belong in settings.
+    // Never suppress a trial, expiry, diagnostic, or unknown response.
+    const buildLabel = state === "open" && (displayText === "开发环境" || displayText === "无限制版");
+    if (buildLabel && !route.startsWith("/settings/")) return "";
     const tone = state === "activated" || state === "open" ? "success" : state === "expired" ? "warning" : "info";
-    const label = state === "open" ? "版本" : state === "expired" ? "到期" : state === "trial" ? "试用" : "授权";
+    const label = buildLabel ? "运行环境" : state === "expired" ? "到期" : state === "trial" ? "试用" : "授权";
     const value = displayText || "授权状态读取中";
     return `
       <span class="status-badge license-status-badge license-status-${escapeHtml(tone)}">
@@ -1147,9 +1305,16 @@
     `;
   }
 
-  async function hydrateLicenseStatus() {
+  function syncLicenseStatusBadge() {
     const target = document.getElementById("licenseStatusBadge");
-    if (target) target.innerHTML = renderLocalModeStatus();
+    if (!target) return;
+    const route = document.getElementById("app")?.dataset.shellRoute || "/";
+    target.innerHTML = renderLocalModeStatus(window.sapdLicenseStatus, route);
+    target.hidden = !target.innerHTML;
+  }
+
+  async function hydrateLicenseStatus() {
+    syncLicenseStatusBadge();
     const dataClient = window.sapdDataClient;
     if (!dataClient?.getRuntimeHealth) {
       updateMcpStatusMonitor();
@@ -1160,10 +1325,8 @@
       Promise.resolve().then(() => dataClient.getMcpControlPanel?.()),
     ]);
     const runtime = health.value?.data || health.value || {};
-    const version = document.getElementById("shellVersion");
-    if (version) version.textContent = text(runtime.app_version || runtime.version).replace(/^(?=\d)/, "v");
     window.sapdLicenseStatus = runtime.license || { state: "unknown", display_text: "授权状态未知" };
-    if (target) target.innerHTML = renderLocalModeStatus(window.sapdLicenseStatus);
+    syncLicenseStatusBadge();
     updateMcpStatusMonitor(mcp.value?.data || mcp.value || null, { error: mcp.status === "rejected" });
   }
 
@@ -1182,14 +1345,22 @@
       return {
         item,
         parent: parentForRoute(normalized),
-        description: PAGE_DESCRIPTIONS[normalized] || PAGE_DESCRIPTIONS[rootRoute] || "该页面已进入导航规划，等待独立设计和数据契约确认。",
+        description: PAGE_DESCRIPTIONS[normalized] || PAGE_DESCRIPTIONS[rootRoute] || "此页面暂未开放。",
         target: getRouteTarget(normalized),
       };
     },
     routeForView,
+    canRestoreMaintenanceTab,
     mountApplicationShell,
     updateApplicationShell,
+    updateDirectoryBackLink,
     setAuxiliaryLayerState,
+    serviceAnnotationAnchor,
+    watchSearchNavigation,
+    restoreMaintenanceScrollPosition,
+    restoreMaintenanceTrigger,
+    captureCapabilityScroll,
+    restoreCapabilityScroll,
     renderTopBar,
     renderGlobalSearch,
     renderSideNavigation,

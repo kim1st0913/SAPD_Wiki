@@ -1,0 +1,230 @@
+/* Shared inspector, catalogue, capability tree and lifecycle controls. */
+#app #maintenanceWorkspace:has(> #sourceDetailPane[data-shell-open="true"]) {
+  grid-template-rows:minmax(0,1fr);
+  /* The original shell fixes this track to one column. */
+  grid-template-columns:var(--inspector-columns,minmax(0,1fr) clamp(314px,24vw,400px))!important;
+  gap:14px; align-items:stretch;
+}
+#app #maintenanceWorkspace #sourceCatalogPane { min-width:0; grid-column:1; grid-row:1; }
+#app #maintenanceWorkspace #sourceDetailPane[data-shell-open="true"] {
+  display:grid; position:relative; inset:auto; grid-area:1 / 2; grid-template-rows:auto minmax(0,1fr);
+  width:auto; min-width:0; max-width:none; height:auto; min-height:0; max-height:100%;
+  box-shadow:var(--shell-shadow); border:1px solid #ffffffbd; z-index:2;
+}
+#app #sourceDetailPane .pane-head { padding:12px 16px; border-bottom:1px solid var(--shell-hair) }
+#app #sourceDetailPane .shell-auxiliary-dismiss {
+  font:560 13px/1.5 var(--r3font); background:#ffffffbf; border:0; color:var(--shell-blue); border-radius:8px;
+  box-shadow:0 1px 4px #16395c10, inset 0 0 0 1px #30527012;
+}
+#app #sourceDetailPane .shell-auxiliary-dismiss:hover { background:white; color:#004993 }
+#app #sourceDetailPane #sourceDetail { min-width:0; overflow-wrap:anywhere; overscroll-behavior:contain; }
+#app #sourceDetailPane .r3-facts > div { grid-template-columns:minmax(75px,32%) minmax(0,1fr) }
+#app #maintenanceWorkspace #sourceList .source-local-search-toolbar {
+  min-height:52px; padding:8px 14px; gap:10px;
+}
+#app #maintenanceWorkspace #sourceList .source-catalog-tools {
+  width:min(100%,355px); max-width:100%; min-width:0; height:35px; border-radius:10px;
+}
+#app #sourceList .r31-scope-heading { display:flex; align-items:center; gap:7px; color:#516783; font:565 13px/1.4 var(--r3font) }
+#app #maintenanceWorkspace #sourceList .mlps-level-3-table { width:100%; min-width:0; table-layout:fixed }
+#app #sourceList .mlps-level-3-table tr:not(.standard-group-row) > :first-child {
+  width:calc(100% - 154px); min-width:0; padding-inline:16px; white-space:normal; overflow-wrap:anywhere;
+}
+#app #sourceList .mlps-level-3-table tr:not(.standard-group-row) > :last-child {
+  width:154px; min-width:0; max-width:none; padding-inline:10px; overflow-wrap:anywhere;
+}
+#app #sourceList .mlps-level-3-table .standard-group-row td { min-width:0; width:auto }
+#app #sourceList .mlps-level-3-table .standard-group-detail td:first-child::before { content:none }
+#app #sourceList .mlps-level-3-table .standard-group-detail td:first-child { font:465 14px/1.65 var(--r3font) }
+#app #sourceList .mlps-level-3-table .standard-group-detail.active td:first-child { box-shadow:inset 3px 0 #0879e7 }
+#app #maintenanceWorkspace #sourceList .technical-service-maintenance-table :is(.r3-links>span,.service-ownership-line strong) {
+  white-space:normal; overflow-wrap:anywhere; text-overflow:clip;
+}
+#app #sourceList .technical-service-maintenance-table .r3-links { gap:4px }
+#app #sourceList .technical-service-maintenance-table :is([data-annotation-collapsed], .r3-more)[hidden] { display:none }
+#app #sourceList .technical-service-maintenance-table [data-annotation-collapsed]:not([hidden]) {
+  display:block; margin-block-start:4px; overflow-wrap:anywhere; white-space:normal;
+}
+#app #sourceList .standard-group-caret { display:inline-block; transform:rotate(0); }
+#app #sourceList [aria-expanded="true"] .standard-group-caret { transform:rotate(90deg); }
+#app #shellReturn button { max-width:100%; text-align:left; line-height:1.4; white-space:normal }
+#app #shellReturn { max-width:100%; min-width:0 }
+#app .shell-nav-link:is([data-app-route="/development-security"],[data-app-route="/data-security"]) { gap:7px }
+#app:not(.sidebar-collapsed) .shell-nav-link em { flex:none }
+#app:not(.sidebar-collapsed) .shell-nav-link span { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.35 }
+@media(max-width:1280px) {
+  #app #openNavigation, #app .shell-compact-brand { display:flex }
+  #app .shell-compact-brand { gap:7px; white-space:nowrap; margin-right:8px }
+  #app .shell-compact-brand b { font-size:17px; letter-spacing:-.4px }
+  html[data-sapd-ui-layout="compact"] #app .shell-nav-link { min-height:44px }
+}
+@media(max-width:1279px) {
+  /* One continuous inspector underneath the local toolbar. Preserve the
+     table's scroll owner and geometry while it is out of the tab sequence. */
+  #app #maintenanceWorkspace:has(> #sourceDetailPane[data-shell-open="true"]) {
+    --inspector-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr); gap:0;
+  }
+  #app #maintenanceWorkspace:has(> #sourceDetailPane[data-shell-open="true"]) :is(#sourceCatalogPane,#sourceList) {
+    display:grid; grid-row:1 / -1; grid-template-rows:subgrid; gap:0;
+  }
+  #app #maintenanceWorkspace:has(> #sourceDetailPane[data-shell-open="true"]) .source-local-search-body { visibility:hidden }
+  #app #maintenanceWorkspace #sourceDetailPane[data-shell-open="true"] {
+    grid-area:2 / 1; border-radius:0 0 16px 16px; background:linear-gradient(165deg,#f5f9ff,#fff 40%);
+    border-top:1px solid #dbe6f2; box-shadow:0 2px 8px #1835580a;
+  }
+  #app #sourceDetailPane #sourceDetail { width:min(100%,870px); margin-inline:auto; padding-inline:clamp(18px,3vw,38px) }
+  #app #sourceDetailPane .pane-head { padding-inline:clamp(16px,2.4vw,28px) }
+  #app #sourceDetailPane .r3-facts > div { grid-template-columns:minmax(98px,22%) minmax(0,1fr) }
+}
+@media(max-width:690px) {
+  #app #sourceList .r31-scope-heading { display:none }
+  #app #sourceList .source-local-toolbar-leading:has(.r31-scope-heading) { display:none }
+  #app #sourceList .mlps-level-3-table tr:not(.standard-group-row) > :last-child { width:119px }
+  #app #sourceList .mlps-level-3-table tr:not(.standard-group-row) > :first-child { width:calc(100% - 119px) }
+}
+
+/* Only the fallback directory needs a notice above the toolbar. */
+#app #maintenanceWorkspace #sourceList .source-local-search-body:has(.environment-directory-compatibility-notice + .capability-directory-toolbar) {
+  grid-template-rows:auto auto minmax(0,1fr);
+}
+#app #maintenanceWorkspace #sourceList .source-local-search-body:has(.environment-object-directory-table.is-master) {
+  grid-template-rows:auto minmax(0,1fr);
+}
+#app #sourceList .environment-master-context-band {
+  grid-template-columns:auto minmax(0,1fr) auto;
+  overflow-wrap:anywhere;
+}
+
+/* Directory: independent expander, code and Chinese title, no clipped IDs. */
+#app #capabilityWorkspace .capability-relation-pane { min-width:0 }
+#app #capabilityWorkspace #tree { padding:6px; scrollbar-width:thin; overflow-x:hidden; }
+#app #tree .tree-node-row {
+  --indent:7px; --tone:#507594; display:grid; width:100%; min-width:0; max-width:100%;
+  grid-template-columns:16px minmax(0,1fr) auto; grid-template-rows:auto auto;
+  align-items:center; column-gap:4px; row-gap:2px; margin:1px 0; text-align:left;
+  padding:7px 9px 8px var(--indent); height:auto; max-height:none; min-height:51px;
+  border:1px solid transparent; border-radius:10px; background:none; box-shadow:none;
+}
+#app #tree .tree-level-1 { --indent:17px; --tone:#377caf }
+#app #tree .tree-level-2 { --indent:27px; --tone:#357969 }
+#app #tree .tree-level-3 { --indent:37px; --tone:#7e6aa9 }
+#app #tree .tree-node-row:hover { background:#ffffff96 }
+#app #tree .tree-node-row.active { background:linear-gradient(#fff,#f8fcff); border-color:#b6d5ef; box-shadow:0 2px 6px #1f4f7c12 }
+#app #tree .tree-node-row .node-copy { display:contents }
+#app #tree .tree-node-row .node-expander {
+  grid-area:1 / 1; display:grid; place-items:center; width:16px; height:16px;
+  margin:0; padding:0; background:none; border:0; box-shadow:none; color:#607993; font-size:15px;
+}
+#app #tree .tree-node-row .node-expander.is-empty::after {
+  content:""; width:6px; height:6px; border-radius:50%; background:var(--tone);
+}
+#app #tree .tree-node-row .node-level-label {
+  grid-area:1 / 3; width:auto; min-width:0; height:auto; min-height:0; background:none;
+  border:0; box-shadow:none; padding:0; color:#61748b; font:520 11px/1.3 var(--r3font);
+}
+#app #tree .tree-node-row .node-code {
+  grid-area:1 / 2; display:block; width:auto; min-width:0; max-width:none; padding:0; margin:0;
+  font:600 12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.01em;
+  color:var(--tone); white-space:nowrap; overflow:visible; text-overflow:clip;
+}
+#app #tree .tree-node-row .node-title {
+  grid-area:2 / 1 / 3 / -1; display:block; width:auto; max-width:none; max-height:none;
+  font:520 13.5px/1.42 var(--r3font); color:#22374e; overflow:visible;
+  white-space:normal; overflow-wrap:anywhere; text-overflow:clip; -webkit-line-clamp:unset;
+}
+#app #tree .tree-node-row.active :is(.node-title,.node-code) { color:#065fae; font-weight:655 }
+#app #capabilityWorkspace .capability-workspace-control { align-items:center; padding:9px 12px }
+#app #capabilityWorkspace .capability-title-tabs { display:flex; min-width:0; flex-wrap:wrap; row-gap:3px; overflow:visible }
+#app #capabilityWorkspace .capability-title-tabs .relation-view-tab { min-width:0; padding-inline:10px; white-space:nowrap }
+#app #capabilityWorkspace .management-mapping-section .semantic-mapping-table {
+  width:100%; table-layout:fixed; min-width:0; border-spacing:0;
+}
+#app #capabilityWorkspace .management-mapping-section :is(th,td) {
+  min-width:0; max-width:none; padding:11px 9px; text-align:left; vertical-align:top;
+  overflow-wrap:anywhere; white-space:normal; font-size:13px; line-height:1.55;
+}
+#app #capabilityWorkspace .management-mapping-section th:nth-child(1) { width:18% }
+#app #capabilityWorkspace .management-mapping-section th:nth-child(2) { width:44% }
+#app #capabilityWorkspace .management-mapping-section th:nth-child(3) { width:18% }
+#app #capabilityWorkspace .management-mapping-section th:nth-child(4) { width:20% }
+#app #capabilityWorkspace .management-mapping-section .function-layer-buckets { display:grid; min-width:0; gap:12px }
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; min-width:0; padding:0; border:0; background:none }
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket small { color:#576b7e; font:565 12px/1.4 var(--r3font) }
+#app #capabilityWorkspace .management-mapping-section .function-layer-bucket em { display:flex; flex-wrap:wrap; gap:5px; min-width:0; font-style:normal }
+#app #capabilityWorkspace .management-mapping-section :is(.relation-chip,.function-layer-bucket em span) {
+  display:inline-flex; align-items:center; min-width:0; max-width:100%; min-height:0; height:auto;
+  margin:0; padding:5px 7px; font:520 13px/1.5 var(--r3font); color:#2a6355; white-space:normal;
+  border:1px solid #2a635513; background:#ecf5f1; box-shadow:none; border-radius:8px;
+}
+#app #capabilityWorkspace .management-mapping-section .relation-chip {
+  background:#f1f5fa; color:#304966; border-color:#3049660c; margin-bottom:5px;
+}
+#app #capabilityWorkspace .management-mapping-section .relation-chip-text {
+  display:block; max-height:none; max-width:100%; min-width:0; padding:0; margin:0; border:0;
+  color:inherit; box-shadow:none; background:none; white-space:normal; overflow-wrap:anywhere; text-align:left;
+}
+#app #capabilityWorkspace .r31-activities { border-top:1px solid var(--shell-hair); padding-top:8px }
+#app #capabilityWorkspace .r31-activities small { display:block; color:#66768a; margin-bottom:5px }
+@media(max-width:680px) {
+  #app #capabilityWorkspace .management-mapping-section .semantic-mapping-table { min-width:565px }
+  #app #capabilityWorkspace .management-mapping-section .semantic-scroll { overflow:auto }
+}
+
+/* Keep sequence labels equal-width and separate from search. */
+#app #devLifecycleNav { --stages:8; --selected:var(--shell-accent) }
+#app #dataLifecycleNav { --stages:7; --selected:linear-gradient(175deg,#149e9c,#087773) }
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row { border-radius:10px }
+/* Match the protected lifecycle selection colors and text in styles.css. */
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active {
+  background:var(--selected)!important; border:1px solid #133f6326; border-color:#133f6326!important; color:white!important;
+  box-shadow:inset 0 1px #ffffff4d,0 2px 5px #183b611c!important;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active :is(strong,.stage-tab-code) {
+  color:white!important; border:0; text-decoration:none; background:none;
+}
+#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active::after { content:none }
+#app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-workbench-table th {
+  background:#f0f4f9; color:#465b73; font-weight:620!important;
+}
+#app #dataLifecycleWorkspace .data-lifecycle-technical-table .relation-chip {
+  background:#eaf2fb!important; color:#284d78!important; border:1px solid #36587c10; border-color:#36587c10!important;
+  border-radius:8px; box-shadow:none; font:540 13px/1.5 var(--r3font);
+}
+#app #dataLifecycleWorkspace .data-lifecycle-technical-table .relation-chip-text {
+  color:inherit; background:none; border:none; box-shadow:none;
+}
+@media(max-width:1360px) {
+  #app :is(#devLifecycleNav,#dataLifecycleNav) { display:grid; width:100%; grid-template-columns:repeat(var(--stages),minmax(0,1fr)) }
+}
+@media(max-width:810px) {
+  #app :is(#devLifecycleNav,#dataLifecycleNav) { grid-template-columns:repeat(4,minmax(0,1fr)) }
+}
+@media(max-width:420px) {
+  #app :is(#devLifecycleNav,#dataLifecycleNav) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(prefers-reduced-motion:no-preference) {
+  #app #sourceDetailPane[data-shell-open="true"] { animation:inspect-enter .23s cubic-bezier(.22,1,.36,1) }
+  #app #sourceDetail > * { animation:inspect-fade .12s ease-out }
+  #app #sourceList .maintenance-data-row td { transition:background-color 80ms ease }
+  #app :is(.relation-view-tab,.lifecycle-nav-row,.node-expander,.standard-group-caret,.shell-disclosure svg) {
+    transition:transform .18s cubic-bezier(.22,1,.36,1),background-color .18s,color .18s,box-shadow .18s;
+  }
+  #app :is(.relation-view-tab,.lifecycle-nav-row,.shell-nav-link):active { transform:scale(.98) }
+}
+@keyframes inspect-enter { from { transform:translateX(10px); opacity:.35 } }
+@keyframes inspect-fade { from { opacity:.5 } }
+#app #capabilityWorkspace .capability-workspace-control .capability-workbench-tools.page-search-control {
+  width:min(355px,100%); flex:1 1 265px; min-width:0; max-width:355px;
+}
+
+/* A width-based flex basis becomes a height when the shell stacks its tools. */
+@media (max-width:1180px) {
+  #app #capabilityWorkspace .capability-workspace-control.page-local-search-toolbar {
+    flex-flow:row wrap; align-items:center; gap:7px 10px;
+  }
+  #app #capabilityWorkspace .capability-workspace-control .capability-workbench-tools.page-search-control {
+    flex:1 1 240px; height:40px; max-height:40px;
+  }
+  #app #capabilityWorkspace .capability-title-tabs .relation-view-tab { padding-inline:8px }
+}

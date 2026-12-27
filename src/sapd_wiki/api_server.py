@@ -4813,7 +4813,8 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(create_envelope(delete_user_note(note_id)))
             else:
                 query = parse_qs(parsed.query)
-                target_ref = unquote((query.get("target_ref") or [""])[0])
+                # parse_qs decoded the URL once. Escapes inside the key are literal.
+                target_ref = (query.get("target_ref") or [""])[0]
                 self._send_json(create_envelope(delete_user_favorite(target_ref)))
         except ValueError as exc:
             self._send_json(create_envelope({"error": "bad_request", "message": str(exc)}), status=400)

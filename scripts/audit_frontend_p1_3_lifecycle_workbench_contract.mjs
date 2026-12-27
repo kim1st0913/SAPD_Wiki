@@ -51,6 +51,7 @@ async function main() {
       },
     },
   };
+  vm.runInNewContext(viewModelsSource, context, { filename: "viewModels.js" });
   vm.runInNewContext(componentSource, context, { filename: "ApplicationSecurityLifecycle.js" });
   const component = context.window.sapdComponents.ApplicationSecurityLifecycle;
   const overview = component?.renderStageOverview({
@@ -89,8 +90,22 @@ async function main() {
     stageOverview: { code: "LC-AP-X", title: "/", description: "-", status: "当前阶段", facts: [{ label: "保留数值", value: 0 }, { label: "忽略占位", value: "/" }] },
   });
   assertNoLegacyPlaceholder(placeholderProbe, "空值黄金样例", issues);
-  assert((placeholderProbe.match(/>—</g) || []).length >= 2, "纯 / 与 - 未统一渲染为 —", issues);
+  assert(placeholderProbe.includes(">—<") && !placeholderProbe.includes("<p>"), "标题空值应显示为 —，无定义时不应保留空段落", issues);
   assert(placeholderProbe.includes(">0<"), "合法数值 0 被空值规则误删", issues);
+
+  const stage = { stageId: "AP", mainActivity: "主要活动", mainActivityReference: "合规要求\n原始文件.xlsx", securityActivities: "安全活动" };
+  const compact = component.renderRelationTable({ rows: [stage], selectedStageId: stage.stageId });
+  assert((compact.match(/r3-compact-fields/g) || []).length === 2 && !compact.includes("潜在安全威胁场景")
+    && !compact.includes("阶段目标") && compact.includes("合规要求") && !compact.includes("原始文件.xlsx"), "开发阶段应收拢两张表全空列并保留业务引用", issues);
+  const expanded = component.renderRelationTable({ rows: [stage, { ...stage, stageGoal: "目标", threatScenarios: "新增场景" }], selectedStageId: stage.stageId });
+  assert(includesAll(expanded, ["潜在安全威胁场景", "新增场景", "阶段目标"]), "后续行有值时应保留整列", issues);
+  const scene = { stageId: "DT", scenes: [{ title: "场景甲" }, { title: "场景乙" }] };
+  const dataProbe = (rows) => component.renderRelationTable({ mode: "data", rows, selectedStageId: scene.stageId });
+  assert(dataProbe([scene]).includes('class="r3-scenes"') && !dataProbe([scene]).includes("过程定义"), "场景无定义时应省略两列空定义", issues);
+  const full = dataProbe([{ ...scene, processDefinition: "仅属于本过程的说明" }]);
+  assert(includesAll(full, ['rowspan="2"', "仅属于本过程的说明", "场景甲", "场景乙"]), "过程定义和场景分组不可丢失", issues);
+  const defined = dataProbe([{ ...scene, scenes: [{ title: "场景甲", description: "场景说明" }] }]);
+  assert(!defined.includes('class="r3-scenes"') && defined.includes("场景说明"), "场景定义有值时应保留场景表", issues);
 
   const viewModelContext = {
     window: {
@@ -157,6 +172,14 @@ async function main() {
       selectedStageId: stage.id,
     })}`;
     assertNoLegacyPlaceholder(rendered, `LC-DT ${stage.code || stage.id}`, issues);
+    const [row] = model.relationRows;
+    if (model.relationRows.length === 1 && row.scenes?.length) {
+      const hasDefinition = Boolean(row.processDefinition || row.scenes.some((scene) => scene.description));
+      assert(rendered.includes('class="r3-scenes"') === !hasDefinition,
+        `${stage.code} 应按实际过程和场景定义决定是否折叠空列`, issues);
+      assert((rendered.match(/class="data-scenario-title-cell"/g) || []).length === row.scenes.length,
+        `${stage.code} 应保留所有场景`, issues);
+    }
     renderedLifecycleStages += 1;
   }
   for (const { stage, item } of lifecycleModuleItems) {

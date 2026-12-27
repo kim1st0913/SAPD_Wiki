@@ -37,7 +37,7 @@
   function render({ rows, selectedId, emptyState }) {
     const tableRows = utils.list(rows);
     if (!tableRows.length) {
-      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术措施数据，请确认 ETL 是否已导出 security_technical_measures。")}</div>`;
+      return `<div class="maintenance-empty-state">${utils.escapeHtml(emptyState || "暂无安全技术措施。")}</div>`;
     }
     return `
       <div class="maintenance-table-scroll">

@@ -144,6 +144,9 @@ const suites = {
       ], {
         env: { PYTHONPATH: "src" },
       }),
+      command("static:native-ui-entry", "正式前端资源、动态加载与离线打包筛选", "python3", [
+        "-B", "-m", "unittest", "tests.test_native_ui_entry",
+      ]),
       command("static:frontend-smoke", "前端 smoke 脚本语法检查", "node", ["--check", "scripts/frontend_smoke_check.mjs"]),
       command("static:content-smoke", "内容 smoke 脚本语法检查", "node", ["--check", "scripts/frontend_content_smoke_check.mjs"]),
       command("static:dmg-parity-audit", "DMG / 5173 一致性审计脚本语法检查", "node", ["--check", "scripts/audit_mac_dmg_browser_parity_contract.mjs"]),

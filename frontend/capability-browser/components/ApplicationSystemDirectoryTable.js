@@ -2,14 +2,30 @@
   const components = (window.sapdComponents = window.sapdComponents || {});
   const utils = components.utils;
 
-  function componentChips(components = []) {
-    const rows = utils.list(components);
-    if (!rows.length) return `<span class="empty-inline">待补充</span>`;
-    return `
-      <span class="application-component-preview">
-        ${rows.map((component) => `<span>${utils.escapeHtml(utils.titleOf(component, "待补充"))}</span>`).join("")}
-      </span>
-    `;
+  // Component labels identify a relationship. The detail target is always its owning system.
+  function control(row, name, className) {
+    const label = utils.escapeHtml(name);
+    if (!row.id || name === "待补充") return `<span class="r4-unfilled">${label}</span>`;
+    const context = className === "r4-arch-title" ? name : [row.title, name].filter(Boolean).join(" · ");
+    return `<button type="button" class="${className}" data-r4-system-id="${utils.escapeHtml(row.id)}"
+      aria-label="${utils.escapeHtml(context)}，查看系统详情">${label}</button>`;
+  }
+
+  function componentLabels(row, className) {
+    const items = utils.list(row.components);
+    if (!items.length) return '<span class="r4-unfilled">待补充</span>';
+    return items.map((item) => control(row, utils.titleOf(item, "待补充"), className)).join("");
+  }
+
+  function comparison(rows) {
+    if (!rows.some((row) => utils.list(row.components).length)) return "";
+    return `<section class="r4-architecture">
+      <div class="r4-arch-head"><h3>架构组件对照</h3><span>${rows.length} 类应用系统</span></div>
+      ${rows.map((row) => `<div class="r4-arch-track">
+        ${control(row, row.title || "待补充", "r4-arch-title")}
+        <div class="r4-arch-lane">${componentLabels(row, "r4-arch-component")}</div>
+      </div>`).join("")}
+    </section>`;
   }
 
   function render({ rows, emptyState }) {
@@ -32,13 +48,14 @@
                   <tr data-maintenance-id="${utils.escapeHtml(row.id)}">
                     <td><strong>${utils.escapeHtml(row.title || "待补充")}</strong></td>
                     <td>${utils.escapeHtml(row.description || "待补充")}</td>
-                    <td>${componentChips(row.components)}</td>
+                    <td><span class="application-component-preview">${componentLabels(row, "r4-component")}</span></td>
                   </tr>
                 `,
               )
               .join("")}
           </tbody>
         </table>
+        ${comparison(dataRows)}
       </div>
     `;
   }

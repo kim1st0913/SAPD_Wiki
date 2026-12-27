@@ -20,6 +20,7 @@ from openpyxl import load_workbook
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import rehearse_data_repair_050 as r
+from scripts import publication_checks_050 as checks050
 from scripts import retain_reviewed_projections_050 as retained
 from scripts.audit_data_quality_043 import (
     BASE, BOOK, MANIFEST, PACKAGE_DIR, REVIEW, ROLE_FILES, SERVICE_FILES, Cells, digest, read, require, unique,
@@ -108,7 +109,7 @@ def compare_evidence(root, db, book, maintenance, reports):
             "conflicts_retained": conflicts, "display_limit_omissions": absent, "environment_object_links": "deferred"}
 
 
-def compare_fields(db, book, packages):
+def compare_fields(db, book, packages, records):
     """Compare current bytes to the actual retained fields, preserving source-version distinctions."""
     jobs = reconciled_sources.verify_sheet_jobs(db)
     catalog = Cells(book[reconciled_sources.SCOPE])
@@ -125,6 +126,10 @@ def compare_fields(db, book, packages):
                     AND r.source_sheet=? AND r.source_cell=? AND r.raw_value=? AND j.id=?""",
                     (prior["id"], reconciled_sources.SCOPE, f"C{i}", raw, reconciled_sources._SCOPE_JOB)).fetchone(),
                 "scope has no matching original owner")
+        records.append({"kind":"scope", "sheet":reconciled_sources.SCOPE, "code":code,
+                        "owner_id":prior["id"], "current":[catalog.at(f"{col}{i}") for col in "BCD"],
+                        "accepted":{k:prior[k] for k in ("scenario","code","title","description")},
+                        "historical_literal_cell":f"C{i}"})
     policy = book[a.POLICY_SHEET]
     checked = 0
     for stage in packages["lifecycle-knowledge.json"]["data_lifecycle"]["processes"]:
@@ -133,8 +138,26 @@ def compare_fields(db, book, packages):
                 for src in field["sources"]:
                     require(src["sheet"] == policy.title and policy[src["cell"]].value == src["raw_value"],
                             f"policy evidence changed: {src['cell']}")
+                    records.append({"kind":"policy", "owner_id":row["id"], "accepted":src,
+                                    "current":policy[src["cell"]].value})
                     checked += 1
     require(checked == 756 and len(scopes) == 9, "incomplete field comparison")
+    # The capability-first mapping sheet is outside the historical standard job.
+    # Compare its keys only; it does not inherit that job's approval.
+    worksheet = book[reconciled_sources.STANDARD]
+    controls = exports._standard_items_for_workbench(db)[1]
+    mapped = exports._mapping_rows_from_sheet(worksheet)
+    pairs = set()
+    for item in mapped:
+        key = item["framework_code"], item["normalized_control_id"]
+        control = controls[key]
+        require(item["focus_code"] in exports.extract_focus_codes(control["related_capability_focus"]),
+                "mapping lacks a corresponding historical control")
+        pairs.add((*key, item["focus_code"]))
+        records.append({"kind":"mapping", "selected_by_standard_job":False, "owner_id":control["id"],
+                        "current_raw":worksheet[item["source"]["cell"]].value,
+                        "stored_focus_field":control["related_capability_focus"], **item})
+    require(len(mapped) == 2300 and len(pairs) == 2288, "standard comparison coverage changed")
     return {"historical_jobs": jobs, "current_workbook": reg.BOOK_SHA, "historical_workbook_bytes_available": False,
             "scope_rows_verified": len(scopes), "policy_cells_compared_to_accepted_package": checked,
             "scope_note": "9cd68f63 仅批准两条关系。26 项以 6 月补录和验收为凭，不作新增审批。"
@@ -260,7 +283,9 @@ def build(root, out, lifecycle):
             approvals = a.approval_boundaries(db, original[str(BOOK)])
             r.verify_export_gates(db, out, approvals)
             registry = audit_registry(db)
-            checks = compare_fields(db, book, packages)
+            checks = compare_fields(db, book, packages, reports["fields"])
+            checks["historical_comparison"] = checks050.historical_ledger(
+                db, book, out / "historical-fields.jsonl.gz")
             environment = retained.environment_evidence(baseline / PACKAGE_DIR, book)
             r.write_json(out / "environment.json", environment)
             measures = compare_evidence(root, db, book, packages[ROLE_FILES[0]], reports)
@@ -282,7 +307,7 @@ def build(root, out, lifecycle):
             identity["input_query_sha256"] = before[str(BASE)]
             results, mapping = run_exports(root, candidate, db)
             verify_exports(candidate, db, book, packages, reports, raw=True)
-            comparison = retained.retain(root, out, db, reports, results, lifecycle)
+            comparison = retained.retain(root, out, db, reports, results, lifecycle, book, environment)
             with r.read_runtime(candidate), a.BaseKnowledgeQueryService.create(
                     base_database=candidate / BASE, content_asset_db=candidate / r.ASSET,
                     cursor_key=a.api._CONTENT_CURSOR_KEY) as service:
@@ -302,8 +327,9 @@ def build(root, out, lifecycle):
     after = r.hashes(candidate)
     require(before.keys() <= after.keys() and after[str(r.ASSET)] == before[str(r.ASSET)]
             and after[str(BASE)] == identity["after"]["artifact_db_sha256"], "candidate drift")
-    changes = {name: {"before": before.get(name), "after": after[name]} for name in sorted(after)
-               if before.get(name) != after[name]}
+    changes = checks050.delta(before, after)
+    r.write_json(out / "rollback.json", checks050.rollback_plan(before, changes))
+    comparison["standard_batch"] = checks050.standard_batch(baseline/PACKAGE_DIR, candidate/PACKAGE_DIR)
     comparison["database_changes"] = changes_db
     comparison["scope"] = retained.validate_scope(baseline/PACKAGE_DIR, candidate/PACKAGE_DIR, changes, lifecycle)
     comparison["candidate_changes"] = retained.compare_packages(
@@ -322,19 +348,25 @@ def build(root, out, lifecycle):
     for name, obj in (("summary", summary), ("inputs", original), ("changes", changes), ("approvals", checks),
                       ("lifecycle", delta)):
         r.write_json(out / f"{name}.json", obj)
-    for key, name in (("dictionary","roles"), ("measures","measures"), ("standards","standards")):
+    for key, name in (("dictionary","roles"), ("measures","measures"), ("standards","standards"), ("fields","field-checks")):
         (out / f"{name}.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n"
                                                    for row in reports[key]), encoding="utf-8")
     (out / "SHA256SUMS").write_text(r.checksum_text(r.hashes(out)), encoding="utf-8")
     return summary
 
 
-def restore(run, out):
+def verify_run(run):
     stored = r.hashes(run)
     require(stored.pop("SHA256SUMS", None) and (run / "SHA256SUMS").read_text(encoding="utf-8")
             == r.checksum_text(stored), "rehearsal checksum mismatch")
     require(read(run / "summary.json")["status"] == STATUS, "not a completed candidate")
-    require(packet(r.hashes(run/"baseline")) == BASELINE_SET, "unrecognized baseline")
+    before = r.hashes(run/"baseline")
+    require(packet(before) == BASELINE_SET, "unrecognized baseline")
+    return before
+
+
+def restore(run, out):
+    verify_run(run)
     r.snapshot(run / "baseline", out)
     restored = r.hashes(out)
     require(packet(restored) == BASELINE_SET, "rollback mismatch")
@@ -342,16 +374,76 @@ def restore(run, out):
             "all_files_byte_identical":True, "release_ready":False}
 
 
+def preflight(run, root, copies=()):
+    """Recheck evidence on disk. This program never accepts a release authorization."""
+    before = verify_run(run)
+    baseline, candidate = run / "baseline", run / "candidate"
+    summary, approvals = read(run/"summary.json"), read(run/"approvals.json")
+    require(summary["publication_authorized"] is False and summary["release_ready"] is False
+            and approvals["publication_authorized"] is False, "invalid authorization claim")
+    original = inputs(root)
+    require(original == read(run/"inputs.json"), "input manifest differs")
+    changes = checks050.delta(before, r.hashes(candidate))
+    require(changes == read(run/"changes.json") and checks050.rollback_plan(before, changes) ==
+            read(run/"rollback.json"), "file delta or backup plan mismatch")
+    comparison = read(run/"comparison.json")
+    require(checks050.standard_batch(baseline/PACKAGE_DIR, candidate/PACKAGE_DIR) == comparison["standard_batch"],
+            "standard batch breakdown differs")
+    lifecycle = bool(summary["lifecycle"])
+    require(retained.validate_scope(baseline/PACKAGE_DIR, candidate/PACKAGE_DIR, changes, lifecycle) ==
+            comparison["scope"], "candidate file scope mismatch")
+    with closing(a.open_base(baseline/BASE)) as old, closing(a.open_base(candidate/BASE)) as db:
+        require(audit_registry(old) == audit_registry(db) == approvals["registry"], "approval registry changed")
+        validate_base_export(db)
+        require(reconciled_sources.registered_candidate(db), "unmarked candidate")
+        try:
+            reconciled_sources.candidate_input(db, output=candidate/PACKAGE_DIR)
+        except ValueError as exc:
+            require("isolated workbook comparison required" in str(exc), "unexpected export guard")
+        else:
+            raise ValueError("candidate escaped ordinary export guard")
+        require(retained.verify_database_changes(db, baseline/BASE, lifecycle) == comparison["database_changes"],
+                "database delta differs")
+        jobs = reconciled_sources.verify_sheet_jobs(old)
+        historical = checks050.historical_copies(jobs, copies)
+        packages = {name:read(baseline/PACKAGE_DIR/name) for name in (ROLE_FILES[0], retained.LC)}
+        with closing(load_workbook(root/BOOK, data_only=True, keep_links=False)) as book:
+            fields = []
+            require(all(approvals[k] == v for k,v in compare_fields(old, book, packages, fields).items()),
+                    "source comparison changed")
+            with (run/"field-checks.jsonl").open(encoding="utf-8") as stream:
+                require(fields == [json.loads(line) for line in stream], "compared fields differ")
+            require(checks050.historical_ledger(old, book, run/"historical-fields.jsonl.gz", verify=True)
+                    == approvals["historical_comparison"], "historical observations differ")
+    require(inputs(root) == original, "input drift during preflight")
+    blockers = ["REPLACEMENT_NOT_AUTHORIZED", "ISOLATED_CANDIDATE_ONLY"]
+    if historical["missing_sha256"]:
+        blockers.append("HISTORICAL_WORKBOOKS_MISSING")
+    return {"status":"publication_blocked", "publication_authorized":False, "release_ready":False,
+            "evidence_verified":True, "blockers":blockers, "historical":historical,
+            "backup_files":len(before), "changed_files":len(changes), "fields_checked":len(fields),
+            "approval_registry_unchanged":True, "writes":0}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--source-root", type=Path, default=ROOT)
     source.add_argument("--restore", type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    source.add_argument("--preflight", type=Path, help="verify an isolated run read-only, exit 2 if blocked")
+    parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--historical-copy", action="append", type=Path, default=[])
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--with-lifecycle", action="store_true")
     args = parser.parse_args(argv)
     try:
-        root = (args.restore or args.source_root).resolve(strict=True)
+        require(not (args.restore and args.source_root), "restore has no source root")
+        root = (args.restore or args.source_root or ROOT).resolve(strict=True)
+        if args.preflight:
+            require(not args.output and not args.with_lifecycle, "read-only preflight does not accept output")
+            result = preflight(args.preflight.resolve(strict=True), root, args.historical_copy)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 2
+        require(args.output and not args.historical_copy, "output required; historical copies only for preflight")
         target = args.output.resolve()
         require(not args.output.is_symlink() and not target.exists(), "fresh destination required")
         require(not any(target.is_relative_to(d / prefix) for d in (root, ROOT)

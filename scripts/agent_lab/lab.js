@@ -33,6 +33,7 @@ async function request(url, body) {
   const result = await response.json();
   if (!response.ok) {
     const error = new Error(result.error?.code || "HTTP " + response.status);
+    error.status = response.status;
     error.rejected = response.status < 500;
     throw error;
   }
@@ -93,7 +94,7 @@ function renderList() {
   if (!jobs.size) line(list, "p", "还没有创建任务。");
   for (const [id, saved] of jobs) {
     const label = (saved.operation === "review" ? "复核" : "起草") + " · " + (states[saved.state] || saved.state);
-    const button = line(list, "button", label + " · " + id.slice(-6));
+    const button = line(list, "button", label + " · " + targetName(saved.target_profile_id) + " · " + id.slice(-6));
     button.setAttribute("aria-current", String(id === active));
     button.onclick = () => readJob(id);
   }
@@ -123,7 +124,7 @@ function render(job) {
   history.replaceChildren();
   renderList();
   byId("state").textContent = states[job.state] || job.state;
-  line(panel, "h3", targetName(job.target_profile_id));
+  line(panel, "h3", targetName(job.target_profile_id) + " · " + job.job_id.slice(-6) + " · 修订 " + job.revision);
   line(panel, "p", (job.operation === "review" ? "复核现有草稿。" : "起草分析。") + job.preview.instruction);
   for (const row of job.preview.evidence) {
     line(panel, "h3", "证据 " + row.id);
@@ -152,7 +153,31 @@ function render(job) {
     waiting_auth: "本测试页不授权访问其他服务。请取消任务。",
     quarantined: "返回内容未通过校验，已隔离。",
   };
-  notify(messages[job.state] || ("当前状态为" + (states[job.state] || job.state) + "。"));
+  if (job.blocked_reason) {
+    notify("原任务的执行方、时限或材料已变化，已停用原授权。可核对记录或取消任务。" + job.blocked_reason, true);
+  } else {
+    notify(messages[job.state] || ("当前状态为" + (states[job.state] || job.state) + "。"));
+  }
+}
+function selectJob(data, expectedId) {
+  if (!data?.job_id || (expectedId && data.job_id !== expectedId)) throw new Error("任务身份不一致");
+  active = data.job_id;
+  jobs.set(active, data);
+  render(data);
+  if (["queued", "dispatching", "running", "cancelling"].includes(data.state)) {
+    poll = setTimeout(() => readJob(data.job_id), 600);
+  }
+}
+function clearSelection() {
+  active = undefined;
+  renderList();
+  byId("state").textContent = "待选择";
+  byId("current").replaceChildren();
+  byId("history").replaceChildren();
+}
+async function latest(id) {
+  const { data } = await request(base + "/" + encodeURIComponent(id) + "?after_seq=0");
+  selectJob(data, id);
 }
 async function run(url, body, expectedId) {
   if (busy) return;
@@ -160,25 +185,41 @@ async function run(url, body, expectedId) {
   busy = true;
   controls();
   try {
+    if (!body) {
+      await latest(expectedId);
+      return;
+    }
     const { data } = await request(url, body);
     if (!data?.job_id || (expectedId && data.job_id !== expectedId)) throw new Error("任务身份不一致");
+    // A repeated request returns the original receipt, possibly many revisions behind.
+    if (pending) await latest(data.job_id);
+    else selectJob(data, expectedId);
     pending = null;
-    active = data.job_id;
-    jobs.set(active, data);
-    render(data);
-    if (["queued", "dispatching", "running", "cancelling"].includes(data.state)) {
-      poll = setTimeout(() => readJob(data.job_id), 600);
-    }
   } catch (error) {
     pending = body && !error.rejected ? { url, body, expectedId } : null;
-    notify(pending ? "未获取回执。重试沿用同一请求编号，避免重复委派。" : "操作未完成，请刷新核对。" + error.message, true);
+    if (pending) {
+      notify("未获取最新回执。重试沿用同一请求编号，避免重复委派。", true);
+      return;
+    }
+    clearSelection();
+    const original = expectedId || body?.parent_job_id;
+    if (error.status === 409 && original) {
+      try {
+        await latest(original);
+        notify("操作未执行，已读取原任务的最新状态。请核对后再决定。" + error.message, true);
+        return;
+      } catch {
+        clearSelection();
+      }
+    }
+    notify("操作未完成，请重新选择任务或刷新页面。" + error.message, true);
   } finally {
     busy = false;
     controls();
   }
 }
 function readJob(id) {
-  return run(base + "/" + encodeURIComponent(id) + "?after_seq=0", null, id);
+  return run(null, null, id);
 }
 function create(parent) {
   const refs = parent
@@ -223,6 +264,9 @@ async function start() {
   if (auth?.header !== "X-SAPD-Session-Token" || !auth.session_token) throw new Error("本机测试会话不可用");
   header = { [auth.header]: auth.session_token };
   sample = await request("/agent-lab/sample.json");
+  if (sample.retained) {
+    byId("retention").textContent = "本机合成演练。任务留在指定临时目录。重启后请从列表选择原任务，核对状态。";
+  }
   byId("sample").textContent = "知识版本 " + sample.knowledge_version;
   sample.refs.forEach((ref, index) => {
     const label = line(byId("sources"), "label", "样例 " + (index + 1) + " · " + ref.canonical_ref);

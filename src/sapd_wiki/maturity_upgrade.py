@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -144,7 +145,11 @@ def _browser(raw):
     def invalid_number(value):
         raise ValueError("浏览器副本含非有限数值。")
 
-    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number)
+    def finite(value):
+        number = float(value)
+        return number if math.isfinite(number) else invalid_number(value)
+
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number, parse_float=finite)
     require(isinstance(data, dict) and data.get("version") == "2.1" and isinstance(data.get("projects"), dict)
             and isinstance(data.get("deletedProjectIds", []), list)
             and isinstance(data.get("templateLibrary", []), list), "无法识别浏览器成熟度 2.1 副本。")
@@ -190,6 +195,24 @@ def _browser_result_hash(fields):
     return m._stable_hash(value, 32)
 
 
+def _input_matches(detail, run):
+    p, t = detail["project"], detail["template"]
+    knowledge = p["knowledgeSnapshotId"]
+    # Match calculate_maturity_assessment's input exactly. Revision,
+    # display name and lastUpdatedAt are not inputs to this fingerprint.
+    rows = detail.get("scoreEntries") or []
+    entries = {m._text(row.get("scoreItemId")): row for row in rows if isinstance(row, dict)}
+    if not entries or "" in entries or len(entries) != len(rows):
+        return False
+    if p["status"] not in w.LOCKED:
+        entries = {key: {**row, "reviewElements": {}} for key, row in entries.items()}
+    basis = {"projectId": p["id"], "templateSnapshotId": t["snapshotId"], "knowledgeSnapshotId": knowledge,
+             "algorithmVersion": m.ALGORITHM_VERSION,
+             "entries": [dict(row, lastUpdatedAt=None) for row in entries.values()]}
+    fingerprint = m._stable_hash(basis, 32)
+    return run.get("id") == "maturity-calc-" + fingerprint[:20] and run.get("inputHash") == fingerprint
+
+
 def _locked_result_matches(detail, *, browser=False):
     """Verify the original calculation envelope without running the scoring engine."""
     p, t = detail["project"], detail["template"]
@@ -221,19 +244,8 @@ def _locked_result_matches(detail, *, browser=False):
         if any(owner[key] != knowledge for key in ("knowledgeSnapshotId", "knowledgeVersion", "knowledge_version")
                if key in owner):
             return False
-    # Match calculate_maturity_assessment's locked input exactly. Revision,
-    # display name and lastUpdatedAt are not inputs to this fingerprint.
-    rows = detail.get("scoreEntries") or []
-    entries = {m._text(row.get("scoreItemId")): row for row in rows if isinstance(row, dict)}
-    if not entries or "" in entries or len(entries) != len(rows):
-        return False
-    basis = {"projectId": p["id"], "templateSnapshotId": t["snapshotId"], "knowledgeSnapshotId": knowledge,
-             "algorithmVersion": m.ALGORITHM_VERSION,
-             "entries": [dict(row, lastUpdatedAt=None) for row in entries.values()]}
-    fingerprint = m._stable_hash(basis, 32)
     fields = ("summary", "categoryResults", "capabilityResults", "gapItems")
-    if (run.get("id") != "maturity-calc-" + fingerprint[:20] or run.get("inputHash") != fingerprint
-            or not all(key in result for key in fields)):
+    if not _input_matches(detail, run) or not all(key in result for key in fields):
         return False
     values = {key: result[key] for key in fields}
     if run.get("resultHash") == m._stable_hash(values, 32):
@@ -365,6 +377,8 @@ def _diagnose(db, d):
                 return
             result = d["result"]
             run = result["calculationRun"]
+            require(not d.get("resultStale") and not p.get("resultStale") and _input_matches(d, run),
+                    "原在评项目的评分输入与试算快照不符，请先核对原记录。")
             require(run["knowledgeSnapshotId"] == p["knowledgeSnapshotId"], "原知识版本与结果不一致。")
             require(run["templateSnapshotId"] == p["templateSnapshotId"] and run["algorithmVersion"] == p["algorithmVersion"]
                     and run["resultHash"] == m._stable_hash({k: result[k] for k in (
@@ -401,7 +415,8 @@ def _audit(db, root, files):
         require(actual == expected, "项目摘要与修订不一致。")
     for pid, rev, body in db.execute("SELECT * FROM revisions"):
         p = w.unpack(body)["project"]
-        require(pid in projects and pid == p["id"] and rev == p["revision"], "历史修订身份冲突。")
+        require(pid in projects and pid == p["id"] and type(rev) is int and rev > 0
+                and type(p["revision"]) is int and rev == p["revision"], "历史修订身份冲突。")
     for receipt, in db.execute("SELECT receipt FROM requests"):
         pid, rev = w.unpack(receipt)
         require(db.execute("SELECT 1 FROM revisions WHERE id=? AND rev=?", (pid, rev)).fetchone(),
@@ -529,6 +544,21 @@ def _backup(root, expect):
     return info, files
 
 
+def _retained_history(db, previous):
+    # Revisions, receipts, export registrations and template bodies are append-only.
+    for table, key in (("revisions", "id=? AND rev=?"), ("objects", "hash=?"),
+                       ("requests", "key=?"), ("exports", "hash=? AND id=? AND binding=?"),
+                       ("retired", "id=?")):
+        for row in previous.execute("SELECT * FROM " + table):
+            require(db.execute("SELECT * FROM " + table + " WHERE " + key, row[:key.count("?")]).fetchone() == row,
+                    "旧修订、模板或请求登记与备份不一致。")
+    # Pending publications can legitimately complete or become superseded.
+    for row in previous.execute("SELECT * FROM reports"):
+        if w.unpack(row[3])["state"] == "ready":
+            require(db.execute("SELECT * FROM reports WHERE id=? AND edition=?", row[:2]).fetchone() == row,
+                    "已发布报告登记与备份不一致。")
+
+
 def _recheck(db, root, files, original):
     counts, holds = _audit(db, root, files)
     recorded = {pid: rev for pid, rev in db.execute("SELECT id, rev FROM migration_holds")}
@@ -537,15 +567,15 @@ def _recheck(db, root, files, original):
         prior = _browser(original[BROWSER])[0]
         require({pid: w.unpack(body) for pid, body in db.execute("SELECT * FROM browser_originals")} == prior,
                 "浏览器历史原件与备份不一致。")
+        for pid in prior:
+            p = w._read(db, pid)["project"]
+            require(p.get("browserArchive") and p.get("readOnly") and p.get("legacyLocked")
+                    and not p.get("binding") and not p.get("deleted") and p["revision"] == 1,
+                    "浏览器历史项目的只读状态或身份已变化。")
     else:
         # Reopening after legitimate new edits must still prove retention of every old revision.
         with _offline(original[w.DATABASE]) as previous:
-            for table, key in (("revisions", "id=? AND rev=?"), ("objects", "hash=?"),
-                               ("requests", "key=?"), ("exports", "hash=? AND id=? AND binding=?"),
-                               ("retired", "id=?")):
-                for row in previous.execute("SELECT * FROM " + table):
-                    require(db.execute("SELECT * FROM " + table + " WHERE " + key, row[:key.count("?")]).fetchone() == row,
-                            "旧修订、模板或请求登记与备份不一致。")
+            _retained_history(db, previous)
         require(all(files.get(name) == data for name, data in original.items() if "/" in name),
                 "原报告文件与备份不一致。")
     return counts

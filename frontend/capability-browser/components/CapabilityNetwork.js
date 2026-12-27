@@ -561,26 +561,11 @@
       const selected = opened.has(n.key);
       const icon = icons[n.kind] || icons.service;
       return (
-        '<g class="net-node n-' +
-        n.kind +
-        (n.shared ? " shared" : "") +
-        '" data-node="' +
-        i +
-        '" data-kind="' +
-        n.kind +
-        '" data-key="' +
-        esc(n.key) +
-        '" tabindex="0" role="button" aria-label="' +
-        esc((n.category || names[n.kind]) + " " + n.label + (via ? "，" + via + " 项控制" : "")) +
-        '" ' +
-        (via ? 'aria-expanded="' + selected + '"' : "") +
-        ' style="--hue:' +
-        esc(n.color) +
-        '" transform="translate(' +
-        n.x +
-        " " +
-        n.y +
-        ')">' +
+        `<g class="net-node n-${n.kind}${n.shared ? " shared" : ""}" data-node="${i}" data-kind="${n.kind}"
+          data-key="${esc(n.key)}" tabindex="0" role="button"
+          aria-label="${esc((n.category || names[n.kind]) + " " + n.label + (via ? "，" + via + " 项控制" : ""))}"
+          ${via ? 'aria-expanded="' + selected + '"' : ""}
+          style="--hue:${esc(n.color)}" transform="translate(${n.x} ${n.y})">` +
         '<defs><linearGradient id="' +
         id +
         '" x1="0" x2=".2" y1="0" y2="1"><stop offset="0%" style="stop-color:color-mix(in srgb,var(--hue) 63%,white)"/><stop offset="60%" style="stop-color:var(--hue)"/><stop offset="100%" style="stop-color:color-mix(in srgb,var(--hue) 84%,#102a47)"/></linearGradient></defs>' +
@@ -1114,7 +1099,18 @@
         if (!box.isConnected || !area.clientWidth || !area.clientHeight) return;
         if (size[0] === area.clientWidth && size[1] === area.clientHeight) return;
         size = [area.clientWidth, area.clientHeight];
+        // A resize rebuilds both SVG nodes and the detail controls. Keep the actual
+        // focus owner, which can differ from the node with an open detail panel.
+        const focused = document.activeElement;
+        const node = visible.find((item) => item.el === focused);
+        const detailAction = info.contains(focused) ? focused.dataset.do : "";
+        const service = info.contains(focused) && focused.dataset.shellServiceId;
+        const scroll = info.scrollTop;
         draw();
+        if (active) info.scrollTop = scroll;
+        const next = node?.el || all("button", info).find((button) =>
+          (detailAction && button.dataset.do === detailAction) || (service && button.dataset.shellServiceId === service));
+        next?.focus({ preventScroll: true });
       }, 70);
     });
     resize.observe(area);

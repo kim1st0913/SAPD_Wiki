@@ -2796,7 +2796,8 @@ function activateGlobalSearchResult(result) {
   }
   const activationQuery = searchTextForActivatedResult(result);
   clearGlobalSearchPanel({ keepQuery: true });
-  activateRoute(result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route);
+  const route = result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route;
+  if (activateRoute(route, { resume: () => activateGlobalSearchResult(result) }) === false) return;
   if (result.standardFramework) state.activeStandardFramework = result.standardFramework;
   if (result.standardTableId) state.activeStandardTableId = result.standardTableId;
   if (result.referenceTab) state.activeReferenceTab = result.referenceTab;
@@ -4322,13 +4323,14 @@ function environmentSelectionForObjectId(objectId = "", environmentId = "", segm
 function annotationNoteMatchesEnvironmentSearch(note = {}) {
   const query = text(state.search).trim();
   if (!query) return true;
-  const values = [
-    annotationTargetRefStableKey(note.target_ref),
-    note.object_code,
-    note.object_title,
-    note.body && text(note.body).length <= 80 ? note.body : "",
-  ];
-  return matchesTextQuery(query, ...values);
+  const target = environmentAnnotationSelectionForNote(note);
+  if (!target) return false;
+  const view = window.sapdViewModels?.buildEnvironmentWorkspaceViewModel?.({
+    environmentWorkbench: state.environmentWorkbench, environmentWorkbenchViewModel: state.environmentWorkbenchViewModel,
+    selectedEnvironmentId: target.environmentId, selectedSegmentId: target.segmentId,
+    selectedObjectId: target.objectId, search: query,
+  });
+  return view?.selectionSource === "explicit";
 }
 
 function environmentAnnotationSelectionForNote(note = {}) {
@@ -4363,8 +4365,15 @@ function restoreEnvironmentContextFromNote(note = {}) {
   state.selectedEnvironmentId = selection.environmentId || null;
   state.selectedEnvironmentSegmentId = selection.segmentId || null;
   state.selectedEnvironmentObjectId = selection.objectId || null;
-  if (selection.environmentId) state.expandedEnvironmentIds.add(selection.environmentId);
-  if (selection.segmentId) state.expandedEnvironmentIds.add(selection.segmentId);
+  if (state.environmentCatalogCollapsed) {
+    state.environmentCatalogCollapsed = false;
+    changed = true;
+  }
+  for (const id of [selection.environmentId, selection.segmentId]) {
+    if (!id || state.expandedEnvironmentIds.has(id)) continue;
+    state.expandedEnvironmentIds.add(id);
+    changed = true;
+  }
   changed ||= before[0] !== state.selectedEnvironmentId || before[1] !== state.selectedEnvironmentSegmentId
     || before[2] !== state.selectedEnvironmentObjectId;
   return changed;
@@ -4552,13 +4561,18 @@ function maintenanceUserTarget(viewModel) {
 }
 
 function maintenanceRowTarget(section, row) {
-  return buildBaseUserTarget({
+  const target = buildBaseUserTarget({
     objectType: maintenanceUserObjectType(section, row),
     objectLabel: maintenanceUserObjectLabel(section, row),
     id: row.id,
     code: maintenanceRowCode(row, section),
     title: maintenanceRowTitle(row, section),
   });
+  // In MLPS the displayed control code identifies a group of clauses.
+  if (target && section === "standards" && row.frameworkId === "mlps-level-3" && row.id) {
+    target.targetRef = `base:standard_control:${row.id}`;
+  }
+  return target;
 }
 
 function annotationTargetFromDataset(node) {
@@ -4722,6 +4736,14 @@ function lifecycleAnnotationProcessIdForNote(note = {}, view = "", preferredProc
   const viewModel = lifecycleViewModelForAnnotation(kind, { selectedProcessId: null, search: "" });
   const rows = list(viewModel?.stageTree || viewModel?.navigationTree);
   const preferred = text(note.context_json?.process_id || preferredProcessId).trim();
+  const objectType = annotationTargetRefObjectType(note.target_ref);
+  if (["lifecycle_data_process", "lifecycle_application_stage"].includes(objectType)) {
+    if ((kind === "data") !== (objectType === "lifecycle_data_process")) return "";
+    const key = annotationTargetRefStableKey(note.target_ref);
+    const matches = rows.filter((row) => [row.id, row.code || row.order].some((value) => key && text(value).trim() === key)
+      && (!note.context_json?.process_id || row.id === preferred));
+    return matches.length === 1 ? matches[0].id : "";
+  }
   return preferred && preferred !== "_" && rows.filter((row) => text(row.id).trim() === preferred).length === 1 ? preferred : "";
 }
 
@@ -4731,6 +4753,17 @@ function lifecycleSearchIncludesProcess(kind = "", processId = "", search = "") 
   if (!text(search).trim()) return true;
   const viewModel = lifecycleViewModelForAnnotation(kind, { selectedProcessId: normalizedProcessId, search });
   return list(viewModel?.stageTree || viewModel?.navigationTree).some((row) => text(row.id).trim() === normalizedProcessId);
+}
+
+function restoreLifecycleStage(view, process) {
+  const kind = lifecycleAnnotationKindFromView(view);
+  const selected = kind === "dev" ? "selectedDevProcessId" : "selectedDataProcessId";
+  const filter = kind === "dev" ? "devLifecycleStageSearch" : "dataLifecycleStageSearch";
+  const clear = !lifecycleSearchIncludesProcess(kind, process, state[filter]);
+  const changed = clear || state[selected] !== process;
+  state[selected] = process;
+  if (clear) state[filter] = "";
+  return changed;
 }
 
 function lifecycleUserTarget(viewModel, kind = "dev") {
@@ -4761,8 +4794,10 @@ function buildUserNoteContext(target, pageTarget, node = null) {
     } else if (state.activeMaintenancePage === "references") put("reference_tab", state.activeReferenceTab);
     const row = node?.closest?.("[data-maintenance-id]");
     put("row_id", row?.dataset.maintenanceId || (target.anchorType === "object" && target.objectType !== "standard_framework" ? target.id : null));
-    put("object_id", row?.dataset.standardRowCode || (!row && target.objectType === "standard_control" && target.code !== target.id ? target.code : null));
-    const cell = node?.closest?.("td,th");
+    if (state.activeMaintenancePage !== "standards" || state.activeStandardFramework !== "mlps-level-3") {
+      put("object_id", row?.dataset.standardRowCode || (!row && target.objectType === "standard_control" && target.code !== target.id ? target.code : null));
+    }
+    const cell = target.objectType !== "standard_control" && node?.closest?.("td,th");
     if (row && cell && cell.closest("tr") === row && cell.cellIndex >= 0) put("column_id", String(annotationColumnId(cell)));
   } else if (state.activeView === "environment" || state.activeRoute === "/environment-mapping") {
     const row = node?.closest?.(".environment-tree-row");
@@ -4887,56 +4922,42 @@ function targetRefForAnnotationTarget(target) {
   return text(target?.targetRef).trim();
 }
 
-function clearAnnotationAnchorState() {
-  document
-    .querySelectorAll(
-      [
-        "[data-user-note-anchor-marked='true']",
-        "[data-user-note-anchor-active='true']",
-        "[data-user-note-anchor-cell-marked='true']",
-        "[data-user-note-anchor-cell-active='true']",
-        "[data-user-note-anchor-row-marked='true']",
-        "[data-user-note-anchor-row-active='true']",
-      ].join(","),
-    )
-    .forEach((node) => {
-      node.removeAttribute("data-user-note-anchor-marked");
-      node.removeAttribute("data-user-note-anchor-active");
-      node.removeAttribute("data-user-note-anchor-cell-marked");
-      node.removeAttribute("data-user-note-anchor-cell-active");
-      node.removeAttribute("data-user-note-anchor-row-marked");
-      node.removeAttribute("data-user-note-anchor-row-active");
-      node.removeAttribute("data-user-note-count");
-    });
+const activeAnchorAttributes = [
+  "data-user-note-anchor-active",
+  "data-user-note-anchor-cell-active",
+  "data-user-note-anchor-row-active",
+];
+const allAnchorAttributes = [
+  ...activeAnchorAttributes,
+  "data-user-note-anchor-marked",
+  "data-user-note-anchor-cell-marked",
+  "data-user-note-anchor-row-marked",
+];
+const anchorSelector = (attributes) => attributes.map((name) => `[${name}='true']`).join(",");
+const annotationTooltipSelector = "[data-annotation-tooltip]," + anchorSelector(allAnchorAttributes);
+
+function clearAnnotationAnchorState(attributes = allAnchorAttributes) {
+  document.querySelectorAll(anchorSelector(attributes)).forEach((node) => {
+    for (const name of attributes) node.removeAttribute(name);
+    if (attributes === allAnchorAttributes) node.removeAttribute("data-user-note-count");
+  });
 }
 
 function clearAnnotationActiveAnchorState() {
-  document
-    .querySelectorAll(
-      [
-        "[data-user-note-anchor-active='true']",
-        "[data-user-note-anchor-cell-active='true']",
-        "[data-user-note-anchor-row-active='true']",
-      ].join(","),
-    )
-    .forEach((node) => {
-      node.removeAttribute("data-user-note-anchor-active");
-      node.removeAttribute("data-user-note-anchor-cell-active");
-      node.removeAttribute("data-user-note-anchor-row-active");
-    });
+  clearAnnotationAnchorState(activeAnchorAttributes);
 }
 
 function activeUserNoteForCurrentPage() {
   const activeNoteId = text(state.activeUserNoteId).trim();
   const activeTargetRef = text(state.activeUserNoteTargetRef).trim();
   if (!activeNoteId && !activeTargetRef) return null;
-  return (
-    userNotesForPageRoute(state.activeRoute).find((note) => {
-      if (!annotationNoteMatchesCurrentPage(note, state.activeRoute)) return false;
-      if (activeNoteId && text(note.id).trim() === activeNoteId) return true;
-      return activeTargetRef && text(note.target_ref).trim() === activeTargetRef;
-    }) || null
-  );
+  if (activeNoteId) {
+    const note = userNoteById(activeNoteId);
+    return note && annotationNoteMatchesCurrentPage(note, state.activeRoute) ? note : null;
+  }
+  const matches = userNotesForPageRoute(state.activeRoute).filter((note) =>
+    text(note.target_ref).trim() === activeTargetRef && annotationNoteMatchesCurrentPage(note, state.activeRoute));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function markActiveAnnotationTargetFromState() {
@@ -5109,7 +5130,12 @@ function applyAnnotationAnchorMarkers({ refreshIndex = true, fallbackText = true
   }
   for (const note of notes) {
     const targetRef = text(note.target_ref).trim();
-    if (!targetRef || targetRef.startsWith("page:") || markedTargetRefs.has(targetRef)) continue;
+    if (!targetRef || targetRef.startsWith("page:")) continue;
+    if (targetRef.startsWith("base:standard_control:")) {
+      if (note.context_json?.row_id) mark(findAnnotationAnchorElement(note), targetRef, note.anchor_type);
+      continue;
+    }
+    if (markedTargetRefs.has(targetRef)) continue;
     if (!annotationTargetContextMatchesCurrent(note)) continue;
     if (exactTable && /^base:(field_value|table_row):v2:/.test(targetRef)) {
       mark(findAnnotationAnchorElement(note), targetRef, note.anchor_type);
@@ -5131,11 +5157,18 @@ function noteMatchesBranch(note, node) {
   if (note.context_invalid) return false;
   if (ctx.framework_id && ctx.framework_id !== state.activeStandardFramework) return false;
   if (ctx.table_id && ctx.table_id !== state.activeStandardTableId) return false;
+  const standardObject = state.activeView === "maintenance" && state.activeMaintenancePage === "standards" && note.target_ref?.startsWith("base:standard_control:");
+  if (standardObject) {
+    const row = node.dataset;
+    const legacy = ctx.row_id && row.standardRowCode && note.target_ref === "base:standard_control:" + row.standardRowCode;
+    if (!row.standardRowId || (!legacy && row.annotationTargetRef !== note.target_ref)) return false;
+    if (state.activeStandardFramework === "mlps-level-3" && (!note.object_title || note.object_title !== row.annotationTitle)) return false;
+  }
   if (ctx.row_id) {
     const row = node.closest?.("[data-maintenance-id]");
     if (row?.dataset.maintenanceId !== ctx.row_id) return false;
     if (ctx.object_id && row.dataset.standardRowCode !== ctx.object_id) return false;
-    if (ctx.column_id && String(annotationColumnId(node.closest?.("td,th"))) !== ctx.column_id) return false;
+    if (!standardObject && ctx.column_id && String(annotationColumnId(node.closest?.("td,th"))) !== ctx.column_id) return false;
   }
   if (ctx.environment_id) {
     const treeRow = node.closest?.(".environment-tree-row");
@@ -5144,7 +5177,11 @@ function noteMatchesBranch(note, node) {
     if (ctx.object_id && (treeRow ? treeRow.dataset.environmentObjectId : state.selectedEnvironmentObjectId) !== ctx.object_id) return false;
   }
   if (ctx.document_id && state.selectedContentId !== ctx.document_id) return false;
-  if (ctx.process_id && ctx.process_id !== (state.activeView === "dev-lifecycle" ? state.selectedDevProcessId : state.selectedDataProcessId)) return false;
+  if (ctx.process_id) {
+    const stage = node.closest?.("[data-lifecycle-id]")?.dataset.lifecycleId;
+    if (stage && stage !== ctx.process_id) return false;
+    if (ctx.process_id !== (state.activeView === "dev-lifecycle" ? state.selectedDevProcessId : state.selectedDataProcessId)) return false;
+  }
   if (ctx.capability_id && ctx.capability_id !== state.selectedCapabilityId) return false;
   return true;
 }
@@ -5167,7 +5204,9 @@ function findAnnotationAnchorElement(note, { includeHidden = false } = {}) {
     }
   }
   const ctx = note.context_json || {};
-  const nodes = new Set(annotationIndexEntriesForTargetRef(targetRef, { includeHidden })
+  const lookupRef = targetRef.startsWith("base:standard_control:") && ctx.row_id && state.activeStandardFramework === "mlps-level-3"
+    ? `base:standard_control:${ctx.row_id}` : targetRef;
+  const nodes = new Set(annotationIndexEntriesForTargetRef(lookupRef, { includeHidden })
     .map((entry) => entry.node)
     .filter((node) => (includeHidden || isAnnotationAnchorVisible(node)) && noteMatchesBranch(note, node)));
   if (nodes.size === 1) return annotationAnchorElementForNote([...nodes][0], note);
@@ -5223,10 +5262,7 @@ function restoreAnnotationContextFromNote(note) {
   const targetRef = text(note?.target_ref).trim();
   const parts = targetRef.split(":");
   if (parts[0] !== "base") return false;
-  const slideChanged = restoreGuideSlideContextFromNote(note);
-  if (slideChanged) return true;
-  const environmentChanged = restoreEnvironmentContextFromNote(note);
-  if (environmentChanged) return true;
+  if (restoreGuideSlideContextFromNote(note) || restoreEnvironmentContextFromNote(note)) return true;
   if (parts[2] !== "v2") {
     if (state.activeView !== "capabilities" || note.context_json?.capability_id) return false;
     const item = capabilityItemByCodeOrTitle(parts.slice(2).join(":") || note?.object_title);
@@ -5238,19 +5274,11 @@ function restoreAnnotationContextFromNote(note) {
     return true;
   }
   if (parts.length < 5) return false;
-  const payload = parts[2] === "v2" ? parts.slice(3) : parts.slice(2);
-  const decoded = payload.map((item) => {
-    try {
-      return decodeURIComponent(item);
-    } catch {
-      return item;
-    }
-  });
-  const view = decoded[1] || "";
+  const { context: decoded, view } = legacyAnnotationTargetMeta(targetRef);
+  const value = (index) => decoded[index] === "_" ? "" : decoded[index];
   let changed = false;
   if (view === "capabilities") {
-    const capabilityId = decoded[2] === "_" ? "" : decoded[2];
-    const tab = decoded[3] === "_" ? "" : decoded[3];
+    const [capabilityId, tab] = [value(2), value(3)];
     const item = capabilityItemById(capabilityId);
     if (item?.id && capabilityId !== state.selectedCapabilityId) {
       state.selectedCapabilityId = capabilityId;
@@ -5269,20 +5297,16 @@ function restoreAnnotationContextFromNote(note) {
       changed = true;
     }
   } else if (view === "maintenance") {
-    const maintenancePage = decoded[2] === "_" ? "" : decoded[2];
-    const referenceTab = decoded[3] === "_" ? "" : decoded[3];
-    const framework = decoded[4] === "_" ? "" : decoded[4];
-    const tableId = decoded[5] === "_" ? "" : decoded[5];
+    const [maintenancePage, referenceTab, framework, tableId] = [2, 3, 4, 5].map(value);
     if (maintenancePage && maintenancePage !== state.activeMaintenancePage) {
       state.activeMaintenancePage = maintenancePage;
       changed = true;
     }
-    if (referenceTab && referenceTab !== state.activeReferenceTab) state.activeReferenceTab = referenceTab;
-    if (framework && framework !== state.activeStandardFramework) state.activeStandardFramework = framework;
-    if (tableId && tableId !== state.activeStandardTableId) state.activeStandardTableId = tableId;
+    if (referenceTab) state.activeReferenceTab = referenceTab;
+    if (framework) state.activeStandardFramework = framework;
+    if (tableId) state.activeStandardTableId = tableId;
   } else if (view === "content") {
-    const contentPage = decoded[2] === "_" ? "" : decoded[2];
-    const contentId = decoded[3] === "_" ? "" : decoded[3];
+    const [contentPage, contentId] = [value(2), value(3)];
     const slideIndex = Number(decoded[4]);
     if (contentPage && contentPage !== state.activeContentPage) {
       state.activeContentPage = contentPage;
@@ -5296,28 +5320,9 @@ function restoreAnnotationContextFromNote(note) {
       state.selectedContentSlideIndex = slideIndex;
       changed = true;
     }
-  } else if (view === "dev-lifecycle") {
-    const legacyProcessId = decoded[2] === "_" ? "" : decoded[2];
-    const processId = lifecycleAnnotationProcessIdForNote(note, view, legacyProcessId) || legacyProcessId;
-    if (processId && processId !== state.selectedDevProcessId) {
-      state.selectedDevProcessId = processId;
-      changed = true;
-    }
-    if (processId && !lifecycleSearchIncludesProcess("dev", processId, state.devLifecycleStageSearch)) {
-      state.devLifecycleStageSearch = "";
-      changed = true;
-    }
-  } else if (view === "data-lifecycle") {
-    const legacyProcessId = decoded[2] === "_" ? "" : decoded[2];
-    const processId = lifecycleAnnotationProcessIdForNote(note, view, legacyProcessId) || legacyProcessId;
-    if (processId && processId !== state.selectedDataProcessId) {
-      state.selectedDataProcessId = processId;
-      changed = true;
-    }
-    if (processId && !lifecycleSearchIncludesProcess("data", processId, state.dataLifecycleStageSearch)) {
-      state.dataLifecycleStageSearch = "";
-      changed = true;
-    }
+  } else if (lifecycleAnnotationKindFromView(view)) {
+    const process = lifecycleAnnotationProcessIdForNote(note, view, decoded[2]);
+    if (process && process === decoded[2]) return restoreLifecycleStage(view, process);
   }
   return changed;
 }
@@ -5357,20 +5362,12 @@ function ensureStandardFrameworkLoadedForAnnotationNote(note) {
     if (!state.loadedPackages.has("standards")) await loadDataPackage("standards");
     const framework = annotationStandardFrameworkForNote(note);
     if (!framework?.id || standardFrameworkRowsLoaded(framework.id)) return;
-    const dataClient = window.sapdDataClient;
-    await dataClient
-      ?.getStandardFramework?.(framework.id)
-      .then((envelope) => {
-        const loadedFramework = envelope?.data;
-        if (!loadedFramework) return;
-        state.standards = {
-          ...(state.standards || {}),
-          loadedFrameworks: {
-            ...(state.standards?.loadedFrameworks || {}),
-            [framework.id]: loadedFramework,
-          },
-        };
-      });
+    const envelope = await window.sapdDataClient?.getStandardFramework?.(framework.id);
+    if (!envelope?.data) return;
+    state.standards = {
+      ...state.standards,
+      loadedFrameworks: { ...state.standards?.loadedFrameworks, [framework.id]: envelope.data },
+    };
   };
   const load = promiseWithTimeout(run()).finally(() => {
     state.annotationContextLoads.delete(loadKey);
@@ -5585,12 +5582,13 @@ async function prepareNoteLocation(note, current) {
     state.selectedMaintenanceId = null;
     state.search = "";
     renderMaintenance();
-    if (ctx.row_id) {
+    const standardObject = page === "standards" && ref.startsWith("base:standard_control:");
+    if (ctx.row_id || standardObject) {
       const matches = Array.from($("sourceList").querySelectorAll("[data-maintenance-id]"))
-        .filter((row) => row.dataset.maintenanceId === ctx.row_id);
+        .filter((row) => standardObject ? noteMatchesBranch(note, row) : row.dataset.maintenanceId === ctx.row_id);
       if (matches.length !== 1 || (ctx.object_id && matches[0].dataset.standardRowCode !== ctx.object_id)) return false;
       if (page === "capability-directory" && meta && !findAnnotationAnchorElement(note, { includeHidden: true })) return false;
-      state.selectedMaintenanceId = ctx.row_id;
+      state.selectedMaintenanceId = matches[0].dataset.maintenanceId;
     }
   } else if (state.activeRoute === "/environment-mapping") {
     if (!environmentAnnotationSelectionForNote(note)) return false;
@@ -5607,8 +5605,7 @@ async function prepareNoteLocation(note, current) {
   } else if (state.activeView === "dev-lifecycle" || state.activeView === "data-lifecycle") {
     const process = lifecycleAnnotationProcessIdForNote(note, state.activeView, meta?.context[2] || annotationTargetRefStableKey(ref));
     if (!process || (meta && process !== meta.context[2])) return false;
-    if (state.activeView === "dev-lifecycle") state.selectedDevProcessId = process;
-    else state.selectedDataProcessId = process;
+    restoreLifecycleStage(state.activeView, process);
   } else if (state.activeView === "capabilities" && ctx.capability_id) {
     if (!capabilityItemById(ctx.capability_id) || (meta && ctx.capability_id !== meta.context[2])) return false;
     state.selectedCapabilityId = ctx.capability_id;
@@ -5627,7 +5624,7 @@ function jumpToUserNote(noteId) {
     setAnnotationJumpFailure(note, "target_missing");
     return;
   }
-  if (route !== state.activeRoute) activateRoute(route);
+  if (route !== state.activeRoute) activateRoute(route, { resume: () => jumpToUserNote(noteId) });
   if (state.activeRoute !== destination.route) return;
   const jumpToken = ++state.annotationJumpToken;
   const isCurrentJump = () => jumpToken === state.annotationJumpToken && state.activeRoute === destination.route;
@@ -5777,33 +5774,13 @@ function jumpToUserNote(noteId) {
 }
 
 function annotationTooltipTextFromTarget(target) {
-  const node = target?.closest?.(
-    [
-      "[data-annotation-tooltip]",
-      "[data-user-note-anchor-marked='true']",
-      "[data-user-note-anchor-active='true']",
-      "[data-user-note-anchor-cell-marked='true']",
-      "[data-user-note-anchor-cell-active='true']",
-      "[data-user-note-anchor-row-marked='true']",
-      "[data-user-note-anchor-row-active='true']",
-    ].join(","),
-  );
+  const node = annotationTooltipHost(target);
   if (!node) return "";
   return text(node.dataset?.annotationTooltip || node.getAttribute("title") || node.dataset?.copyText || node.textContent).trim();
 }
 
 function annotationTooltipHost(target) {
-  return target?.closest?.(
-    [
-      "[data-annotation-tooltip]",
-      "[data-user-note-anchor-marked='true']",
-      "[data-user-note-anchor-active='true']",
-      "[data-user-note-anchor-cell-marked='true']",
-      "[data-user-note-anchor-cell-active='true']",
-      "[data-user-note-anchor-row-marked='true']",
-      "[data-user-note-anchor-row-active='true']",
-    ].join(","),
-  );
+  return target?.closest?.(annotationTooltipSelector);
 }
 
 function stripNativeAnnotationTitle(host) { if (host?.hasAttribute?.("title")) host.removeAttribute("title"); }
@@ -6654,7 +6631,11 @@ async function handleUserNoteDelete(noteId) {
   const deleted = await writeDrawerIssue(() => deleteVerifiedUserNote(noteId), "删除失败");
   if (!deleted) return;
   if (state.userAnnotationEditingNoteId === noteId) handleUserNoteEditCancel();
-  if (state.activeUserNoteId === noteId) state.activeUserNoteId = "";
+  if (state.activeUserNoteId === noteId) {
+    state.activeUserNoteId = "";
+    state.activeUserNoteTargetRef = "";
+    state.activeUserNoteAnchorType = "";
+  }
   announceAppStatus("Issue 已删除。");
 }
 
@@ -10229,16 +10210,32 @@ function activateRoute(route, options = {}) {
   const keepDirectory = directoryReturn && state.activeRoute === "/capability-mapping";
   const isWorkbenchIssueRoute = target.route === "/workbench/annotations";
   const enterIssues = isWorkbenchIssueRoute && (routeChanged || options.workbenchIssueId || options.workbenchIssueStatus || options.resetIssueFilters);
-  if (!options.skipAnnotationGuard && (routeChanged || enterIssues || target.route === "/search") && deferIssueNavigation(
-    () => keepDirectory ? window.history.back() : activateRoute(route, {
-      ...options, returnToFocus: options.returnToFocus || options.fromBrowser,
-      fromBrowser: false, skipAnnotationGuard: true,
-    }),
-    target.description || target.route || "新页面",
-  )) {
-    if (keepDirectory) syncBrowserRoute(state.activeRoute, { fromDirectory: true });
-    else if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
-    return;
+  const origin = state.activeRoute;
+  const leavingProject = routeChanged && state.activeView === "workbench" && workbenchRouteType() === "maturity-project";
+  // Undo one traversal for both prompts. Replacing the previous entry would erase the project list.
+  const offset = leavingProject && options.fromBrowser && window.history?.go
+    ? state.activeRouteDepth - (window.history.state?.sapdDepth || 0) : 0;
+  if (offset && state.restoringMaturityHistory) return false;
+  const resume = () => {
+    if (state.activeRoute !== origin) return;
+    if (offset) window.history.go(-offset);
+    else if (keepDirectory) window.history.back();
+    else if (options.resume) options.resume();
+    else activateRoute(route, { ...options, fromBrowser: false, returnToFocus: options.returnToFocus || options.fromBrowser });
+  };
+  const deferScore = () => leavingProject && window.sapdComponents?.MaturityAssessmentWorkbench?.deferNavigation?.(resume);
+  const afterIssue = () => {
+    if (state.activeRoute === origin && !deferScore()) resume();
+  };
+  const pendingIssue = !options.skipAnnotationGuard && (routeChanged || enterIssues || target.route === "/search")
+    && deferIssueNavigation(afterIssue, target.description || target.route || "新页面");
+  if (pendingIssue || deferScore()) {
+    if (offset) {
+      state.restoringMaturityHistory = true;
+      window.history.go(offset);
+    } else if (keepDirectory) syncBrowserRoute(origin, { fromDirectory: true });
+    else if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : origin, { replace: true });
+    return false;
   }
   const shell = window.sapdComponents.AppShell;
   if (routeChanged && !options.fromBrowser && !options.replace && (target.route === "/search" || options.capabilityTarget)) {
@@ -10322,10 +10319,12 @@ function activateRoute(route, options = {}) {
   } else if (normalizeAppRoute(route) !== state.activeRoute) {
     syncBrowserRoute(state.activeRoute, { replace: true });
   }
+  state.activeRouteDepth = window.history?.state?.sapdDepth || 0;
 }
 
 function restoreRouteFromLocation() {
   const route = routeFromBrowserLocation();
+  if (normalizeAppRoute(route) === state.activeRoute) state.restoringMaturityHistory = false;
   // A history traversal can emit both popstate and hashchange. Replaying the same
   // route would replace the row we just focused and reset the selected object.
   if (normalizeAppRoute(route) === state.activeRoute &&
@@ -14061,7 +14060,7 @@ async function init() {
   await loadScriptOnce("./models/relationGraphModel.js?v=capability-graph-focus-untangle-20260608-3", () => Boolean(window.sapdModels?.buildLocalRelationGraphModel));
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
   await loadScriptOnce("./components/CapabilityNetworkLayout.js?v=native-r52-1", () => Boolean(window.sapdComponents?.CapabilityNetworkLayout));
-  await loadScriptOnce("./components/CapabilityNetwork.js?v=native-r52-1", () => Boolean(window.sapdComponents?.CapabilityNetwork));
+  await loadScriptOnce("./components/CapabilityNetwork.js?v=native-r52-1-b5", () => Boolean(window.sapdComponents?.CapabilityNetwork));
   await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1-native-r31-20261226-1-native-r52-20261227-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
   await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221-native-r52-20261227-1", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));

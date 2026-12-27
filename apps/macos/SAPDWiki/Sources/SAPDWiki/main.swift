@@ -1,7 +1,6 @@
 import Cocoa
 import Darwin
 import Foundation
-import UniformTypeIdentifiers
 import WebKit
 
 private let bundleIdentifier = "com.sapd.wiki.macos"
@@ -720,10 +719,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private(set) var webView: WKWebView?
     private let workspace = DesktopWorkspace()
     let dialogs = DesktopDialogs()
+    let files = DesktopFiles()
+    var downloadDirectory: URL {
+        (settings ?? AppSettingsStore.load() ?? AppSettingsStore.defaultSettings()).downloadDirectory
+    }
     private var backendProcess: Process?
     private var runtimeRoot: URL?
     private var isTerminating = false
     private var settings: AppSettings?
+    #if SAPD_DESKTOP_PROBE
+    func configureProbeWorkspace(_ root: URL) throws {
+        // Foundation standardizes /private/tmp as /tmp, which is a symlink. Keep
+        // the validated physical path instead of weakening production file guards.
+        let paths = AppSettings(dataRoot: root, importDirectory: root.appendingPathComponent("import"),
+                                downloadDirectory: root.appendingPathComponent("export"))
+        for directory in [paths.importDirectory, paths.downloadDirectory] {
+            try RuntimeIntegrity.rejectSymbolicLinksInWritePath(directory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        settings = paths
+    }
+    #endif
+
     private var settingsWindow: NSWindow?
     private var settingsDataRootField: NSTextField?
     private var settingsImportField: NSTextField?
@@ -811,6 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        files.cancelOpenPanel()
         dialogs.setOrigin(nil)
         workspace.remember(window)
         stopBackend()
@@ -1171,10 +1189,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func isTrustedSettingsMessage(_ message: WKScriptMessage) -> Bool {
-        guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url else {
-            return false
-        }
-        return url.scheme == "http" && url.host == "127.0.0.1" && url.port != nil
+        guard let webView, message.webView === webView else { return false }
+        return dialogs.accepts(webView, frame: message.frameInfo)
     }
 
     func userContentController(
@@ -1257,25 +1273,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
-        let current = settings ?? AppSettingsStore.load() ?? AppSettingsStore.defaultSettings()
-        let panel = NSOpenPanel()
-        panel.title = "选择要导入的文件"
-        panel.message = "默认打开文件上传路径；也可以选择其他位置的 XLSX 文件。"
-        panel.prompt = "导入"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = parameters.allowsDirectories
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.directoryURL = current.importDirectory
-        if let xlsxType = UTType(filenameExtension: "xlsx") {
-            panel.allowedContentTypes = [xlsxType]
-        }
-        guard let window else {
+        guard webView === self.webView, dialogs.accepts(webView, frame: frame),
+              let window = webView.window, window.isVisible, window.attachedSheet == nil else {
             completionHandler(nil)
             return
         }
-        panel.beginSheetModal(for: window) { response in
-            completionHandler(response == .OK ? panel.urls : nil)
-        }
+        let current = settings ?? AppSettingsStore.load() ?? AppSettingsStore.defaultSettings()
+        files.openWorkbook(in: current.importDirectory, window: window, multiple: parameters.allowsMultipleSelection,
+                           completion: completionHandler)
     }
 
     @objc private func showMainWindow(_ sender: Any?) {
@@ -1435,6 +1440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func load(url: URL) {
+        files.cancelOpenPanel()
         dialogs.setOrigin(url)
         webView?.load(URLRequest(url: url))
         window?.title = windowDisplayTitle()
@@ -1463,6 +1469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func showStatus(_ message: String) {
+        files.cancelOpenPanel()
         dialogs.setOrigin(nil)
         let html = """
         <!doctype html>
@@ -1598,6 +1605,7 @@ extension AppDelegate: NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        files.cancelOpenPanel()
         dialogs.cancel()
         workspace.remember(sender)
         sender.orderOut(nil)

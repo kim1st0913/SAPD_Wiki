@@ -326,7 +326,10 @@ const checks = [
   {
     id: "global_search_can_activate_results",
     ok:
-      activation.includes('activateRoute(result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route)') &&
+      activation.includes('const route = result.route === "/guides" && result.selectedContentId ? "/guides?collection=local" : result.route;') &&
+      activation.includes("if (activateRoute(route, { resume: () => activateGlobalSearchResult(result) }) === false) return;") &&
+      activation.indexOf("activateRoute(route,") < activation.indexOf("clearDestinationSearchForGlobalActivation(result.route)") &&
+      snippet(appJs, "function activateRoute(route, options", "\nfunction ").includes("else if (options.resume) options.resume();") &&
       activation.includes("state.selectedCapabilityId = result.selectedCapabilityId") &&
       activation.includes("state.selectedMaintenanceId = result.selectedMaintenanceId") &&
       activation.includes("state.selectedDevProcessId = result.selectedProcessId") &&

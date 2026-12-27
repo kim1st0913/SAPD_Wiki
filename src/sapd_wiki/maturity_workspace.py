@@ -267,12 +267,21 @@ def _read(db, pid, rev=None):
     return d
 
 
+class RevisionConflict(ValueError):
+    def __init__(self, project):
+        self.project_id = project["id"]
+        self.revision = project["revision"]
+        self.deleted = bool(project.get("deleted"))
+        reason = "原项目已删除" if self.deleted else "项目已在另一处修改"
+        super().__init__(reason + "，当前输入已保留。请先核对本页内容，再载入最新记录。")
+
+
 def _check(d, args):
     p = d["project"]
-    require(not p.get("deleted"), "原项目已删除。")
+    if p.get("deleted") or type(args.get("revision")) is not int or args["revision"] != p["revision"]:
+        raise RevisionConflict(p)
     require(not p.get("browserArchive"), "浏览器旧记录仅可查看原件。")
     require(not p.get("snapshotMissing"), "原评估依据缺失，请找回原快照。当前记录只读。")
-    require(args.get("revision") == p["revision"], "项目已在另一处修改，当前输入已保留。请重新载入并核对。")
     if p.get("binding"):
         require(args.get("binding") == p["binding"], "评估版本与本项目不匹配，请重新载入。")
     require(p["id"] not in SEEDS, "固定示例只读，请先创建临时试用副本。")
@@ -408,9 +417,13 @@ def _resume(db, d, args):
              semantics=digest(m._template_semantics(t)), scoreRevision=p.get("scoreRevision", 1),
              metadataRevision=p.get("metadataRevision", 1), resumedFrom=p["revision"],
              bindingEffectiveAt=now(), bindingEffectiveRevision=p["revision"] + 1)
+    assigned = False
     for entry in d["scoreEntries"]:
         if not entry.get("instanceId"):
             entry["instanceId"] = digest([p["id"], binding, entry["scoreItemId"]])[:28]
+            assigned = True
+    if assigned:
+        _calculate(d)
     d["validation"] = validation
     d["scoringLocation"] = {**location, "binding": binding} if location else None
     return None
@@ -803,7 +816,7 @@ def _report(db, root, d, args):
         db.commit()
         db.execute("BEGIN IMMEDIATE")
     current = _read(db, p["id"])
-    require(current["project"]["revision"] == p["revision"], "版本已变化，请刷新并重新核对。")
+    _check(current, args)
     folder = root / job["artifactId"]
     if folder.exists():
         require(not folder.is_symlink(), "报告目录不可用。")
@@ -828,8 +841,8 @@ def _report(db, root, d, args):
         db.commit()
         db.execute("BEGIN IMMEDIATE")
         current = _read(db, p["id"])
-        require(current["project"]["revision"] == p["revision"] and job in _reports(db, p["id"]),
-                "报告或项目版本已变化，请刷新并核对。")
+        _check(current, args)
+        require(job in _reports(db, p["id"]), "报告版本已变化，请刷新并核对。")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             tmpdir = Path(tmp) / "files"
             tmpdir.mkdir()
@@ -903,11 +916,14 @@ def _present(db, root, d):
 def load(workspace):
     root = workspace_root()
     with transaction(root) as db:
+        workspace["deletedProjectRevisions"] = {}
         for seed in workspace["projectDetails"].values():
             seed["project"].update(readOnly=True, fixedExample=True)
         for pid, in list(db.execute("SELECT id FROM records")):
             d = _read(db, pid)
-            if not d["project"].get("deleted"):
+            if d["project"].get("deleted"):
+                workspace["deletedProjectRevisions"][pid] = d["project"]["revision"]
+            else:
                 _recover_confirmed(db, root, d)
                 workspace["projectDetails"][pid] = _present(db, root, d)
         workspace.update(persistence="isolated_sqlite", notice="成熟度测试工作区独立保存。不会迁入或修改正式用户数据。",
@@ -940,6 +956,7 @@ def _import(db, d, args):
         return incoming
     preview = digest([p["id"], p["revision"], p["binding"], sha, args.get("partial"), args.get("notePolicy"),
                       incoming.get("changes"), incoming.get("rowErrors")])
+    require(type(args.get("confirm", False)) is bool, "请明确确认本次评分导入。")
     if not args.get("confirm") or batch.get("changedCount", 0) == 0:
         incoming.pop("scoreEntries", None)
         return {**incoming, "preview": preview}
@@ -1165,6 +1182,9 @@ def command(args, standard):
         root = workspace_root()
         with transaction(root) as db:
             return _execute(db, root, args, standard)
+    except RevisionConflict as exc:
+        return {"ok": False, "dataState": "rejected", "code": "revision_conflict", "message": str(exc),
+                "conflict": {"id": exc.project_id, "revision": exc.revision, "deleted": exc.deleted}}
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error, zlib.error) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "保存未完成，请核对工作区可写性、项目和版本后重试。"
         return {"ok": False, "dataState": "rejected", "message": message}

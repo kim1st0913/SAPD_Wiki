@@ -16,6 +16,26 @@
 
 默认不启动系统 Chrome；只有用户明确批准真实浏览器回归时，才追加 `--allow-system-chrome`。
 
+## 0.5.0 第五批开发与复验
+
+本批从 GitHub 提交 `e280fa8` 分出。四组开发使用 GPT-6.3 Astra xhigh，独立端到端测试使用 GPT-6.2 Sol max。完整回归沿用下节的隔离启动方式。测试目录用新建的空用户库，迁移检查指定本轮独有的 `--work-dir`。九套共 90 条命令通过。另跑的专项测试与全套有交集，计数分别报告。
+
+| 专项 | 可观察的通过条件与结果 | 仍须区分的边界 |
+|---|---|---|
+| [成熟度](../08-maturity/050-persistence.md) | 检查列表能到全部 185 个评估点。首次保存后继续修改再换步，成功和校验失败均沿用原 ID，再存后只有修订 2 的一个项目。双窗口删除后核对记录，取消时保留草稿。Issue 与评分两份草稿依次取消，不丢失列表历史。最终合并前端的 7 条浏览器路径通过 | 旧资料迁入、重启、恢复和交换文件用隔离库。未迁入真实项目 |
+| [macOS](../../apps/macos/SAPDWiki/README.md) | 最终临时宿主用独立应用标识，360 项窗口、重启、回访及图谱交互检查通过。文件和评分表复测 95 项通过。实测标准 8.1.1.10 原行、两个键盘焦点、图谱缩放与服务返回 | 文件选择通过 WebKit 委托注入取消或测试文件。未由用户手动选取，密集图仍需人工判断。未验签名安装、正式后端及 Windows 实机 |
+| [协议和协作](../06-implementation/protocol-acp-b5-0.5.0.md) | 两代服务和两代 SDK 客户端、已安装桥接共六组通过。异常重启保留两项结果未知的投递，刷新不重发。两窗口竞争写入返回 409 后读取原任务 | 现有独立程序收到消息后仍约 120 秒超时。仅用合成数据，未测付费代理或真实模型首答 |
+| [发布预检](../06-implementation/data-publication-rehearsal-0.5.0.md) | 独立数据回归 81 项通过。未裁剪的重导结果保持 2,535 条环境关系。候选 39 个变化，恢复后 537 文件逐字节一致。两平台目录拒绝重复目标及来源重叠，保留既有文件 | 两种结构使用占位后端。原演练库预检仍阻断。三份历史工作簿未匹配，不处理实际发布或用户库 |
+| 本机正式数据 | 538 文件中更新 24 个。81 项历史回归、8 个独立导出入口、打包版本一致性及 15 阶段 Web 验收。5173 已核对 223 个标准定位和 534 条引用 | 用户库与原始表未改。安装包升级和回退仍需实机验收 |
+
+集成后补跑 `node tests/maturity_store_frontend.mjs`，以及下列六个 Python 测试模块共 67 项。图例、当前对象、环境主数据、原生界面、Issue 导航、搜索状态另行复测。测试资料保存在本机 `artifacts/050/batch5-20261227/`，不随仓库发布。
+
+```sh
+PYTHONPATH=src .venv-local-mcp-web/bin/python -B -m unittest \
+  tests.test_maturity_store tests.test_maturity_upgrade tests.test_macos_desktop_workspace \
+  tests.test_content_offline_bundle_t5 tests.test_prepare_windows_electron_runtime tests.test_verify_windows_runtime
+```
+
 ## 0.5.0 第四批开发与复验
 
 以 `3ba131d` 为基线。完整套件需要先在独立副本启动本机测试服务，指定空闲端口、临时 MCP 根和导出目录。两端使用同一运行标识。健康检查须核对运行标识及 `memory://isolated-web-dev`，避免探测或写入用户正在查看的 5173。以下变量由测试执行者指定。

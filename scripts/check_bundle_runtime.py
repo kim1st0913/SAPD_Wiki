@@ -11,6 +11,7 @@ import re
 import socket
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ def configure_import_roots() -> None:
         required_package_files = [
             package_root / "__init__.py",
             package_root / "projection_contract.py",
+            package_root / "reviewed_roles.py",
+            package_root / "reconciled_sources.py",
+            package_root / "confirmed_export_050.py",
         ]
         if not runtime_source_root.is_dir() or not all(
             path.is_file() for path in required_package_files
@@ -53,10 +57,17 @@ configure_import_roots()
 from create_user_db import DEFAULT_SCHEMA_VERSION, initialize_user_db
 from sapd_wiki.projection_contract import (
     UI_PROJECTION_SUITE_VERSION,
+    ProjectionIdentity,
     ProjectionManifestError,
     knowledge_version_for_artifact_sha256,
+    load_projection_identity,
     parent_source_db_sha256,
 )
+from sapd_wiki.reconciled_sources import registered_candidate
+from sapd_wiki.confirmed_export_050 import (
+    ASSET_SHA, MANIFEST_SHA, PARENT_SHA, QUERY_SHA, confirmed_database, verify_bundle_frontend,
+)
+from sapd_wiki.reviewed_roles import REVIEW_FILE, project_roles, runtime_decisions
 
 
 REQUIRED_MANIFEST_FIELDS = [
@@ -75,6 +86,7 @@ REQUIRED_MANIFEST_FIELDS = [
 
 SUPPORTED_PLATFORMS = {"win-x64", "mac-arm64", "mac-x64"}
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+PLACEHOLDER_BACKEND = b"This is a placeholder backend marker for structure checks only.\n"
 
 
 def is_loopback_host(host: str) -> bool:
@@ -142,6 +154,55 @@ def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def check_database_projection(
+    base_db: Path, asset_db: Path | None, *, structure_only: bool,
+    frontend: Path | None = None, packaged: bool = False,
+) -> ProjectionIdentity | None:
+    """Check approval scope and OI-038. Callers verify the actual assembled DB hashes."""
+    directory = base_db.parent
+    manifest = directory / "base-manifest.json"
+    for path in (base_db, asset_db, manifest, directory / REVIEW_FILE):
+        if path is not None and (path.is_symlink() or path.parent.is_symlink()):
+            raise ValueError(f"symbolic link in database projection: {path}")
+    for db in (base_db, asset_db):
+        if db is not None and any(Path(str(db) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("database sidecar requires a clean snapshot")
+    payload = load_json(manifest) if manifest.exists() else {}
+    if not isinstance(payload, dict):
+        raise ProjectionManifestError("projection manifest must be an object")
+    identity = load_projection_identity(manifest) if "role_review_sha256" in payload else None
+    decisions = runtime_decisions(directory, identity.role_review_sha256 if identity else "")
+    with closing(sqlite3.connect(base_db.resolve(strict=True).as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        # The reviewed display mapping cannot authorize a registered data repair.
+        conn.execute("PRAGMA query_only=ON")
+        if registered_candidate(conn):
+            exact = confirmed_database(conn)
+            # Historical structure tests may still inspect a non-runnable placeholder.
+            # Never grant that exception to the confirmed identity or a claim to it.
+            if exact:
+                if (not identity or identity.artifact_db_sha256 != QUERY_SHA
+                        or identity.parent_source_db_sha256 != PARENT_SHA
+                        or identity.content_asset_sha256 != ASSET_SHA
+                        or not asset_db or sha256_file(asset_db) != ASSET_SHA
+                        or (not packaged and sha256_file(manifest) != MANIFEST_SHA)):
+                    raise ValueError("IMPORT_PUBLICATION_BLOCKED: isolated candidate is not approved for packaging")
+                verify_bundle_frontend(frontend, packaged=packaged)
+            elif not (structure_only and identity and identity.artifact_db_sha256 != QUERY_SHA):
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: isolated candidate is not approved for packaging")
+        if identity:
+            if (not asset_db or payload["base_database"].get("file") != base_db.name
+                    or payload["content_asset_database"].get("file") != asset_db.name):
+                raise ProjectionManifestError("OI-038 database files do not match the review manifest")
+            conn.row_factory = sqlite3.Row
+            rows = [dict(row) for row in conn.execute(
+                "SELECT id, type, code, category, title, status FROM knowledge_items "
+                "WHERE status='active' AND type IN ('work_role_reference', 'work_function')"
+            )]
+            project_roles((r for r in rows if r["type"] == "work_role_reference"),
+                          (r for r in rows if r["type"] == "work_function"), decisions)
+    return identity
+
+
 def is_port_available(host: str, port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -155,7 +216,7 @@ def user_schema_version(db_path: Path) -> str | None:
     if not db_path.exists():
         return None
     try:
-        with sqlite3.connect(db_path) as connection:
+        with closing(sqlite3.connect(db_path)) as connection:
             row = connection.execute("SELECT value FROM user_meta WHERE key = 'schema_version'").fetchone()
             return row[0] if row else None
     except sqlite3.Error:
@@ -183,11 +244,16 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
     add("diagnostics_dir_exists", diagnostics_dir.exists(), str(diagnostics_dir))
 
     manifest: dict[str, Any] = {}
-    if manifest_path.exists():
+    if any(path.is_symlink() for path in (root / "data", manifest_path.parent, manifest_path)):
+        add("manifest_json_valid", False, "symbolic link in base manifest path")
+    elif manifest_path.exists():
         try:
-            manifest = load_json(manifest_path)
+            payload = load_json(manifest_path)
+            if not isinstance(payload, dict):
+                raise ValueError("manifest must be an object")
+            manifest = payload
             add("manifest_json_valid", True)
-        except json.JSONDecodeError as error:
+        except (OSError, ValueError) as error:
             add("manifest_json_valid", False, str(error))
     else:
         add("manifest_json_valid", False, "manifest missing")
@@ -243,12 +309,16 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
     content_asset_db: Path | None = None
     user_db: Path | None = None
     try:
+        if (manifest_path.parent / str(base_file)).is_symlink():
+            raise ValueError("base database must not be a symbolic link")
         base_db = safe_bundle_child(root / "data" / "base", base_file, "sapd_wiki_base.sqlite3")
         add("base_db_path_safe", True, str(base_db.relative_to(root)))
     except ValueError as error:
         add("base_db_path_safe", False, str(error))
     if asset_info:
         try:
+            if (manifest_path.parent / str(asset_info.get("file"))).is_symlink():
+                raise ValueError("asset database must not be a symbolic link")
             content_asset_db = safe_bundle_child(
                 root / "data" / "base",
                 asset_info.get("file"),
@@ -319,7 +389,30 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
                 "content asset database missing",
             )
 
-    if user_db and create_user:
+    try:
+        if not base_db or base_db.parent != manifest_path.parent or not manifest:
+            raise ValueError("base database and manifest must share a directory")
+        package = manifest.get("package")
+        backend = root / expected_backend_name(platform_name)
+        structure_only = (
+            not create_user and isinstance(package, dict) and package.get("placeholder_backend") is True
+            and not backend.is_symlink() and backend.is_file()
+            and backend.stat().st_size == len(PLACEHOLDER_BACKEND) and backend.read_bytes() == PLACEHOLDER_BACKEND
+        )
+        identity = check_database_projection(
+            base_db, content_asset_db, structure_only=structure_only, frontend=frontend, packaged=True,
+        )
+        if identity and identity.artifact_db_sha256 == QUERY_SHA:
+            settings = load_json(config_path)
+            if (not isinstance(settings, dict) or settings.get("frontend_dist") != "app/frontend-dist"
+                    or settings.get("base_database") != base_db.relative_to(root).as_posix()
+                    or settings.get("content_asset_database") != content_asset_db.relative_to(root).as_posix()):
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: confirmed runtime paths changed")
+        add("database_projection_valid", True, identity.role_review_sha256 if identity else "legacy")
+    except (OSError, sqlite3.Error, ValueError, ProjectionManifestError) as error:
+        add("database_projection_valid", False, str(error))
+
+    if user_db and create_user and all(check["ok"] for check in checks):
         user_db_existed = user_db.exists()
         previous_user_schema = user_schema_version(user_db) if user_db_existed else None
         initialize_user_db(user_db, expected_user_schema, record_change_log=not user_db_existed)

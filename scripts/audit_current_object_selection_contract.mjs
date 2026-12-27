@@ -151,6 +151,28 @@ function createMaintenanceKnowledge() {
   };
 }
 
+function assertMissingTarget(model, requestedId, label, grain) {
+  const { selection } = model;
+  assert.equal(selection.status, "target_missing");
+  assert.equal(selection.requestedId, requestedId);
+  assert.equal(selection.source, "explicit");
+  assert.equal(selection.grain, grain);
+  assert.equal(selection.id, null);
+  assert.equal(selection.row, null);
+  // Keep the lookup ID available for retry without exposing it in the business prompt.
+  assert.equal(selection.message, `未定位到${label}，请重新选择。`);
+  assert.ok(!selection.message.includes(requestedId));
+  if (grain !== "capability_object") assert.equal(model.emptyState, selection.message);
+}
+
+function assertMissingStage(model, requestedId, label) {
+  assertMissingTarget(model, requestedId, label, "lifecycle_stage");
+  assert.equal(model.relationshipSummary.selectedProcessId, null);
+  assert.equal(model.selectedProcess, null);
+  assert.equal(model.selectedStage, null);
+  assert.equal(model.relationRows.length, 0);
+}
+
 function runBehaviorChecks() {
   const viewModels = loadViewModels();
   const capabilityTree = createCapabilityTree();
@@ -208,7 +230,7 @@ function runBehaviorChecks() {
     search: "",
     relationshipFilters: {},
   });
-  assert.equal(capabilityMiss.selection.status, "target_missing");
+  assertMissingTarget(capabilityMiss, "missing-capability", "安全能力对象", "capability_object");
   assert.equal(capabilityMiss.selectedCapability, null);
   assert.equal(capabilityMiss.localRelationMap, null);
 
@@ -225,10 +247,8 @@ function runBehaviorChecks() {
     selectedProcessId: "missing-pr",
     search: "",
   });
-  assert.equal(devMiss.selection.status, "target_missing");
-  assert.equal(devMiss.relationshipSummary.selectedProcessId, null);
-  assert.equal(devMiss.selectedStage, null);
-  assert.match(devMiss.emptyState, /missing-pr/);
+  assertMissingStage(devMiss, "missing-pr", "LC-AP 阶段");
+  assert.equal(devMiss.activityPolicyRows.length, 0);
 
   const dataSearchPreview = viewModels.buildDataSecurityLifecycleViewModel({
     lifecycle,
@@ -245,9 +265,17 @@ function runBehaviorChecks() {
     selectedProcessId: "missing-dt",
     search: "",
   });
-  assert.equal(dataMiss.selection.status, "target_missing");
-  assert.equal(dataMiss.relationshipSummary.selectedProcessId, null);
-  assert.equal(dataMiss.relationRows.length, 0);
+  assertMissingStage(dataMiss, "missing-dt", "LC-DT 数据过程");
+
+  // A valid display code plus a single search hit still does not identify the requested stage.
+  for (const [build, code, search, label] of [
+    [viewModels.buildApplicationSecurityLifecycleViewModel, "PR.07", "发布", "LC-AP 阶段"],
+    [viewModels.buildDataSecurityLifecycleViewModel, "LC-DT-05", "提供", "LC-DT 数据过程"],
+  ]) {
+    const missing = build({ lifecycle, selectedProcessId: code, search });
+    assert.equal(missing.navigationTree.length, 1);
+    assertMissingStage(missing, code, label);
+  }
 
   const maintenanceDefault = viewModels.buildMaintenanceWorkspaceViewModel({
     capabilityTree,
@@ -271,9 +299,17 @@ function runBehaviorChecks() {
     selectedId: "missing-scope",
     search: "",
   });
-  assert.equal(maintenanceMiss.selection.status, "target_missing");
+  assertMissingTarget(maintenanceMiss, "missing-scope", "知识库对象", "maintenance_object");
   assert.equal(maintenanceMiss.selectedId, null);
-  assert.match(maintenanceMiss.emptyState, /missing-scope/);
+  assert.equal(maintenanceMiss.detailPanel, null);
+  const codeOnly = viewModels.buildMaintenanceWorkspaceViewModel({
+    capabilityTree, management: maintenance, section: "scopes", selectedId: "SCOPE-02", search: "客户端",
+  });
+  assert.equal(codeOnly.rows.length, 1);
+  assert.equal(codeOnly.rows[0].id, "scope-client");
+  assertMissingTarget(codeOnly, "SCOPE-02", "知识库对象", "maintenance_object");
+  assert.equal(codeOnly.selectedId, null);
+  assert.equal(codeOnly.detailPanel, null);
 }
 
 function runStaticChecks() {

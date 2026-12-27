@@ -801,6 +801,7 @@
     const rejected = response?.ok === false && !["api_unavailable", "api_error"].includes(response.data_state || response.dataState);
     if (rejected && pending.get(slot) === request) pending.delete(slot);
     if (!response?.ok) {
+      if (!wizard || owner === creationSession) rememberConflict(detail, response, workspace);
       const message = response?.message || list(response?.rowErrors)[0]?.message || response?.error || "项目保存未完成，请检查当前工作区。";
       throw Object.assign(new Error(message), { receipt: response, unconfirmed: mutation && !rejected });
     }
@@ -822,6 +823,118 @@
       if (wizard) return { ...response, recoveredRequest: sent };
     }
     return response;
+  }
+
+  function rememberConflict(detail, response, workspace = model.workspace) {
+    const id = detail?.project?.id;
+    const conflict = response?.conflict;
+    if (!id || workspace !== model.workspace || model.details[id] !== detail || response?.code !== "revision_conflict"
+        || conflict?.id !== id || !Number.isSafeInteger(conflict.revision) || conflict.revision <= detail.project.revision) return;
+    detail.revisionConflict = conflict;
+    detail.saveError = response.message;
+    detail.localSaveState = "error";
+  }
+
+  function hasBatchDraft(id) {
+    return Object.keys(model.capabilityL2BatchDraftDirty).some(key => key.startsWith(id + ":"));
+  }
+
+  function discardServerProject(detail) {
+    const id = detail.project.id;
+    if (model.details[id] !== detail) return;
+    if (model.pendingPersistenceDetail === detail) {
+      window.clearTimeout(model.persistenceTimer);
+      model.pendingPersistenceDetail = null;
+      model.persistenceTimer = 0;
+    }
+    writes.delete(detail);
+    for (const map of [model.capabilityL2BatchDraftDirty, model.capabilityL2BatchDrafts, model.capabilityL2UniformModes]) {
+      for (const key of Object.keys(map)) if (key.startsWith(id + ":")) delete map[key];
+    }
+    for (const map of [model.hierarchyExpansionByProject, model.directoryInitializedByProject, model.scoreDirectoryUiByProject]) delete map[id];
+    if (model.projectInfoEditId === id) Object.assign(model, { projectInfoEditId: "", projectInfoDraft: {}, projectInfoErrors: {} });
+    if (model.templateHistoryProjectId === id) Object.assign(model, {
+      templateHistoryProjectId: "", templateHistorySnapshot: null, templateUndoStack: [], templateRedoStack: [],
+    });
+    if (model.unlockConfirmProjectId === id) model.unlockConfirmProjectId = "";
+    if (model.l2ValidationError?.projectId === id) model.l2ValidationError = null;
+    if (model.suspendedWizard?.projectId === id) model.suspendedWizard = null;
+    if (model.createDraftProjectId === id) {
+      creationSession = {};
+      Object.assign(model, { createOpen: false, createDraftProjectId: "", createErrors: {}, createDraft: emptyCreateDraft() });
+    }
+    if (activeProjectId() === id) {
+      model.selectedCapabilityId = model.selectedFocusId = model.selectedScoreItemId = "";
+      model.selectedScoreViewLevel = model.selectedScoreViewId = model.reportEditingSection = "";
+      model.importPreview = null;
+    }
+    delete model.details[id];
+    delete model.workspace.projectDetails?.[id];
+  }
+
+  function hasServerDraft(detail) {
+    const id = detail.project.id;
+    return detail.localSaveState === "pending" || detail.saveError || model.pendingPersistenceDetail === detail
+      || model.projectInfoEditId === id || hasBatchDraft(id);
+  }
+
+  function protectServerDrafts(event) {
+    if (!isolated() || !(model.submitting || (model.createOpen && createDraftIsDirty())
+        || Object.values(model.details).some(hasServerDraft))) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }
+
+  function conflictFeedback(detail) {
+    const conflict = detail?.revisionConflict;
+    if (!conflict) return "";
+    const message = conflict.deleted ? "另一窗口已删除该项目" : "另一窗口已保存修订 " + conflict.revision;
+    return `<div class="maturity-v24-feedback is-error" data-maturity-conflict role="alert"><strong>版本冲突</strong>
+      <span>${message}。本页仍为修订 ${detail.project.revision}。未保存的输入只保留在本页，请先复制需要的内容。${escapeHtml(conflict.problem || "")}</span>
+      <button class="maturity-v1-button is-secondary" type="button" data-maturity-action="reload-conflict"
+        data-project-id="${escapeHtml(detail.project.id)}">${conflict.deleted ? "核对删除" : "载入新版"}</button></div>`;
+  }
+
+  async function reloadConflict(detail) {
+    if (!detail?.revisionConflict || model.submitting) return;
+    const id = detail.project.id;
+    const workspace = model.workspace;
+    const conflict = detail.revisionConflict;
+    const wizard = model.createOpen && model.createDraftProjectId === id;
+    const current = () => workspace === model.workspace && model.details[id] === detail && conflict === detail.revisionConflict
+      && (wizard ? model.createOpen && model.createDraftProjectId === id : activeDetail() === detail);
+    if (!current()) return;
+    model.submitting = true;
+    try {
+      const latest = unwrap(await window.sapdDataClient.getMaturityWorkspace());
+      if (!current()) return;
+      const saved = latest?.projectDetails?.[id];
+      const deletion = latest?.deletedProjectRevisions?.[id];
+      const deleted = conflict.deleted === true || (Number.isSafeInteger(deletion) && deletion > conflict.revision);
+      if (latest?.dataState !== "ready" || latest.persistence !== workspace.persistence || latest.workspaceId !== workspace.workspaceId
+          || latest.storageVersion !== workspace.storageVersion || !latest.projectDetails || (deleted ? saved !== undefined
+            : saved?.project?.id !== id || !Number.isSafeInteger(saved.project.revision) || saved.project.revision < conflict.revision))
+        throw new Error("未能核对原工作区和项目的新修订，请检查连接后重试。");
+      const next = saved ? "载入修订 " + saved.project.revision : "从本页移除已删除的项目";
+      if (!window.confirm(detail.project.name + " · " + next + "？本页对此项目的未保存修改将丢失，取消可继续保留。")) return;
+      const replacement = saved && prepareDetail(saved);
+      discardServerProject(detail);
+      model.toast = "";
+      if (latest.summary) workspace.summary = latest.summary;
+      if (replacement) {
+        model.details[id] = replacement;
+        (workspace.projectDetails ||= {})[id] = replacement;
+      }
+      if (wizard) {
+        if (saved?.project.status === "draft") return openCreateWizard(saved);
+        closeCreateWizard();
+      }
+      if (!saved && activeProjectId() === id) return returnToMaturityHome();
+      if (saved && FORMAL_RESULT_TAB_IDS.has(model.activeTab) && !formalAssessmentReady(saved)) model.activeTab = "overview";
+      render();
+    } catch (error) {
+      if (current()) { conflict.problem = error.message || "读取失败，请重试。"; render(); }
+    } finally { model.submitting = false; }
   }
 
   function replaceDetail(detail, saved) {
@@ -897,8 +1010,10 @@
 
   function isolatedSaveMessage(detail) {
     if (!isolated()) return "";
+    if (detail?.revisionConflict) return "版本冲突，未保存";
     if (detail?.localSaveState === "error") return "保存失败，请重试";
     if (detail?.localSaveState === "pending") return "正在保存，尚未确认";
+    if (detail && hasBatchDraft(detail.project.id)) return "未应用到下级";
     return "";
   }
 
@@ -922,19 +1037,21 @@
   }
 
   async function flushWrites(detail) {
-    flushScheduledDetailPersistence();
+    if (model.pendingPersistenceDetail === detail) flushScheduledDetailPersistence();
     let pending;
     do {
       pending = writes.get(detail);
       if (pending && !(await pending)) throw new Error(detail.saveError || "未保存的修改仍保留在本页，请核对后再试。");
     } while (pending !== writes.get(detail));
     if (detail?.project && model.details[detail.project.id] !== detail) throw new Error("当前项目已变化，请重新选择。");
+    if (detail?.saveError) throw new Error(detail.saveError);
   }
 
   async function submit(detail, action, payload = {}, nextTab = "") {
     if (!detail || model.submitting) return;
     const route = normalizedRoute();
     const tab = model.activeTab;
+    const submittedInfo = payload.project && model.projectInfoEditId === detail.project.id && JSON.stringify(model.projectInfoDraft);
     model.submitting = true;
     try {
       await flushWrites(detail);
@@ -943,8 +1060,13 @@
       if (response.unchanged) return true;
       if (!replaceDetail(detail, response.detail)) return;
       if (normalizedRoute() !== route || activeDetail() !== detail || model.activeTab !== tab) return;
+      if (submittedInfo && model.projectInfoEditId === detail.project.id && submittedInfo !== JSON.stringify(model.projectInfoDraft)) {
+        model.projectInfoErrors.pending = "提交后的修改尚未保存，请核对后再次保存。";
+        render();
+        return false;
+      }
       model.unlockConfirmProjectId = "";
-      model.projectInfoEditId = "";
+      if (submittedInfo) model.projectInfoEditId = "";
       if (nextTab) model.activeTab = nextTab;
       render();
       showToast("已保存 · " + (detail.project.statusLabel || detail.project.name), "success");
@@ -967,9 +1089,13 @@
   async function createIsolated(action, payload) {
     if (model.submitting) return;
     const route = normalizedRoute();
-    const draft = model.createDraft;
-    const wizard = ["draft", "create"].includes(action) ? creationSession : null;
+    const session = creationSession;
+    const wizard = ["draft", "create"].includes(action) ? session : null;
     const prior = wizard ? model.details[model.createDraftProjectId] : null;
+    // Step validation replaces createDraft without changing wizard ownership.
+    const draftState = () => JSON.stringify([model.createDraft, model.createStep]);
+    const submittedDraft = wizard && draftState();
+    const submittedErrors = model.createErrors;
     model.submitting = true;
     try {
       const continuation = wizard?.recovery?.workspace === model.workspace ? wizard.recovery : null;
@@ -999,10 +1125,21 @@
           delete wizard.recovery;
         }
       }
+      if (session !== creationSession) return;
       const detail = prepareDetail(receipt.detail);
       const id = detail.project.id;
       model.details[id] = detail;
-      if (route !== normalizedRoute() || draft !== model.createDraft) return;
+      const edited = wizard && submittedDraft !== draftState();
+      const invalid = submittedErrors !== model.createErrors && Object.keys(model.createErrors).length;
+      if (wizard && (route !== normalizedRoute() || edited || invalid)) {
+        // Keep the accepted ID, even if the user typed more while waiting.
+        if (action === "draft") model.createDraftProjectId = id;
+        else wizard.recovery = { workspace: model.workspace, receipt: { detail, recoveredRequest: { action, ...payload } } };
+        if (edited) model.createErrors.pending = "提交后的修改尚未保存，请核对后再次提交。";
+        if (route === normalizedRoute()) render();
+        return;
+      }
+      if (route !== normalizedRoute()) return;
       model.createOpen = false;
       model.createDraftProjectId = "";
       model.createErrors = {};
@@ -1020,7 +1157,7 @@
       rememberProjectTab(model.activeTab, id);
       model.navigate?.("/workbench/maturity/" + encodeURIComponent(id));
     } catch (error) {
-      if (route !== normalizedRoute()) return;
+      if (session !== creationSession || route !== normalizedRoute()) return;
       model.createErrors = { templateType: error.message };
       if (!error.unconfirmed && model.createOpen && model.createStep === 3) model.createStep = 2;
       render();
@@ -1033,7 +1170,9 @@
     model.submitting = true;
     try {
       await flushWrites(detail);
-      await command(detail, "delete", { confirmed: true });
+      const receipt = await command(detail, "delete", { confirmed: true });
+      if (receipt.detail?.project?.deleted !== true) throw new Error("未能确认项目已删除，请重新核对。");
+      discardServerProject(detail);
       closeDeleteConfirmations();
       await loadWorkspace({ force: true });
       showToast("已删除本机项目记录，外部文件保持原样。", "success");
@@ -2317,6 +2456,7 @@
 
   function renderFeedback() {
     const detail = activeDetail();
+    if (isolated() && detail?.revisionConflict) return conflictFeedback(detail);
     if (isolated() && detail?.saveError) {
       return `<div class="maturity-v24-feedback is-error" role="alert"><strong>保存失败</strong><span>${escapeHtml(detail.saveError)}</span>
         <button type="button" aria-label="重试保存" title="重试保存" data-maturity-action="retry-save">↻</button></div>`;
@@ -2324,22 +2464,24 @@
     if (!model.toast && detail?.localSaveState === "error") return persistenceFailureFeedback();
     if (!model.toast || model.toastRoute !== normalizedRoute()) return "";
     const role = model.toastTone === "error" ? "alert" : "status";
-    return `<div class="maturity-v24-feedback is-${escapeHtml(model.toastTone)}" role="${role}"><strong>${model.toastTone === "error" ? "需要处理" : model.toastTone === "success" ? "操作完成" : "操作提示"}</strong><span>${escapeHtml(model.toast)}</span><button type="button" data-maturity-action="dismiss-feedback" aria-label="关闭提示">×</button></div>`;
+    return `<div class="maturity-v24-feedback is-${escapeHtml(model.toastTone)}" data-maturity-toast role="${role}"><strong>${model.toastTone === "error" ? "需要处理" : model.toastTone === "success" ? "操作完成" : "操作提示"}</strong><span>${escapeHtml(model.toast)}</span><button type="button" data-maturity-action="dismiss-feedback" aria-label="关闭提示">×</button></div>`;
   }
 
   function showToast(message, tone = "info") {
     const normalizedMessage = text(message);
+    window.clearTimeout(model.toastTimer);
     model.toast = normalizedMessage;
     model.toastTone = tone;
     model.toastRoute = normalizedRoute();
     render();
     if (tone === "error") return;
-    window.setTimeout(() => {
-      if (model.toast === normalizedMessage && model.toastRoute === normalizedRoute()) {
-        model.toast = "";
-        model.toastRoute = "";
-        render();
-      }
+    model.toastTimer = window.setTimeout(() => {
+      if (model.toast !== normalizedMessage || model.toastRoute !== normalizedRoute()) return;
+      model.toast = model.toastRoute = "";
+      // A file picker may still own its original input. Replacing the
+      // workbench here would detach it from the delegated change listener.
+      const toast = model.root?.querySelector?.("[data-maturity-toast]");
+      if (toast) toast.outerHTML = renderFeedback();
     }, 2800);
   }
 
@@ -2362,7 +2504,8 @@
     if (!page) return;
     const table = target.closest(".maturity-v1-table-wrap, .maturity-v24-template-table");
     model.homeOrigin = {
-      view: model.homeView, selector: actionSelector(target),
+      view: model.homeView, selector: actionSelector(target), projectId: target.dataset.projectId,
+      tableTop: table?.scrollTop || 0,
       top: page.scrollTop, left: table?.scrollLeft || 0,
     };
   }
@@ -2382,8 +2525,14 @@
         || document.getElementById("maturityNewProjectButton")
         || page.querySelector('button[data-home-view="templates"]');
       const table = target?.closest(".maturity-v1-table-wrap, .maturity-v24-template-table");
-      if (table) table.scrollLeft = origin.left;
+      if (table) { table.scrollTop = origin.tableTop; table.scrollLeft = origin.left; }
       target?.focus({ preventScroll: true });
+      if (table && target) {
+        const bounds = page.getBoundingClientRect();
+        const button = target.getBoundingClientRect();
+        if (button.top < bounds.top || button.bottom > bounds.bottom)
+          target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }, 0);
   }
 
@@ -2578,7 +2727,11 @@
     const industries = [...new Set(projects.map((detail) => text(detail.project.industry).trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
     const viewCounts = { active: 0, completed: 0, all: projects.length };
     projects.forEach((detail) => { const group = projectStatusGroup(detail.project.status); if (Object.prototype.hasOwnProperty.call(viewCounts, group)) viewCounts[group] += 1; });
-    const pagination = paginatedRows(filtered, model.projectListPage, model.projectListPageSize);
+    // The edited project may have moved to a different page after sorting by update time.
+    const originId = !model.createOpen && model.homeOrigin?.view === "projects" && model.homeOrigin.projectId;
+    const position = originId ? filtered.findIndex(({ project }) => project.id === originId) : -1;
+    const page = position >= 0 ? Math.floor(position / model.projectListPageSize) + 1 : model.projectListPage;
+    const pagination = paginatedRows(filtered, page, model.projectListPageSize);
     model.projectListPage = pagination.page;
     return `
       <section class="maturity-v1-page maturity-v1-list-page" aria-label="成熟度评估项目列表">
@@ -2670,6 +2823,7 @@
           <header><div><span>第 ${model.createStep} / 3 步</span><h3 id="maturityCreateTitle">${model.createDraftProjectId ? "继续设置评估项目" : "新建评估项目"}</h3></div><button class="maturity-v1-icon-button" type="button" data-maturity-action="close-create" aria-label="关闭浮层">×</button></header>
           <ol class="maturity-v1-stepper">${stepLabels.map((label, index) => `<li class="${index + 1 === model.createStep ? "is-active" : index + 1 < model.createStep ? "is-done" : ""}"${index + 1 === model.createStep ? ' aria-current="step"' : ""}><span>${index + 1}</span><strong>${escapeHtml(label)}</strong></li>`).join("")}</ol>
           <div class="maturity-v1-modal-body" data-maturity-create-scroll>
+            ${conflictFeedback(model.details[model.createDraftProjectId])}${error("pending")}
             ${model.createStep === 1 ? `
               <div class="maturity-v1-form-grid">
                 <label><span>项目名称 *</span><input id="maturityCreateName" class="maturity-v2-literal notranslate" translate="no" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-maturity-literal-input="project-name" ${fieldAttrs("name")} value="${escapeHtml(draft.name)}" placeholder="例如：某集团网络安全成熟度评估" />${error("name")}</label>
@@ -2748,8 +2902,9 @@
             </nav>
             ${["report", "report-v2"].includes(model.activeTab) ? "" : renderProjectObjectSearch(detail)}
           </div>
+          ${model.projectInfoEditId === project.id ? "" : conflictFeedback(detail)}
         </div>
-        ${renderFeedback()}
+        ${detail.revisionConflict ? "" : renderFeedback()}
         <div class="maturity-v1-project-body">
           ${reportMode && formalReady && !project.templateWorkspace ? `<nav class="maturity-report-modes" aria-label="报告类型">
             ${[["report", "客户报告"], ["report-v2", "报告 V2 · 研判稿"]].map(([id, label]) =>
@@ -2816,6 +2971,7 @@
       <aside class="maturity-v1-modal maturity-v2-create-workspace maturity-v37-project-edit-workspace" data-shell-overlay-surface="maturity-project-info-edit" role="dialog" aria-modal="true" aria-labelledby="maturityProjectInfoEditTitle">
         <header><div><span>项目基本信息</span><h3 id="maturityProjectInfoEditTitle">编辑项目信息</h3></div><button class="maturity-v1-icon-button" type="button" data-maturity-action="cancel-project-info-edit" aria-label="关闭浮层">×</button></header>
         <div class="maturity-v1-modal-body">
+          ${conflictFeedback(detail)}${error("pending")}
           <div class="maturity-v1-form-grid">
             <label><span>项目名称 *</span><input id="maturityProjectInfoName" class="maturity-v2-literal notranslate" translate="no" autocomplete="off" ${fieldAttrs("name")} value="${escapeHtml(draft.name)}" />${error("name")}</label>
             <label><span>客户企业组织 *</span><input id="maturityProjectInfoOrganization" class="maturity-v2-literal notranslate" translate="no" autocomplete="off" ${fieldAttrs("organization")} value="${escapeHtml(draft.organization)}" />${error("organization")}</label>
@@ -3135,6 +3291,7 @@
   }
 
   function lifecycleAction(action, target, detail) {
+    if (action === "reload-conflict") { reloadConflict(model.details[target.dataset.projectId]); return true; }
     if (detail?.project.resumePending) return legacyAction(action, detail);
     const d = model.details[target.dataset.projectId];
     if (action === "use-template") {
@@ -3145,11 +3302,11 @@
     } else if (action === "leave-trial" && detail.project.temporaryTrial) {
       if (window.confirm("退出后将丢弃本次试用副本，示例原件不变。确认退出？")) {
         flushWrites(detail).then(() => command(detail, "delete", { confirmed: true })).then(() => {
-          delete model.details[detail.project.id];
+          discardServerProject(detail);
           if (activeProjectId() === detail.project.id) returnToMaturityHome();
         }).catch((error) => showToast(error.message, "error"));
       }
-    } else if (action === "retry-save" && detail?.saveError) {
+    } else if (action === "retry-save" && detail?.saveError && !detail.revisionConflict) {
       writes.delete(detail);
       delete detail.saveError;
       model.toast = "";
@@ -3203,7 +3360,10 @@
     const receipt = unwrap(await window.sapdDataClient.exportMaturityReport({
       ...projectRequest(detail), format, operation, artifactId,
     }));
-    if (!receipt?.ok) throw new Error(receipt?.message || "评估报告导出失败");
+    if (!receipt?.ok) {
+      rememberConflict(detail, receipt);
+      throw new Error(receipt?.message || "评估报告导出失败");
+    }
     const path = configuredExportPath(receipt);
     if (!path && receipt.destination === "download") return false;
     if (!path) throw new Error("未收到报告保存位置，请核对导出目录。");
@@ -5051,6 +5211,7 @@
     model.capabilityL2BatchDrafts[key][`${prefix}Cleared`] = true;
     const dirty = model.capabilityL2BatchDraftDirty?.[key];
     if (dirty) {
+      dirty.edit = (dirty.edit || 0) + 1;
       dirty[prefix] = false;
       dirty[`${prefix}Notes`] = false;
       dirty[`${prefix}Dimensions`] = {};
@@ -5206,6 +5367,8 @@
     };
     model.capabilityL2BatchDrafts[key][kind][dimension] = text(value);
     model.capabilityL2BatchDraftDirty[key][kind] = true;
+    const dirty = model.capabilityL2BatchDraftDirty[key];
+    dirty.edit = (dirty.edit || 0) + 1;
     model.capabilityL2BatchDraftDirty[key].revision ??= detail.project.revision;
     model.capabilityL2BatchDraftDirty[key].binding ??= detail.project.binding;
     const mapKey = {
@@ -6513,7 +6676,7 @@
   }
 
   function renderReviewQueueRows(detail, rows, statusLabel) {
-    return list(rows).slice(0, 80).map(({ entry, item, focus, service, pointResult }) => {
+    return list(rows).map(({ entry, item, focus, service, pointResult }) => {
       const selected = model.selectedScoreItemId === item.id;
       const targetConflict = pointResult?.targetBelowCurrent === true;
       const visibleStatus = statusLabel || (entry.isApplicable === false ? "不适用" : targetConflict ? "目标冲突" : "未完成");
@@ -6571,7 +6734,7 @@
         </section>
         <section class="maturity-v1-section">
           <div class="maturity-v1-panel-heading"><div><span>评分检查</span><h3>按问题类型核对</h3></div><span>已完成项已隐藏</span></div>
-          ${scoreImportIssues.length ? `<section class="maturity-v29-import-issues" aria-label="评分文件校验问题"><header><div><span>文件校验</span><strong>上传评分文件有 ${scoreImportIssues.length} 个阻塞项</strong></div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import">重新上传</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="discard-issues">放弃错误行</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-score-file /></header><ul>${scoreImportIssues.slice(0, 12).map((issue) => `<li><b>${issue.row ? `第 ${issue.row} 行` : "文件"}</b><span>${escapeHtml(issue.message || issue.code || "评分文件校验失败")}</span></li>`).join("")}</ul>${scoreImportIssues.length > 12 ? `<small>另有 ${scoreImportIssues.length - 12} 个问题，请修正后重新上传。</small>` : ""}</section>` : ""}
+          ${scoreImportIssues.length ? `<section class="maturity-v29-import-issues" aria-label="评分文件校验问题"><header><div><span>文件校验</span><strong>上传评分文件有 ${scoreImportIssues.length} 个阻塞项</strong></div><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="trigger-score-import">重新上传</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="discard-issues">放弃错误行</button><input type="file" accept="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx" hidden data-maturity-score-file /></header><ul>${scoreImportIssues.map((issue) => `<li><b>${issue.row ? `第 ${issue.row} 行` : "文件"}</b><span>${escapeHtml(issue.message || issue.code || "评分文件校验失败")}</span></li>`).join("")}</ul></section>` : ""}
           <div class="maturity-v23-review-groups">${reviewGroups.map((group) => renderReviewQueueGroup(detail, group)).join("")}</div>
         </section>
       </div>
@@ -7657,6 +7820,15 @@
     const element = document.activeElement;
     if (!element || !model.root?.contains(element)) return "";
     const attributes = [
+      "id", "data-maturity-action", "data-project-id", "data-template-id",
+      "data-list-view", "data-home-view", "data-template-view", "data-maturity-page-size",
+      "data-page-target", "data-page", "data-search-step", "data-object-type", "data-object-id",
+      "data-maturity-list-search", "data-maturity-score-search", "data-maturity-project-search",
+      "data-maturity-tab", "data-maturity-report-mode", "data-maturity-report-field",
+      "data-maturity-report-v2-field", "data-maturity-roadmap-field", "data-project-info-field", "data-create-field",
+      "data-category-id", "data-capability-id", "data-score-level", "data-score-mode", "data-score-text",
+      "data-score-dimension-note", "data-score-target-dimension-note", "data-maturity-l2-dimension-note",
+      "data-score-review-dimension", "data-score-target-dimension",
       "data-score-item-id",
       "data-element",
       "data-score-dimension",
@@ -7675,8 +7847,18 @@
       .filter((name) => element.hasAttribute(name))
       .map((name) => `[${name}="${window.CSS?.escape?.(element.getAttribute(name)) || element.getAttribute(name)}"]`)
       .join("");
-    return parts ? `${element.localName}${parts}` : "";
+    const group = element.closest("[data-maturity-review-group]")?.dataset.maturityReviewGroup;
+    const scope = group ? `[data-maturity-review-group="${CSS.escape(group)}"] ` : "";
+    return parts ? `${scope}${element.localName}${parts}` : "";
   }
+
+  // These scroll owners live below the replaced root. Reviews can show
+  // the same assessment point under more than one independently folded group.
+  const localPanes = [
+    ".maturity-v1-project-layout > .maturity-v1-table-wrap", ".maturity-v24-template-table",
+    ".maturity-v12-score-dimensions", ".maturity-v4-service-tabs", ".maturity-v35-roadmap-scroll",
+    ".maturity-v40-directory-tree", ".maturity-v40-inspector-fields", ".maturity-v1-modal-body",
+  ];
 
   function captureRenderPosition() {
     const owners = [];
@@ -7704,52 +7886,80 @@
       directoryLeft: directoryTree?.scrollLeft || 0,
       scorePanels,
       controlLocator: activeControlLocator(),
+      control: document.activeElement,
+      panes: localPanes.flatMap(selector => {
+        const pane = model.root.querySelector(selector);
+        return pane ? [{ selector, top: pane.scrollTop, left: pane.scrollLeft }] : [];
+      }),
+      groups: [...model.root.querySelectorAll("[data-maturity-review-group]")].map(group => {
+        const pane = group.querySelector(".maturity-v17-review-table");
+        return { key: group.dataset.maturityReviewGroup, open: group.open, top: pane?.scrollTop, left: pane?.scrollLeft };
+      }),
     };
   }
 
   function restoreRenderPosition(state) {
     if (!state) return;
+    // Restore once, before paint. Deferred replays used to undo the next
+    // keyboard action or a deliberate scroll after a different render.
     const root = model.root;
-    const route = normalizedRoute();
-    const restore = () => {
-      if (root !== model.root || normalizedRoute() !== route) return;
-      state.owners.forEach(({ node, top, left }) => {
-        node.scrollTop = top;
-        node.scrollLeft = left;
-      });
-      window.scrollTo(state.pageX, state.pageY);
-      const table = model.root?.querySelector(".maturity-v1-score-table-scroll");
-      if (table) {
-        table.scrollTop = state.tableTop;
-        table.scrollLeft = state.tableLeft;
-      }
-      const homePage = model.root?.querySelector(".maturity-v1-list-page");
-      if (homePage) {
-        homePage.scrollTop = state.homeTop;
-        homePage.scrollLeft = state.homeLeft;
-      }
-      const projectPage = model.root?.querySelector(".maturity-v1-project-page");
-      if (projectPage) {
-        projectPage.scrollTop = state.projectTop;
-        projectPage.scrollLeft = state.projectLeft;
-      }
-      const directoryTree = model.root?.querySelector(".maturity-v4-directory-tree");
-      if (directoryTree) {
-        directoryTree.scrollTop = state.directoryTop;
-        directoryTree.scrollLeft = state.directoryLeft;
-      }
-      const scorePanels = [...(model.root?.querySelectorAll(".maturity-v3-focus-list > div, .maturity-v3-score-form") || [])];
-      state.scorePanels?.forEach(({ index, top, left }) => {
-        const panel = scorePanels[index];
-        if (!panel) return;
-        panel.scrollTop = top;
-        panel.scrollLeft = left;
-      });
-      if (state.controlLocator) model.root?.querySelector(state.controlLocator)?.focus?.({ preventScroll: true });
-    };
-    restore();
-    window.requestAnimationFrame(restore);
-    window.setTimeout(restore, 0);
+    if (!root) return;
+    const controls = state.controlLocator ? root.querySelectorAll(state.controlLocator) : [];
+    const control = controls.length === 1 ? controls[0] : null;
+    if (control && state.control?.closest("details[open]")) {
+      const section = control.closest("details");
+      if (section) section.open = true;
+    }
+    for (const { key, open, top, left } of state.groups || []) {
+      const group = root.querySelector(`[data-maturity-review-group="${CSS.escape(key)}"]`);
+      if (!group) continue;
+      group.open = open;
+      const pane = group.querySelector(".maturity-v17-review-table");
+      if (pane) { pane.scrollTop = top; pane.scrollLeft = left; }
+    }
+    for (const { selector, top, left } of state.panes || []) {
+      const pane = root.querySelector(selector);
+      if (pane) { pane.scrollTop = top; pane.scrollLeft = left; }
+    }
+    state.owners.forEach(({ node, top, left }) => {
+      node.scrollTop = top;
+      node.scrollLeft = left;
+    });
+    window.scrollTo(state.pageX, state.pageY);
+    const table = model.root?.querySelector(".maturity-v1-score-table-scroll");
+    if (table) {
+      table.scrollTop = state.tableTop;
+      table.scrollLeft = state.tableLeft;
+    }
+    const homePage = model.root?.querySelector(".maturity-v1-list-page");
+    if (homePage) {
+      homePage.scrollTop = state.homeTop;
+      homePage.scrollLeft = state.homeLeft;
+    }
+    const projectPage = model.root?.querySelector(".maturity-v1-project-page");
+    if (projectPage) {
+      projectPage.scrollTop = state.projectTop;
+      projectPage.scrollLeft = state.projectLeft;
+    }
+    const directoryTree = model.root?.querySelector(".maturity-v4-directory-tree");
+    if (directoryTree) {
+      directoryTree.scrollTop = state.directoryTop;
+      directoryTree.scrollLeft = state.directoryLeft;
+    }
+    const scorePanels = [...(model.root?.querySelectorAll(".maturity-v3-focus-list > div, .maturity-v3-score-form") || [])];
+    state.scorePanels?.forEach(({ index, top, left }) => {
+      const panel = scorePanels[index];
+      if (!panel) return;
+      panel.scrollTop = top;
+      panel.scrollLeft = left;
+    });
+    if (!control || control.disabled || control.closest("[inert]")) return;
+    control.focus({ preventScroll: true });
+    if (typeof state.control?.selectionStart === "number" && control.value === state.control.value) {
+      control.setSelectionRange(state.control.selectionStart, state.control.selectionEnd, state.control.selectionDirection);
+      control.scrollTop = state.control.scrollTop;
+      control.scrollLeft = state.control.scrollLeft;
+    }
   }
 
   function syncMaturityShellHeader(detail) {
@@ -7931,8 +8141,14 @@
         const response = await window.sapdDataClient?.getMaturityWorkspace?.();
         const workspace = unwrap(response);
         if (!workspace || workspace.dataState !== "ready") throw new Error(workspace?.notice || "暂时无法读取成熟度评估，请稍后重试。");
-        model.workspace = workspace;
+        // Refreshing the list must not discard another project's editor or its receipt queue.
+        const previous = model.workspace;
+        const drafts = force && isolated() ? Object.values(model.details).filter(hasServerDraft) : [];
+        if (drafts.length && (previous.persistence !== workspace.persistence || previous.workspaceId !== workspace.workspaceId
+            || previous.storageVersion !== workspace.storageVersion)) throw new Error("工作区已切换，原输入仍保留在本页。");
+        model.workspace = drafts.length ? Object.assign(previous, workspace) : workspace;
         hydrateWorkspace(workspace);
+        for (const draft of drafts) model.details[draft.project.id] = draft;
         model.loaded = true;
         model.loading = false;
         model.activeTab = rememberedProjectTab(model.route);
@@ -8162,7 +8378,9 @@
     if (selection.viewLevel === "L2") {
       const hierarchyWorkbench = model.root.querySelector(".maturity-v17-l2-hierarchy-workbench");
       if (hierarchyWorkbench) {
+        const position = captureRenderPosition();
         hierarchyWorkbench.outerHTML = renderHierarchyStatistics(detail, selection, false);
+        restoreRenderPosition(position);
         drawMaturityRadar(detail);
         syncMaturityShellHeader(detail);
         return;
@@ -8665,7 +8883,7 @@
         model.createStep = 2;
         return render();
       }
-      return createIsolated("create", { project: draft, intent: draft.intent, source: draft.source,
+      return createIsolated("create", { project: clone(draft), intent: draft.intent, source: draft.source,
         previousProjectId: draft.previousProjectId, previousRevision: draft.previousRevision });
     }
     const projectId = model.createDraftProjectId || uid("demo-project");
@@ -10107,7 +10325,10 @@
         const data = persistentStore()
           ? unwrap(await window.sapdDataClient.exportMaturityScoreExchange(projectRequest(detail)))
           : await command(detail, "score_export");
-        if (!data?.ok) throw new Error(data?.message || "评分文件导出失败");
+        if (!data?.ok) {
+          rememberConflict(detail, data);
+          throw new Error(data?.message || "评分文件导出失败");
+        }
         if (activeDetail() !== detail) return;
         const path = configuredExportPath(data);
         if (path) showToast(`评分表已保存到：${path}`, "success");
@@ -10763,6 +10984,8 @@
     const items = capabilityScoreItems(detail, capability.id);
     const key = capabilityL2BatchDraftKey(detail, capability.id);
     const pending = model.capabilityL2BatchDraftDirty[key];
+    if (!pending) return false;
+    const edit = pending.edit;
     const validation = validateL2BatchDraftForSave(detail, capability, items, draft, dirty);
     const policy = detail.batchPolicy?.[capability.id];
     if (!policy?.allowed) { showToast(policy?.reason || "当前没有适用下级。", "error"); return false; }
@@ -10782,9 +11005,17 @@
       if (detail.project.revision !== pending.revision || detail.project.binding !== pending.binding || activeDetail() !== detail)
         throw new Error("评分或版本已变化，原草稿保留，请重新核对。");
       const candidate = { ...detail, scoreEntries: clone(detail.scoreEntries) };
+      if (pending.edit !== edit || model.capabilityL2BatchDraftDirty[key] !== pending)
+        throw new Error("评分草稿已更新，请重新核对。");
       applyL2BatchDraftToChildren(candidate, capability.id, items, draft, dirty);
       const ok = await submit(detail, "save", { scoreEntries: candidate.scoreEntries });
       if (!ok) return false;
+      const current = model.capabilityL2BatchDraftDirty[key];
+      if (current && (current !== pending || current.edit !== edit)) {
+        current.revision = detail.project.revision;
+        showToast("本次评分已提交，随后输入的修改还未应用到下级，请核对后再次保存。", "info");
+        return false;
+      }
       clearCapabilityL2BatchDraftDirty(detail, capability.id);
       delete model.capabilityL2BatchDrafts[key];
       delete model.capabilityL2UniformModes?.[key];
@@ -11223,8 +11454,12 @@
   }
 
   function scheduleScoringLanding(detail, itemId, { firstMissing = false, targetConflict = false } = {}) {
+    const root = model.root;
+    const stillSelected = () => root && model.root === root && model.activeTab === "scoring"
+      && activeDetail() === detail && model.selectedScoreItemId === itemId;
     window.setTimeout(() => {
       window.requestAnimationFrame(() => {
+        if (!stillSelected()) return;
         const entry = scoreEntry(detail, itemId);
         const missingCurrentDimension = firstMissing ? DIMENSIONS.find(([key]) => !LEVELS.includes(entry.elements?.[key]))?.[0] : "";
         const missingTargetDimension = firstMissing && !missingCurrentDimension ? DIMENSIONS.find(([key]) => !LEVELS.includes(entry.targetElements?.[key]))?.[0] : "";
@@ -11257,14 +11492,11 @@
         } else {
           target?.scrollIntoView({ block: "start" });
         }
-        window.requestAnimationFrame(() => {
-          if (targetControl) targetControl.focus({ preventScroll: true });
-          else {
-            const dimensionControl = dimensionRow?.querySelector('[role="radio"][tabindex="0"]');
-            const organizationControl = model.root?.querySelector('[data-maturity-score-group="organization"] [role="radio"][tabindex="0"]');
-            (dimensionControl || organizationControl)?.focus({ preventScroll: true });
-          }
-        });
+        // Focus the connected row in this frame. Background calculations
+        // can replace the row before a second animation frame runs.
+        const dimensionControl = dimensionRow?.querySelector('[role="radio"][tabindex="0"]');
+        const organizationControl = root.querySelector('[data-maturity-score-group="organization"] [role="radio"][tabindex="0"]');
+        (targetControl || dimensionControl || organizationControl)?.focus({ preventScroll: true });
       });
     }, 0);
   }
@@ -11279,9 +11511,10 @@
   }
 
   function handlePendingBatch(detail, resume) {
-    if (!isolated() || !canScore(detail) || model.activeTab !== "scoring" || !model.root) return false;
+    if (!model.root || !isolated() || !canScore(detail) || model.activeTab !== "scoring" || !hasBatchDraft(detail.project.id)) return false;
     const selection = scoringSelection(detail);
     if (selection.viewLevel !== "L2" || !capabilityL2BatchDraftPending(detail, selection.viewId)) return false;
+    if (model.exchangeDialog?.dialog.open || model.submitting) return true;
     const dialog = document.createElement("dialog");
     dialog.className = "maturity-v43-exchange";
     dialog.setAttribute("aria-label", "处理未提交的评分");
@@ -12563,6 +12796,10 @@
 
   function handleInput(event) {
     if (archivedOriginal(activeDetail())) return;
+    if (event.target.matches("[data-project-info-field]")) {
+      model.projectInfoDraft[event.target.dataset.projectInfoField] = event.target.value;
+      return;
+    }
     if (immutable(activeDetail()) && event.target.matches("[data-maturity-report-field],[data-maturity-report-v2-field],[data-maturity-report-v2-preview-field],[data-maturity-roadmap-field],[data-maturity-l2-dimension-note]")) return;
     if (event.target.matches("[data-maturity-l2-dimension-note]")) {
       const detail = activeDetail();
@@ -12572,6 +12809,7 @@
       setCapabilityL2BatchDraft(detail, capabilityId, kind, event.target.dataset.element, event.target.value);
       const footerState = model.root?.querySelector("[data-maturity-l2-score-footer] > small");
       if (footerState) footerState.textContent = "未应用到下级";
+      if (isolated()) syncIsolatedSaveState(detail);
       return;
     }
     if (event.target.matches("[data-template-root-field], [data-template-loose-field], [data-template-capability-field], [data-template-category-field], [data-template-focus-field], [data-template-service-field], [data-template-mapping-field]")) {
@@ -12635,7 +12873,6 @@
       model.listSearch = event.target.value;
       model.projectListPage = 1;
       render();
-      window.setTimeout(() => { const input = model.root?.querySelector("[data-maturity-list-search]"); input?.focus(); input?.setSelectionRange?.(model.listSearch.length, model.listSearch.length); }, 0);
       return;
     }
     if (event.target.matches("[data-maturity-project-search]")) {
@@ -12648,7 +12885,6 @@
       model.scoringSearch = event.target.value;
       model.selectedScoreItemId = "";
       render();
-      window.setTimeout(() => { const input = model.root?.querySelector("[data-maturity-score-search]"); input?.focus(); input?.setSelectionRange?.(model.scoringSearch.length, model.scoringSearch.length); }, 0);
       return;
     }
     if (event.target.matches("[data-score-text]")) {
@@ -13482,12 +13718,8 @@
           ? buttons.length - 1
           : (currentIndex + (["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1) + buttons.length) % buttons.length;
       const next = buttons[nextIndex];
-      const focusKey = { itemId: next.dataset.scoreItemId, dimension: next.dataset.element, level: next.dataset.scoreLevel, mode: next.dataset.scoreMode };
+      next.focus({ preventScroll: true });
       next.click();
-      window.setTimeout(() => {
-        const candidates = model.root?.querySelectorAll("[data-maturity-score-level]") || [];
-        [...candidates].find((candidate) => candidate.dataset.scoreItemId === focusKey.itemId && candidate.dataset.element === focusKey.dimension && candidate.dataset.scoreLevel === focusKey.level && candidate.dataset.scoreMode === focusKey.mode)?.focus();
-      }, 0);
       return;
     }
     const projectInfoModal = model.root?.querySelector(".maturity-v37-project-edit-workspace");
@@ -13585,6 +13817,7 @@
       model.scoreContextResizeBound = true;
     }
     if (!model.persistenceLifecycleBound) {
+      window.addEventListener("beforeunload", protectServerDrafts);
       window.addEventListener("pagehide", flushScheduledDetailPersistence);
       model.persistenceLifecycleBound = true;
     }
@@ -13637,6 +13870,7 @@
 
   function returnToMaturityHome() {
     if (!model.root || !activeProjectId() || !model.navigate) return false;
+    if (handlePendingBatch(activeDetail(), returnToMaturityHome)) return true;
     const home = "/workbench/maturity";
     if (activeDetail()?.project.templateWorkspace) {
       model.homeView = "templates";
@@ -13655,6 +13889,7 @@
   components.MaturityAssessmentWorkbench = {
     // The shared shell invokes this hook for both template and project returns.
     returnToTemplateManager: returnToMaturityHome,
+    deferNavigation: resume => handlePendingBatch(activeDetail(), resume),
     shellReturnLabel() {
       return model.root && activeDetail()?.project.templateWorkspace ? { label: "模板管理", title: "返回模板管理" } : null;
     },

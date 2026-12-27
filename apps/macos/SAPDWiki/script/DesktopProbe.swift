@@ -1,9 +1,10 @@
 // Only compiled by desktop_acceptance.py, never linked by the Swift package.
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
 @MainActor
-final class DesktopProbe: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class DesktopProbe: NSObject, NSApplicationDelegate {
     private let shell = AppDelegate()
     private var folder: URL!
     private var origin: URL!
@@ -34,14 +35,11 @@ final class DesktopProbe: NSObject, NSApplicationDelegate, WKNavigationDelegate 
         }
         origin = url
         let store = folder.appendingPathComponent("SAPDWiki")
-        UserDefaults.standard.register(defaults: [
-            "SAPDWiki.DataRootPath": store.path, "SAPDWiki.ImportDirectoryPath": store.appendingPathComponent("import").path,
-            "SAPDWiki.DownloadDirectoryPath": store.appendingPathComponent("export").path,
-        ])
+        do { try shell.configureProbeWorkspace(store) }
+        catch { fatalError("Cannot initialize the private workspace: \(error.localizedDescription)") }
         NSApp.setActivationPolicy(.regular)
         shell.configureMainMenu()
         shell.createWindow(dataStore: .nonPersistent())
-        shell.webView?.navigationDelegate = self
         shell.load(url: url)
         emit(["pid": Int(getpid()), "bundleId": Bundle.main.bundleIdentifier!, "url": url.absoluteString], to: "ready.json")
         timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
@@ -63,11 +61,20 @@ final class DesktopProbe: NSObject, NSApplicationDelegate, WKNavigationDelegate 
         shell.applicationDidChangeScreenParameters(notification)
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        let url = action.request.url
-        let local = url?.scheme == origin.scheme && url?.host == origin.host && url?.port == origin.port
-        decisionHandler(local || action.targetFrame?.isMainFrame == false ? .allow : .cancel)
+    private func workbook(_ name: String) throws -> URL {
+        guard !name.isEmpty, (name as NSString).lastPathComponent == name,
+              (name as NSString).pathExtension.lowercased() == "xlsx" else {
+            throw RuntimeError("Use a workbook filename in SAPDWiki/import")
+        }
+        let file = folder.appendingPathComponent("SAPDWiki/import").appendingPathComponent(name)
+        try RuntimeIntegrity.rejectSymbolicLinksInWritePath(file)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              attributes[.referenceCount] as? Int == 1,
+              attributes[.ownerAccountID] as? Int == Int(getuid()) else {
+            throw RuntimeError("Expected an isolated workbook")
+        }
+        return file
     }
 
     private func emit(_ value: [String: Any], to name: String) {
@@ -147,6 +154,21 @@ final class DesktopProbe: NSObject, NSApplicationDelegate, WKNavigationDelegate 
         case "position":
             guard let x = input["x"] as? Double, let y = input["y"] as? Double else { throw RuntimeError("Invalid position") }
             window.setFrameOrigin(NSPoint(x: x, y: y))
+        case "download": return shell.files.lastDownload
+        case "openPanel":
+            guard let picker = shell.files.panel else { return ["visible": false] }
+            return ["visible": picker.isVisible, "directory": picker.directoryURL?.path ?? "",
+                    "multiple": picker.allowsMultipleSelection, "directories": picker.canChooseDirectories,
+                    "types": picker.allowedContentTypes.compactMap(\.preferredFilenameExtension)] as [String: Any]
+        case "chooseFile":
+            guard let picker = shell.files.panel, picker.isVisible, let accept = input["accept"] as? Bool else {
+                throw RuntimeError("No open workbook picker or missing accept flag")
+            }
+            if accept {
+                shell.files.selectFixture(try workbook(input["name"] as? String ?? ""))
+            } else {
+                picker.cancel(nil)
+            }
         case "sheet":
             guard let sheet = shell.dialogs.active else { return ["visible": false] }
             return ["visible": sheet.window.isVisible, "message": sheet.informativeText,
@@ -161,12 +183,12 @@ final class DesktopProbe: NSObject, NSApplicationDelegate, WKNavigationDelegate 
             }
             sheet.buttons[accept ? 0 : 1].performClick(nil)
         case "close":
-            if shell.dialogs.active != nil { _ = shell.windowShouldClose(window) }
+            if shell.dialogs.active != nil || shell.files.panel != nil { _ = shell.windowShouldClose(window) }
             else { window.performClose(nil) }
         case "show": shell.showPrimaryWindow()
         case "minimize": window.miniaturize(nil)
         case "key":
-            try sendKey(input, to: shell.dialogs.active?.window ?? window)
+            try sendKey(input, to: shell.files.panel ?? shell.dialogs.active?.window ?? window)
         case "snapshot":
             let image = try await web.takeSnapshot(configuration: nil)
             guard let data = image.tiffRepresentation, let rep = NSBitmapImageRep(data: data),

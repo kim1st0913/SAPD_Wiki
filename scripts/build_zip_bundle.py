@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import time
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
@@ -29,9 +30,10 @@ for import_root in (SCRIPT_DIR, SRC_ROOT):
         sys.path.remove(import_value)
     sys.path.insert(0, import_value)
 
-from check_bundle_runtime import sha256_file
+from check_bundle_runtime import PLACEHOLDER_BACKEND, check_database_projection, sha256_file
 from create_user_db import initialize_user_db
-from sapd_wiki.projection_contract import build_release_projection_identity
+from sapd_wiki.projection_contract import build_release_projection_identity, parent_source_db_sha256
+from sapd_wiki.reviewed_roles import REVIEW_FILE
 
 
 WINDOWS_CHANGELOG = REPO_ROOT / "apps" / "electron" / "CHANGELOG.md"
@@ -170,10 +172,7 @@ def prepare_frontend_asset_runtime(
             content = content.replace(old, new, 1)
         path.write_text(content, encoding="utf-8")
 
-    with sqlite3.connect(
-        f"file:{content_asset_db.resolve()}?mode=ro",
-        uri=True,
-    ) as connection:
+    with closing(sqlite3.connect(content_asset_db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
         original_hashes = {
             str(row[0]).lower()
             for row in connection.execute(
@@ -664,16 +663,53 @@ def readme_content(platform_name: str, app_version: str, placeholder: bool = Fal
 """
 
 
+def _require_new_output(args: argparse.Namespace, bundle_root: Path) -> None:
+    """Desktop wrappers supply fresh staging. Never replace an existing Runtime or its users."""
+    inputs = [args.base_db, args.content_asset_db, args.backend_binary, args.maturity_report_seed]
+    if args.frontend_dist:
+        frontend = args.frontend_dist.expanduser()
+        reject_symbolic_links(frontend)
+        inputs.append(frontend)
+    if args.backend_binary:
+        inputs.append(args.backend_binary.resolve().parent / "_internal")
+    sources = [path.resolve() for path in inputs if path is not None]
+    targets = [bundle_root]
+    if args.make_zip:
+        targets.append(bundle_root.with_name(bundle_root.name + ".zip"))
+    for target in targets:
+        if target.is_symlink() or args.output_dir.is_symlink():
+            raise ValueError(f"bundle output must not be a symbolic link: {target}")
+        if any(target.is_relative_to(src) or src.is_relative_to(target) for src in sources):
+            raise ValueError(f"bundle output overlaps an input: {target}")
+        if target.exists():
+            raise FileExistsError(f"bundle output already exists, use a fresh directory: {target}")
+
+
 def build_bundle(args: argparse.Namespace) -> Path:
     output_dir = args.output_dir.resolve()
-    bundle_root = output_dir / f"SAPD-Wiki-{version_for_bundle_name(args.bundle_version)}-{args.platform}"
-    if bundle_root.exists():
-        shutil.rmtree(bundle_root)
+    name = f"SAPD-Wiki-{version_for_bundle_name(args.bundle_version)}-{args.platform}"
+    if "/" in name or "\\" in name:
+        raise ValueError("bundle version must not contain a path separator")
+    bundle_root = output_dir / name
     if args.backend_executable and not args.backend_binary:
         args.backend_binary = args.backend_executable
     if not args.backend_binary and not args.allow_placeholder:
         raise ValueError("--backend-binary is required for a real ZIP. Use --allow-placeholder only for structure checks.")
-
+    structure_only = args.allow_placeholder and not args.backend_binary and not args.make_zip
+    review = (
+        check_database_projection(
+            args.base_db, args.content_asset_db, structure_only=structure_only, frontend=args.frontend_dist,
+        )
+        if args.base_db else None
+    )
+    if review and (
+        sha256_file(args.base_db) != review.artifact_db_sha256
+        or sha256_file(args.content_asset_db) != review.content_asset_sha256
+        or parent_source_db_sha256(args.base_db) != review.parent_source_db_sha256
+    ):
+        raise ValueError("OI-038 review manifest does not match the input databases")
+    _require_new_output(args, bundle_root)
+    bundle_root.mkdir(parents=True, exist_ok=False)
     (bundle_root / "app" / "frontend-dist").mkdir(parents=True)
     (bundle_root / "data" / "base").mkdir(parents=True)
     (bundle_root / "data" / "user").mkdir(parents=True)
@@ -689,7 +725,6 @@ def build_bundle(args: argparse.Namespace) -> Path:
     frontend_runtime_file_count = 0
     if args.frontend_dist:
         frontend_input = args.frontend_dist.expanduser()
-        reject_symbolic_links(frontend_input)
         frontend_source = frontend_input.resolve()
         frontend_source_sha256, frontend_source_file_count = tree_sha256(
             frontend_source,
@@ -718,10 +753,7 @@ def build_bundle(args: argparse.Namespace) -> Path:
             copy_tree(backend_internal, bundle_root / "_internal")
     elif args.allow_placeholder:
         backend_target = bundle_root / backend_name(args.platform)
-        write_text(
-            backend_target,
-            "This is a placeholder backend marker for structure checks only.\n",
-        )
+        backend_target.write_bytes(PLACEHOLDER_BACKEND)
     if args.base_db:
         shutil.copy2(args.base_db.resolve(), bundle_root / "data" / "base" / "sapd_wiki_base.sqlite3")
     if args.content_asset_db:
@@ -744,6 +776,7 @@ def build_bundle(args: argparse.Namespace) -> Path:
     base_db = bundle_root / "data" / "base" / "sapd_wiki_base.sqlite3"
     content_asset_db = bundle_root / "data" / "base" / "sapd_content_assets.sqlite3"
     artifact_db_sha256 = sha256_file(base_db) if base_db.exists() else ""
+    asset_sha256 = sha256_file(content_asset_db) if content_asset_db.exists() else ""
     projection_identity = (
         build_release_projection_identity(
             base_database=base_db,
@@ -752,6 +785,12 @@ def build_bundle(args: argparse.Namespace) -> Path:
         if base_db.exists()
         else {}
     )
+    if review:
+        if (artifact_db_sha256 != review.artifact_db_sha256 or asset_sha256 != review.content_asset_sha256
+                or projection_identity["parent_source_db_sha256"] != review.parent_source_db_sha256):
+            raise ValueError("OI-038 review manifest does not match the assembled databases")
+        shutil.copyfile(args.base_db.parent / REVIEW_FILE, base_db.parent / REVIEW_FILE, follow_symlinks=False)
+        projection_identity["role_review_sha256"] = review.role_review_sha256
     manifest = {
         "app_name": "SAPD Wiki",
         "app_version": args.app_version,
@@ -770,7 +809,7 @@ def build_bundle(args: argparse.Namespace) -> Path:
                 "content_asset_database": {
                     "file": "sapd_content_assets.sqlite3",
                     "schema_version": args.content_asset_schema_version,
-                    "sha256": sha256_file(content_asset_db),
+                    "sha256": asset_sha256,
                 }
             }
             if content_asset_db.exists()
@@ -795,6 +834,11 @@ def build_bundle(args: argparse.Namespace) -> Path:
         },
     }
     write_text(bundle_root / "data" / "base" / "base-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    if base_db.exists():
+        check_database_projection(
+            base_db, content_asset_db if content_asset_db.exists() else None, structure_only=structure_only,
+            frontend=bundle_root / "app" / "frontend-dist", packaged=True,
+        )
     write_text(
         bundle_root / "config" / "app-config.json",
         json.dumps(
@@ -863,9 +907,7 @@ def build_bundle(args: argparse.Namespace) -> Path:
 
     if args.make_zip:
         zip_path = output_dir / f"{bundle_root.name}.zip"
-        if zip_path.exists():
-            zip_path.unlink()
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in bundle_root.rglob("*"):
                 archive.write(path, path.relative_to(output_dir))
                 if path.is_file() and not args.platform.startswith("win") and os.access(path, os.X_OK):

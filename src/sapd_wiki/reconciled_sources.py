@@ -1,9 +1,11 @@
-"""Scoped source selection for an isolated, reproducible projection. Never grants approval."""
+"""Keep isolated comparisons separate from the single confirmed read-only projection."""
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+import hashlib
+import json
 import sqlite3
 
 from .import_publication import validate_approved_job, validate_base_export
@@ -19,6 +21,7 @@ _POLICY_JOB = "b8ed0cfd-42af-48be-83f6-7e56bccbff41"
 _STANDARD_JOB = "5b2d252c-6aa0-4449-8b39-353e2cdaea08"
 _JOBS = (SHEET_JOB, _SCOPE_JOB, _POLICY_JOB, _STANDARD_JOB)
 _ACTIVE = ContextVar("sapd_reconciled_sources", default=None)
+_CONFIRMED = ContextVar("sapd_confirmed_export", default=None)
 
 
 def _require(ok, detail):
@@ -85,6 +88,30 @@ def registered_candidate(conn: sqlite3.Connection) -> bool:
     return False
 
 
+@contextmanager
+def export_sources(conn, output, operation):
+    """Only an exact confirmed snapshot can enter the scoped standalone export path."""
+    if _ACTIVE.get() or not registered_candidate(conn):
+        yield None
+        return
+    from .confirmed_export_050 import BOOK, REVIEW, PROJECTIONS, confirmed_inputs
+    approved = confirmed_inputs(conn, output)
+    _require(operation in PROJECTIONS, "not a confirmed projection command")
+    verify_sheet_jobs(conn)
+    validate_base_export(conn)
+    context = _ACTIVE.set((conn, approved.root / BOOK, approved.root / REVIEW, output))
+    binding = _CONFIRMED.set(approved)
+    try:
+        yield approved
+    finally:
+        _CONFIRMED.reset(binding)
+        _ACTIVE.reset(context)
+
+
+def confirmed_sources():
+    return _CONFIRMED.get()
+
+
 def candidate_input(conn, *, sheet=None, output=None, review=None):
     context = _ACTIVE.get()
     if not context:
@@ -96,10 +123,30 @@ def candidate_input(conn, *, sheet=None, output=None, review=None):
     db, path, csv, dest = context
     _require(conn is db, "candidate connection changed")
     if output is not None:
-        _require(output.resolve(strict=True) == dest, "wrong candidate output")
+        _require(output.resolve(strict=not bool(confirmed_sources())) == dest, "wrong candidate output")
         return dest
     if review is not None:
         return csv
     _require(sheet in (SHEET, SCOPE, POLICY, STANDARD) and sha256_file(path) == BOOK_SHA,
              "candidate sheet or workbook hash mismatch")
     return path
+
+
+def historical_environment(conn):
+    """Carry frozen graph-only exceptions from the verified base, never the output."""
+    context = _ACTIVE.get()
+    if context is None:
+        return None
+    db, _, _, output = context
+    _require(conn is db, "candidate connection changed")
+    if inputs := confirmed_sources():
+        prior = inputs.frontend("environment-workbench.json")
+    else:
+        base = output.parents[3]
+        prior = base.parent / "baseline" / output.relative_to(base) / "environment-workbench.json"
+    _require(prior.resolve(strict=True) == prior, "indirect environment baseline")
+    content = prior.read_bytes()
+    _require(hashlib.sha256(content).hexdigest() ==
+             "60072c6e1a66ef093d4c1bffb60b0cd57a0d0bcf79d37939dd8fc98fb0c79ed5",
+             "unrecognized environment baseline")
+    return json.loads(content)

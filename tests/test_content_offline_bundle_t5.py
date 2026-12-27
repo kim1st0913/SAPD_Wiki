@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+from sapd_wiki import reviewed_roles
 from sapd_wiki.projection_contract import (
+    ProjectionManifestError,
     UI_PROJECTION_SUITE_VERSION,
     knowledge_version_for_artifact_sha256,
 )
@@ -26,6 +30,8 @@ if _BUILD_BUNDLE_SPEC is None or _BUILD_BUNDLE_SPEC.loader is None:
 _BUILD_BUNDLE_MODULE = importlib.util.module_from_spec(_BUILD_BUNDLE_SPEC)
 _BUILD_BUNDLE_SPEC.loader.exec_module(_BUILD_BUNDLE_MODULE)
 copy_maturity_report_seed = _BUILD_BUNDLE_MODULE.copy_maturity_report_seed
+
+from check_bundle_runtime import check_bundle
 
 BUILD = ROOT / "scripts/build_zip_bundle.py"
 CHECK = ROOT / "scripts/check_bundle_runtime.py"
@@ -187,10 +193,9 @@ class ContentOfflineBundleT5Tests(unittest.TestCase):
         frozen_root = self.root / "frozen-success"
         package_root = frozen_root / "runtime_src/sapd_wiki"
         package_root.mkdir(parents=True)
-        (package_root / "__init__.py").write_text("", encoding="utf-8")
-        (package_root / "projection_contract.py").write_bytes(
-            (ROOT / "src/sapd_wiki/projection_contract.py").read_bytes()
-        )
+        # Mirror PyInstaller's runtime_src inputs for the projection and approval checks.
+        for source in (ROOT / "src/sapd_wiki").glob("*.py"):
+            (package_root / source.name).write_bytes(source.read_bytes())
 
         result = self.run_frozen_check_import(frozen_root)
 
@@ -398,6 +403,172 @@ class ContentOfflineBundleT5Tests(unittest.TestCase):
             if item["name"] == "content_asset_db_sha256_matches"
         )
         self.assertFalse(check["ok"])
+
+    def _review_fixture(self, *, registered=False):
+        with closing(sqlite3.connect(self.base)) as db, db:
+            db.executescript("""
+                CREATE TABLE knowledge_items(id, type, code, category, title, status);
+                INSERT INTO knowledge_items VALUES ('r','work_role_reference',NULL,'组','岗位','active');
+                INSERT INTO knowledge_items VALUES ('f','work_function','1',NULL,'职能','active');
+            """)
+            if registered:
+                db.execute("CREATE TABLE change_logs(id)")
+                db.execute("INSERT INTO change_logs VALUES ('oi207:source-registration:partial')")
+        raw = reviewed_roles.decision_bytes([
+            {"role": "R", "category": "组", "title": "岗位", "functions": [["1", "职能"]]}
+        ])
+        pin = hashlib.sha256(raw).hexdigest()
+        self.enterContext(patch.object(reviewed_roles, "APPROVED_SHA256", pin))
+        (self.root / reviewed_roles.REVIEW_FILE).write_bytes(raw)
+        digest = hashlib.sha256(self.base.read_bytes()).hexdigest()
+        manifest = {
+            "knowledge_version": knowledge_version_for_artifact_sha256(digest),
+            "parent_source_db_sha256": "b" * 64,
+            "projection_contract_version": UI_PROJECTION_SUITE_VERSION,
+            "base_database": {"file": self.base.name, "sha256": digest, "schema_version": "test"},
+            "content_asset_database": {"file": self.asset.name, "sha256": hashlib.sha256(self.asset.read_bytes()).hexdigest()},
+            "role_review_sha256": pin,
+        }
+        (self.root / "base-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def _assemble_review(self, platform="mac-arm64", *extra):
+        argv = [str(BUILD), "--output-dir", str(self.output), "--platform", platform,
+                "--base-db", str(self.base), "--content-asset-db", str(self.asset),
+                "--frontend-dist", str(self.frontend), "--allow-placeholder", *extra]
+        with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(_BUILD_BUNDLE_MODULE.main(), 0)
+        return Path(output.getvalue().strip().removeprefix("bundle="))
+
+    def test_review_pair_round_trip_and_runtime_rejection(self):
+        self._review_fixture()
+        for platform in ("mac-arm64", "mac-x64", "win-x64"):
+            with self.subTest(platform=platform):
+                bundle = self._assemble_review(platform)
+                target = bundle / "data/base"
+                manifest = target / "base-manifest.json"
+                original = json.loads(manifest.read_bytes())
+                self.assertEqual(original["role_review_sha256"], reviewed_roles.APPROVED_SHA256)
+                review = target / reviewed_roles.REVIEW_FILE
+                self.assertEqual(review.read_bytes(), (self.root / review.name).read_bytes())
+                self.assertTrue(check_bundle(bundle)["ok"])
+                for digest in (None, "", "0" * 64):
+                    changed = dict(original, role_review_sha256=digest)
+                    if digest is None:
+                        del changed["role_review_sha256"]
+                    manifest.write_text(json.dumps(changed), encoding="utf-8")
+                    self.assertFalse(check_bundle(bundle)["ok"])
+                manifest.write_text(json.dumps(original), encoding="utf-8")
+                review.unlink()
+                self.assertFalse(check_bundle(bundle)["ok"])
+                review.symlink_to(self.root / review.name)
+                self.assertFalse(check_bundle(bundle)["ok"])
+                review.unlink()
+                review.write_bytes((self.root / review.name).read_bytes() + b" ")
+                self.assertFalse(check_bundle(bundle)["ok"])
+
+    def test_review_source_rejects_incomplete_tampered_linked_and_mixed_inputs(self):
+        self._review_fixture()
+        for path in (self.root / reviewed_roles.REVIEW_FILE, self.root / "base-manifest.json"):
+            saved = path.with_suffix(".original")
+            path.rename(saved)
+            with self.subTest(missing=path.name), self.assertRaises(ProjectionManifestError):
+                self._assemble_review()
+            path.symlink_to(saved)
+            with self.subTest(linked=path.name), self.assertRaisesRegex(ValueError, "symbolic link"):
+                self._assemble_review()
+            path.unlink()
+            saved.rename(path)
+        review = self.root / reviewed_roles.REVIEW_FILE
+        raw = review.read_bytes()
+        review.write_bytes(raw + b" ")
+        with self.assertRaisesRegex(ProjectionManifestError, "digest mismatch"):
+            self._assemble_review()
+        review.write_bytes(raw)
+        for path in (self.base, self.asset):
+            saved = path.read_bytes()
+            path.write_bytes(saved + b"other database")
+            with self.subTest(mixed=path.name), self.assertRaisesRegex(ValueError, "OI-038.*input"):
+                self._assemble_review()
+            self.assertFalse(self.output.exists())
+            path.write_bytes(saved)
+        with closing(sqlite3.connect(self.base)) as db, db:
+            db.execute("UPDATE knowledge_items SET title='错' WHERE id='f'")
+        with self.assertRaisesRegex(ValueError, "unresolved function"):
+            self._assemble_review()
+
+    def test_review_preflight_preserves_prior_runtime_and_user_on_mismatch_or_rerun(self):
+        self._review_fixture()
+        bundle = self._assemble_review()
+        with closing(sqlite3.connect(bundle / "data/user/sapd_wiki_user.sqlite3")) as db, db:
+            db.execute("INSERT INTO user_meta(key, value) VALUES ('test-user-state', 'preserve')")
+
+        def snapshot():
+            return {p.relative_to(bundle): p.read_bytes() for p in bundle.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        for source in (self.asset, self.base, self.root / "base-manifest.json"):
+            original = source.read_bytes()
+            if source.suffix == ".json":
+                wrong_parent = dict(json.loads(original), parent_source_db_sha256="c" * 64)
+                source.write_text(json.dumps(wrong_parent), encoding="utf-8")
+            else:
+                with closing(sqlite3.connect(source)) as db, db:
+                    db.execute("PRAGMA user_version=2")
+            with self.subTest(source=source.name), self.assertRaisesRegex(ValueError, "OI-038.*input"):
+                self._assemble_review()
+            self.assertEqual(snapshot(), before)
+            source.write_bytes(original)
+        with self.assertRaisesRegex(FileExistsError, "already exists"):
+            self._assemble_review()
+        self.assertEqual(snapshot(), before)
+
+    def test_bundle_rejects_source_overlap_in_both_directions_and_through_links(self):
+        self._review_fixture()
+        bundle = self._assemble_review()
+        previous_alias = self.root / "prior"
+        previous_alias.symlink_to(bundle, target_is_directory=True)
+        for old in (bundle, previous_alias):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "overlaps"):
+                self._assemble_review("mac-arm64", "--base-db", str(old / "data/base/sapd_wiki_base.sqlite3"),
+                                      "--content-asset-db", str(old / "data/base/sapd_content_assets.sqlite3"))
+            self.assertTrue(check_bundle(bundle)["ok"])
+        alias = self.root / "link-to-frontend"
+        alias.symlink_to(self.frontend, target_is_directory=True)
+        for source in (alias, self.frontend):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "overlaps"):
+                self._assemble_review("win-x64", "--output-dir", str(source / "nested"))
+            self.assertFalse((self.frontend / "nested").exists())
+        link_dir = self.root / "other-output"
+        link_dir.mkdir()
+        (link_dir / bundle.name).symlink_to(bundle, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            self._assemble_review("mac-arm64", "--output-dir", str(link_dir))
+        self.assertTrue(check_bundle(bundle)["ok"])
+
+    def test_registered_candidate_only_allows_nonrunnable_structure_check(self):
+        self._review_fixture(registered=True)
+        fake = self.root / "synthetic-backend"
+        fake.write_bytes(b"synthetic")
+        for args in (("--backend-binary", str(fake)), ("--backend-executable", str(fake)), ("--make-zip",)):
+            with self.subTest(args=args), patch.object(_BUILD_BUNDLE_MODULE.zipfile, "ZipFile",
+                                                      side_effect=AssertionError("must not archive")):
+                with self.assertRaisesRegex(ValueError, "IMPORT_PUBLICATION_BLOCKED"):
+                    self._assemble_review("win-x64", *args)
+                self.assertFalse(self.output.exists())
+        bundle = self._assemble_review("win-x64")
+        self.assertTrue(check_bundle(bundle)["ok"])
+        user = bundle / "data/user/sapd_wiki_user.sqlite3"
+        user.unlink()
+        self.assertFalse(check_bundle(bundle, create_user=True)["ok"])
+        self.assertFalse(user.exists())
+        (bundle / "SAPD-Wiki-Backend.exe").write_bytes(fake.read_bytes())
+        result = check_bundle(bundle)
+        self.assertTrue(any(not c["ok"] and "IMPORT_PUBLICATION_BLOCKED" in c["detail"]
+                            for c in result["checks"]))
+        (self.root / reviewed_roles.REVIEW_FILE).unlink()
+        (self.root / "base-manifest.json").unlink()
+        with self.assertRaisesRegex(ValueError, "IMPORT_PUBLICATION_BLOCKED"):
+            self._assemble_review("win-x64", "--backend-binary", str(fake))
 
     def test_bundle_rejects_frontend_symbolic_links_before_copying(self) -> None:
         external_file = self.root / "external.txt"

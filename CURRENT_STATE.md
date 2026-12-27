@@ -8,17 +8,25 @@
 
 ## 当前安排
 
-- 第四批 [3ba131d](https://github.com/kim1st0913/SAPD_Wiki/commit/3ba131d45c58cec7173cf1cb452f0c9aecf433b4) 已推送，远端 main 与本地提交一致。包含 R3.1 和 R4.2 共 88 个文件，提交前 66 条检查及 GitHub 数据边界检查通过。第四批开发从此提交分出，验收使用隔离存储。正式数据替换需用户确认。
+- 2026-12-27 已按用户三项确认切换本机查询库和页面数据至 `base-805df1d3765c540d`。AP 主活动 43 项归并为 36 项，DT-04、DT-05 分别保留 15、14 项服务，26 项措施补齐 534 条来源。先前 18 文件更新保留。5173 核对 538 文件及对应接口，安装版未变。见[当前版本与恢复](docs/06-implementation/data-publication-rehearsal-0.5.0.md)。
 
-- 0.5.0 已按用户确认的 R5.2 更新共享前端。[5173 Web 测试版](http://127.0.0.1:5173/)使用正式接口。可查看[数据生命周期](http://127.0.0.1:5173/#/data-security)、[能力关系图谱入口](http://127.0.0.1:5173/#/capability-mapping)、[标准](http://127.0.0.1:5173/#/standards/mlps-level-3)和[成熟度](http://127.0.0.1:5173/#/workbench/maturity)。本轮未提交、未切换数据包、未替换安装版。
+- 第五批已推送 GitHub main [e280fa8](https://github.com/kim1st0913/SAPD_Wiki/commit/e280fa8be2dc04e6cec18ff26d297d9c1423f2b9)，包含第四批开发和 R5.2 共 106 个文件。提交前 66 条检查、GitHub Data Boundary 和远端提交核对通过。本次后续四组开发保留在本地，未再次推送。
+
+- 第五批开发沿用 R5.2。成熟度检查列表可定位全部 185 个评估点，离页和修订冲突时先保护本页输入。macOS 临时应用已核对精确回访、原生文件选择、下载和图谱焦点。未迁入真实项目，未替换安装版。
+- [客户端兼容测试](docs/06-implementation/protocol-acp-b5-0.5.0.md)使用已装桥接和合成服务。独立列举原命令仍超时。协作页可在本机临时任务库核对中断任务，正式五工具入口和依赖不变。
+- [独立导出](docs/06-implementation/data-publication-rehearsal-0.5.0.md)限于核准版本及字段。原演练库仍被拒绝。三份历史原件尚未找回，保留历史文件标识和审批范围。下一步验收桌面安装包和升级恢复。
+
+- 第四批 [3ba131d](https://github.com/kim1st0913/SAPD_Wiki/commit/3ba131d45c58cec7173cf1cb452f0c9aecf433b4) 已推送，远端 main 与本地提交一致。包含 R3.1 和 R4.2 共 88 个文件，提交前 66 条检查及 GitHub 数据边界检查通过。第四批开发从此提交分出，验收使用隔离存储。后续替换以第五批三项确认为准。
+
+- 0.5.0 已按用户确认的 R5.2 更新共享前端。[5173 Web 测试版](http://127.0.0.1:5173/)使用正式接口。可查看[数据生命周期](http://127.0.0.1:5173/#/data-security)、[能力关系图谱入口](http://127.0.0.1:5173/#/capability-mapping)、[标准](http://127.0.0.1:5173/#/standards/mlps-level-3)和[成熟度](http://127.0.0.1:5173/#/workbench/maturity)。R5.2 已随第五批提交。本机数据已切换，安装版另验。
 - 第二批已推送 GitHub main [`1989f84`](https://github.com/kim1st0913/SAPD_Wiki/commit/1989f84b9d0003882dc7f2d79d37c26ef7175fd5) 并核对远端。第三批按[分工和验收范围](task_plan.md)从同一提交分出并已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。65 条项目检查和 124 项合并回归通过，详见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。写入演练仅用隔离副本，协议实验使用本机合成对端。
 
 - 前置核对完成。评估时的源码集合指纹为 `e86f3fb90ce0`，基于 `f3973d7` 和当时工作树。它早于本轮提交准备和 Windows 检查修正。本地详单在 `artifacts/preflight-20261212/`，系统交接在 `artifacts/session-handoff-20261212/`。
 - 首批已推送 GitHub main [`a9f0df82`](https://github.com/kim1st0913/SAPD_Wiki/commit/a9f0df82a16289f7b84c8ea4234420084a57670c)。[首批验收](docs/06-implementation/four-group-acceptance-0.4.3.md)涵盖现行 MCP、审批、工作区和跨模块回访。第二批将已验收的 0.4.3 阶段成果纳入 0.5.0。
 - A 成熟度按 A1–A8 和 D1–D5 接入[本地工作区](docs/08-maturity/050-persistence.md)。Web 和桌面后端均须显式配置，默认保持原有保存方式。隔离环境已验迁入、重启、锁定、报告与另库恢复。真实用户项目未迁入。
 - C [隔离联调](docs/06-implementation/protocol-acp-b4-0.5.0.md)覆盖 SDK 1.28.1 和 2.3.0、合成图像、ACP 及 A2A 中断重接。两代 SDK 客户端和本机 mcp-remote 桥接通过。独立 mcp-remote-client 收到回包后超时。正式默认入口不变，未调用付费代理。OI-200 维持退役。
-- B R3.1 和 R4.2 保留 Apple Shell、字典和表格回访。Web 三档窗口均实测 38 个页面。[macOS 临时 App](apps/macos/SAPDWiki/README.md)已验证窗口、键盘、缩放与原生弹窗。安装态和 Windows 待验。R5.2 恢复 OI-138，四档 Web 几何验证通过，密集图人工可读性和新版 App 仍待验。
-- D [隔离候选](docs/06-implementation/data-publication-rehearsal-0.5.0.md)按[历史裁定](docs/06-implementation/data-quality-audit-0.4.3.md)补齐 26 项措施的 534 条来源，保留 46 对岗位关联，更新 223 个标准定位。维护、生命周期和完整工作台均在隔离目录导出。三份历史工作簿仍缺同哈希原件，常规发布预检保持阻断。正式替换前需用户另行确认。
+- B R3.1 和 R4.2 保留 Apple Shell、字典和表格回访。Web 三档窗口均实测 38 个页面。[macOS 临时 App](apps/macos/SAPDWiki/README.md)已验证窗口、键盘、缩放与原生弹窗。安装态和 Windows 待验。R5.2 恢复 OI-138，四档 Web 几何验证通过，本批已用临时 App 复测。密集图可读性仍需人工确认，安装态另验。
+- D [数据核对](docs/06-implementation/data-publication-rehearsal-0.5.0.md)已保留 46 对岗位关联、223 个标准定位及全部 2,535 条环境关系。旧版 39 文件联合候选仅供历史比对。
 - 正式页面继续走 dataClient 和版本化 API，对象身份以显式选中 ID 或后端同粒度响应为准。共享组件和界面延续 [DESIGN.md](DESIGN.md) 与[前端约束](frontend/capability-browser/AGENTS.md)。
 - OI-201 安全运行 R2.1 维持独立本地 Demo，主版本不提供业务入口。恢复迁移另行决策。
 
@@ -26,7 +34,7 @@
 
 - 给用户查看新版的 Web 入口固定为 [5173](http://127.0.0.1:5173/)。自动回归、合成数据和协作样机用独立端口。当前本机 MCP 采用 [loopback HTTP v2](docs/01-architecture/contracts/mcp/loopback-http-v2/README.md)，正式端点为 `http://127.0.0.1:28775/mcp`。旧证书与旧端口记录仅供追溯。
 - 保留 5 个只读知识工具。默认关系与按需业务投影并存，生命周期派生、正式关联和展示投影分开。10 月的首答时效与方法覆盖只部分通过，30 秒与 180 秒目标尚未形成稳定验收。已修正方法单元字段的输出声明，仍需验证真实首答的采用情况。
-- 12 月 12 日双库文件指纹与 10 月 26 日记录一致。基础库 `9633c30bda62`，内容资产库 `64824deda937`。前端数据 533 个文件，集合指纹 `305b168bf43d`。完整指纹在本地版本清单。历史 Batch 1 数字不作为现行库的基准。
+- 12 月 27 日实际查询库 `805df1d3765c`，父源 `188f20efed31`，资产库 `64824deda937`，前端 534 个文件。12 月 12 日的查询库 `9633c30bda62` 留作回退基线。
 - Phase 2 Batch 1 已切换能力、维护和共享查询投影。环境 Batch 2 仍待单独决定。保护合并单元格关系、来源、字典、标准及生命周期基准。
 - 成熟度 V2.1 工作流使用 V1.6 静态运行资源，含 32 个 L2 能力、158 个等级行、632 个四维判据。只保留进行中与已完成两个固定测试项目，用户自建项目独立。V3 是提案，未迁移评分规则与历史结果。
 - OI-202 在隔离环境核对零成功零写入、当前可见评分、单维保存、导入预览、修订冲突与历史只读。首页按四种进行中状态统计自建评估，排除模板和固定示例。

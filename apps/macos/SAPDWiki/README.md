@@ -138,16 +138,50 @@ python3 -B -m unittest tests.test_macos_desktop_workspace tests.test_macos_runti
 python3 -B apps/macos/SAPDWiki/script/desktop_acceptance.py --prepare
 ```
 
-获准运行本地验收后，使用上一步返回的 `binary` 和单独启动的隔离服务地址。`D` 必须是 `/private/tmp/` 下本人持有、权限为 0700 的物理临时目录，`URL` 限定在 `http://127.0.0.1` 的专用高位端口，排除 5173。服务端的用户库、工作区、导出和 MCP 目录也应各自隔离。
+获准运行本地验收后，从仓库根目录启动下列隔离服务。先把 `--prepare` 输出的二进制路径和标识赋给 `binary` 和 `bundleId`，并将 `PORT` 和 `MCP_PORT` 设为两个不同的空闲高位端口，避开 5173、日常 MCP 和其他在用端口。以下变量在同一个终端使用。首次运行创建目录，重启时复用 `D`，保留原有测试库。
 
 ```bash
-mkdir -p "$D/home" "$D/tmp"
-HOME="$D/home" CFFIXED_USER_HOME="$D/home" TMPDIR="$D/tmp" "$binary" --url "$URL" --session "$D"
+D=$(mktemp -d /private/tmp/sapd-desktop.XXXXXXXX)
+W="$D/SAPDWiki"
+mkdir -p "$D/home" "$D/tmp" "$D/mcp" "$W/Runtime/data/user" "$W/import" "$W/export"
+URL="http://127.0.0.1:${PORT:?}/"
+PY="$PWD/.venv-local-mcp-web/bin/python"
+UI="$PWD/frontend/capability-browser"
+env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 SAPD_MATURITY_WORKSPACE_DIR="$D/maturity" \
+  HOME="$D/home" CFFIXED_USER_HOME="$D/home" TMPDIR="$D/tmp" PYTHONPATH="$PWD/src" \
+  "$PY" -B -m sapd_wiki.cli serve --host 127.0.0.1 --port "$PORT" \
+  --runtime-label desktop-acceptance --user-db "$W/Runtime/data/user/isolated.sqlite3" \
+  --base-db "$PWD/data/database/sapd_wiki.sqlite3" \
+  --content-asset-db "$PWD/data/database/sapd_content_assets.sqlite3" \
+  --static-dir "$UI" --data-root "$UI/public/data" --app-data-root "$W" \
+  --import-dir "$W/import" --export-dir "$W/export" \
+  --mcp-runtime-root "$D/mcp" --mcp-port "${MCP_PORT:?}" --mcp-python "$PY" >"$D/server.log" 2>&1 &
+serverPid=$!
 ```
+
+确认 `server.log` 显示本次服务已启动并核对端口。验收目录须为本人持有、权限为 0700 的物理目录。默认使用独立的成熟度测试工作区。要测成熟度正式持久化流程，按该模块的流程单独准备临时库，删去上述服务命令中的 `SAPD_MATURITY_WORKSPACE_DIR="$D/maturity"`，再追加 `--maturity-store-dir "$W/Runtime/data/user/maturity"`。不继承日常库配置。
+
+```bash
+HOME="$D/home" CFFIXED_USER_HOME="$D/home" TMPDIR="$D/tmp" "$binary" --url "$URL" --session "$D" &
+probePid=$!
+# 等待本次 ready.json 生成后执行
+python3 -B apps/macos/SAPDWiki/script/desktop_acceptance.py --check-session "$D" \
+  --url "$URL" --bundle-id "$bundleId"
+```
+
+`--check-session` 先核对本次宿主回执、进程、地址、运行标签及应用、导入、导出和持久化用户库路径。可在后面加 `--issue "$issueId" "$route" "$targetRef"`，按保存时的三个值检查重启后记录唯一且目标一致。它只读取隔离服务，不输出会话令牌或批注正文。仍须在页面核对实际选中行与可视位置。
 
 读取 `ready.json` 校验进程和 bundle ID。逐条原子写入 `command.json`，每条都使用新的整数 `id` 和 `action`，等待同一 `id` 的 `response.json`。`state` 可查窗口、缩放和焦点，`resize` 接受 `width`、`height`，`position` 接受 `x`、`y`，`key` 接受 `key` 与 `modifiers` 数组。`snapshot` 保存 WebKit 页面截图。窗口动作包括 `minimize`、`close`、`show`。
 
 `eval` 的 `script` 仅供隔离页测试。触发原生对话框时先用 `setTimeout` 延迟动作并让脚本返回。弹窗期间使用 `sheet` 查看状态，`respond` 读取布尔值 `accept` 和可选的 `value`，也可用 `key` 发送原生 Enter 或 Escape。验完发送 `quit`，确认进程退出并停止独立后端。跨次验证窗口恢复要复用同一宿主和会话目录，启动前移走上一轮控制文件。
+
+建议按下列次序复验业务路径。
+
+1. 在 1440×900 窗口打开 T-AS.IA 网络图，从全屏按钮用 Tab 进入根节点。缩至 1100×760 后焦点仍在原节点。适配全图、聚焦目录服务并按 Escape，核对标签、连线与原有几何位置。
+2. 在等保三级展开全部，选中 8.1.1.10 电磁防护并新建对象 Issue。从清单详情回到原对象，等待滚动结束，核对选中行、批注目标、可视区域与返回清单后的 Issue ID。旧组号仅在有准确坐标且对象一致时命中。另在同名环境分支和 AP、DT 阶段复验，检查筛选冲突、折叠祖先和失效目标。
+3. 从应用页面两次下载相同指南，使用 `download` 查看 `state` 和 `path`。成功时两份文件都在 `$W/export` 下，同名文件顺延为 ` (2)`。核对原文件未变、两份摘要一致。用临时评分表核对 XLSX 下载和预览。
+4. 通过上传按钮打开系统面板，`openPanel` 核对初始目录和类型，`chooseFile` 传入 `accept: false` 验证取消及焦点。接受时指定 `accept: true` 和 `name`，仅允许 `$W/import` 下本人持有的单链接 XLSX 普通文件。临时宿主将该文件交给 WebKit 回调后关闭面板，手工点选仍需另验。正式 App 不含此测试入口。
+5. 发送 `quit` 后 `wait "$probePid"`，向本次 `serverPid` 发终止信号并等待退出。保留测试库、会话目录和同一宿主，移走旧回执及控制文件后重启二者，复查窗口、Issue ID、原对象和下载文件。最后同样退出，仅清理本次临时目录。
 
 宿主复用正式窗口、菜单和 WebKit 桥，使用非持久化网页数据和独立的应用偏好。控制接口仅编入临时宿主。测试不覆盖 DMG 安装、授权或正式打包后端启动。
 

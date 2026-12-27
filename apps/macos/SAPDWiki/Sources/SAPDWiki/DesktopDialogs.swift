@@ -20,7 +20,7 @@ final class DesktopDialogResponse {
 final class DesktopDialogs {
     enum Kind { case alert, confirm, prompt(String?) }
 
-    private var origin: URL?
+    private(set) var origin: URL?
     private var response: DesktopDialogResponse?
     private(set) var active: NSAlert?
 
@@ -39,11 +39,15 @@ final class DesktopDialogs {
         return true
     }
 
+    func accepts(_ webView: WKWebView, frame: WKFrameInfo) -> Bool {
+        Self.accepts(origin: origin, page: webView.url, frame: frame.request.url, main: frame.isMainFrame)
+            && frame.securityOrigin.protocol == origin?.scheme && frame.securityOrigin.host == origin?.host
+            && frame.securityOrigin.port == origin?.port
+    }
+
     func present(_ kind: Kind, message: String, webView: WKWebView, frame: WKFrameInfo,
                  completion: @escaping (String?) -> Void) {
-        guard Self.accepts(origin: origin, page: webView.url, frame: frame.request.url, main: frame.isMainFrame),
-              frame.securityOrigin.protocol == origin?.scheme, frame.securityOrigin.host == origin?.host,
-              frame.securityOrigin.port == origin?.port, let window = webView.window, window.isVisible,
+        guard accepts(webView, frame: frame), let window = webView.window, window.isVisible,
               active == nil, window.attachedSheet == nil else {
             completion(nil)
             return

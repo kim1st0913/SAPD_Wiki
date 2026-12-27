@@ -12,7 +12,7 @@ import tempfile
 from time import monotonic
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clients_050 import NAMES, endpoint, isolated_env, serve, stop, version
+from clients_050 import NAMES, endpoint, isolated_env, serve, stock_result, stop, version
 
 
 async def probe(python, profile, package):
@@ -52,7 +52,7 @@ async def probe(python, profile, package):
                 msg, _ = json.JSONDecoder().raw_decode(section.lstrip())
                 frames.append({"id": msg.get("id"), "error": msg.get("error", {}).get("code"),
                                "tools": [t["name"] for t in msg.get("result", {}).get("tools", [])]})
-            passed = "Tools:" in raw and "Error requesting tools list:" not in raw and client.returncode == 0
+            passed = stock_result(raw, client.returncode)
             print(json.dumps({"profile": profile, "exit": client.returncode,
                               "response_contains_five": any(f["tools"] == NAMES for f in frames),
                               "frames": frames, "list_cli_completed": passed,

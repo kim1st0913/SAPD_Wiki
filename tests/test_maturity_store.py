@@ -1,6 +1,7 @@
 """Exercise normal server plumbing against explicitly initialized, disposable local stores."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -9,10 +10,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
+
+from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -307,6 +313,158 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(first["scoreEntries"][0]["note"], "后续独立编辑")
         self.assertEqual(first["scoreEntries"][0]["elements"]["organization"], "L3")
         self.assertEqual(api.maturity_summary_response()["total"], 5)
+
+    def test_two_writers_stale_revision_and_repeated_commit(self):
+        store.init(self.live)
+        self.mount(self.live)
+        detail = self.req("create", id="shared", project=self.project, source=self.source)
+        gate = Barrier(2)
+
+        def submit(note):
+            rows = deepcopy(detail["scoreEntries"])
+            rows[0]["note"] = note
+            args = {"action": "save", "requestId": "request-" + note, "workspaceId": self.wid, "id": "shared",
+                    "revision": 1, "binding": detail["project"]["binding"], "scoreEntries": rows}
+            gate.wait(timeout=10)
+            return args, w.command(args, None)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(submit, ("A", "B")))
+        (winner, accepted), = [pair for pair in responses if pair[1]["ok"]]
+        (loser, rejected), = [pair for pair in responses if not pair[1]["ok"]]
+        self.assertEqual(rejected["code"], "revision_conflict")
+        self.assertEqual(rejected["conflict"], {"id": "shared", "revision": 2, "deleted": False})
+        self.assertTrue(w.command(winner, None)["repeated"])
+        self.assertEqual(w.command(loser, None), rejected)
+        self.assertEqual(self.mount(self.live)["shared"]["scoreEntries"], accepted["detail"]["scoreEntries"])
+        self.assertEqual(store.verify(self.live)["revisions"], 2)
+        self.req("delete", accepted["detail"], confirmed=True)
+        self.assertTrue(w.command(loser, None)["conflict"]["deleted"])
+        refreshed = api.maturity_workspace_response()
+        self.assertNotIn("shared", refreshed["projectDetails"])
+        self.assertEqual(refreshed["deletedProjectRevisions"], {"shared": 3})
+
+    def test_score_exchange_preserves_literal_notes_and_rejects_stale_preview(self):
+        store.init(self.live)
+        self.mount(self.live)
+        d = self.req("create", id="sheet", project=self.project, source=self.source)
+        rows = deepcopy(d["scoreEntries"])
+        row = rows[0]
+        row.update(elements=dict.fromkeys(m.ELEMENT_KEYS, "L3"), targetElements=dict.fromkeys(m.ELEMENT_KEYS, "L4"),
+                   note="=有等号的说明", evidenceSummary="独立证据", dimensionNotes={"tool": "=1+1"})
+        d = self.req("save", d, scoreEntries=rows)
+        result = self.req("score_export", d, path="score/export", saveToConfiguredDirectory=True)
+        package = result["package"]
+        book = load_workbook(BytesIO(Path(result["outputPath"]).read_bytes()))
+        sheet = book["评估模板"]
+        self.assertEqual((sheet["Y3"].value, sheet["Y3"].data_type), ("=有等号的说明", "s"))
+        self.assertEqual((sheet["O3"].value, sheet["O3"].data_type), ("=1+1", "s"))
+        sheet["AB10001"].number_format = "0.00"  # styled blank outside the business area
+        book["模板基础信息"]["E9"].number_format = "0.00"
+
+        def exchange():
+            data = BytesIO()
+            book.save(data)
+            return {"workbookBase64": base64.b64encode(data.getvalue()).decode("ascii")}
+
+        original = self.req("score_import", d, exchange=exchange())
+        self.assertEqual(original["batch"]["changedCount"], 0)
+        sheet["Y3"] = "=1+1"
+        invalid = self.req("score_import", d, exchange=exchange(), ok=False)
+        self.assertEqual(invalid["rowErrors"][0]["code"], "xlsx_nonliteral")
+        sheet["Y3"] = "核对后的说明"
+        incoming = exchange()
+        opts = {"exchange": incoming, "notePolicy": "keep", "partial": True}
+        preview = self.req("score_import", d, **opts)
+        self.assertEqual(preview["batch"]["changedCount"], 1)
+        self.assertFalse(preview["batch"]["sourceVerified"])
+        submit = {**opts, "confirmSource": True, "preview": preview["preview"]}
+        self.req("score_import", d, **submit, confirm="false", ok=False)
+        self.req("score_import", d, **{**submit, "confirmSource": False}, confirm=True, ok=False)
+        rows[0]["note"] = "另一窗口的输入"
+        newer = self.req("save", d, scoreEntries=rows)
+        self.assertEqual(self.req("score_import", d, **submit, confirm=True, ok=False)["code"], "revision_conflict")
+        self.req("score_import", newer, **submit, confirm=True, ok=False)
+        self.req("score_export", d, path="score/export", saveToConfiguredDirectory=True, ok=False)
+        self.assertEqual(self.mount(self.live)["sheet"]["scoreEntries"], newer["scoreEntries"])
+        check = self.req("score_import", newer, **opts)
+        saved = self.req("score_import", newer, **opts, confirm=True, confirmSource=True, preview=check["preview"])
+        self.assertEqual(saved["scoreEntries"][0]["note"], "核对后的说明")
+        self.assertEqual(saved["scoreEntries"][0]["evidenceSummary"], "独立证据")
+        self.assertEqual(saved["scoreEntries"][0]["dimensionNotes"]["tool"], "=1+1")
+        self.assertEqual(len(list(self.output.rglob("*.xlsx"))), 1)
+        rows[0]["note"] = "甲" * 32768
+        self.assertEqual(m.export_maturity_score_exchange({**d, "scoreEntries": rows})["dataState"], "invalid_text")
+
+    def test_restore_retains_backup_history_and_browser_rejects_nonfinite(self):
+        key = store.init(self.live)["sourceHash"]
+        self.mount(self.live)
+        d = self.req("draft", id="imported", project={"name": "历史计划"}, requestId="historic")
+        self.req("draft", d, project={"name": "补充计划"})
+        archive, copy = self.root / "backup", self.root / "restored"
+        backup_key = store.backup(self.live, archive)["sourceHash"]
+        store.migrate(archive, copy, backup_key, restore=True)
+        # A valid current row and an empty initial store do not establish retention.
+        with closing(sqlite3.connect(copy / "live" / upgrade.DATABASE)) as db:
+            db.execute("DELETE FROM requests WHERE key='historic'")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "请求登记"):
+            store.verify(copy)
+        self.assertEqual(store.verify(self.live, key)["revisions"], 2)
+        raw = self.root / "old.json"
+        raw.write_text('{"version":"2.1","projects":{},"sample":1e9999}')
+        with self.assertRaisesRegex(ValueError, "非有限"):
+            store.preflight(raw)
+
+    def test_offline_upgrade_interrupted_after_rename(self):
+        # Exit in a separate process after fsync/rename so no context manager
+        # gets an opportunity to clean up the lock or run the next step.
+        child = """import os, runpy, sys
+sys.path.insert(0, "src")
+from sapd_wiki import maturity_upgrade as upgrade
+phase = sys.argv.pop(1)
+publish = upgrade._publish
+def stop_after(stage, dest):
+    publish(stage, dest)
+    if dest.name == phase:
+        os._exit(97)
+upgrade._publish = stop_after
+runpy.run_path("scripts/maturity_store.py", run_name="__main__")
+"""
+        def interrupt(phase, *args):
+            proc = subprocess.run([sys.executable, "-c", child, phase, *map(str, args)], cwd=ROOT,
+                                  env={**os.environ, "HOME": str(self.root), "TMPDIR": str(self.root)},
+                                  capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 97, proc.stderr + proc.stdout)
+
+        old = self.root / "old"
+        with patch.dict(os.environ, {OLD: str(old)}):
+            self.wid = None
+            self.req("draft", id="plan", project={"name": "原始记录"})
+        initial = snapshot(old)
+        key = store.preflight(old)["sourceHash"]
+        interrupt("live", "upgrade", "--source", old, "--target", self.live, "--expect", key)
+        with self.assertRaisesRegex(ValueError, "发布标记"):
+            store.verify(self.live)
+        old.rename(self.root / "offline")
+        self.assertTrue(store.resume(self.live, key)["repeated"])
+        d = self.mount(self.live)["plan"]
+        self.req("draft", d, project={"name": "迁入后修改"})
+        w.configure_store()
+        archive, copy = self.root / "backup", self.root / "restored"
+        interrupt("archive", "backup", "--target", self.live, "--output", archive)
+        backup_key = store.preflight(archive)["sourceHash"]
+        snap = snapshot(archive)
+        interrupt("source", "restore", "--source", archive, "--target", copy, "--expect", backup_key)
+        self.assertEqual(snapshot(archive), snap)
+        archive.rename(self.root / "external")
+        self.assertFalse(store.resume(copy, backup_key)["repeated"])
+        interrupt("rollback", "rollback", "--target", self.live, "--expect", key)
+        with self.assertRaisesRegex(ValueError, "回退"):
+            store.verify(self.live)
+        self.assertEqual(snapshot(self.live / "rollback" / "original"), initial)
+        self.assertEqual(snapshot(self.root / "offline"), initial)
+        self.assertEqual(self.mount(copy)["plan"]["project"]["name"], "迁入后修改")
 
     def test_user_errors_explain_recovery_and_hide_private_paths(self):
         root = self.live

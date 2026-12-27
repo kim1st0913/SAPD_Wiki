@@ -292,15 +292,15 @@
 #app #workbenchWorkspace .maturity-v1-modal {
   background:white; border-radius:17px; box-shadow:0 20px 60px #142d5040;
 }
-#app #workbenchWorkspace :is(.maturity-v1-panel-heading,.maturity-v1-modal > header,.maturity-v1-modal > footer) {
-  background:linear-gradient(#fff,#fbfdff);
-}
+#app #workbenchWorkspace :is(.maturity-v1-panel-heading,.maturity-v1-modal > header,.maturity-v1-modal > footer) { background:linear-gradient(#fff,#fbfdff) }
 #app #workbenchWorkspace .maturity-v1-validation.is-valid {
   border:1px solid #c4e6d7; border-radius:10px; background:#ecf8f2; color:#116f50;
 }
 #app #workbenchWorkspace :is(.maturity-v24-feedback.is-error,.maturity-v1-validation.is-invalid) {
   border:1px solid #efcec6; border-radius:10px; background:#fff3f0; color:#903426;
 }
+#app #workbenchWorkspace [data-maturity-conflict] { margin:6px 0 0; padding:6px 10px }
+#app #workbenchWorkspace [data-maturity-conflict] .maturity-v1-button { width:auto; height:auto; white-space:nowrap }
 
 /* The progress buttons navigate within the same directory. No default selection. */
 #app #workbenchWorkspace .maturity-v4-scoring-shell {

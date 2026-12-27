@@ -1150,3 +1150,307 @@ test("technical measures keep the business name in the Issue drawer and the orig
   assert.equal(target.title, row.measureName);
   assert.equal(target.targetRef, "base:security_technical_measure:" + row.id);
 });
+
+test("two Issues sharing a target keep the clicked ID across route restoration and marker refresh", () => {
+  for (const [page_route, target_ref] of [
+    ["/environment-mapping", "base:information_object:shared"],
+    ["/standards/crf", "base:standard_control:SDO-23"],
+  ]) {
+    const records = ["one", "two"].map((id) => ({ ...note(id), page_route, target_ref }));
+    const { ctx, state } = session(records);
+    Object.assign(state, { activeRoute: page_route, activeUserNoteId: "two", activeUserNoteTargetRef: target_ref });
+    assert.equal(ctx.activeUserNoteForCurrentPage()?.id, "two");
+    state.activeUserNoteId = "retired";
+    assert.equal(ctx.activeUserNoteForCurrentPage(), null);
+    state.activeUserNoteId = "";
+    assert.equal(ctx.activeUserNoteForCurrentPage(), null);
+  }
+});
+
+test("an Issue on an environment object reveals its exact branch even when only the Issue text matches the filter", () => {
+  const { ctx, state } = session();
+  vm.runInContext(read("viewModels.js"), ctx);
+  Object.assign(state, {
+    activeView: "environment", activeRoute: "/environment-mapping", selectedEnvironmentId: "E1",
+    selectedEnvironmentObjectId: "shared", selectedEnvironmentSegmentId: "S1", activeEnvironmentTab: "mapping",
+    environmentCatalogCollapsed: true, search: "仅第一条路径",
+    environmentWorkbench: { environment_scope_tree: [1, 2].map((i) => ({
+      id: "E" + i, title: i === 1 ? "仅第一条路径" : "第二条路径",
+      objects: [{ id: "shared", title: "共同对象", segments: [{ id: "S" + i, title: "分段" }] }],
+    })) },
+  });
+  const record = {
+    page_route: state.activeRoute, target_ref: "base:information_object:shared", body: "仅第一条路径",
+    context_json: { environment_id: "E2", segment_id: "S2", object_id: "shared" },
+  };
+  assert.equal(ctx.restoreEnvironmentContextFromNote(record), true);
+  assert.equal(state.search, "");
+  assert.equal(state.environmentCatalogCollapsed, false);
+  assert.deepEqual([state.selectedEnvironmentId, state.selectedEnvironmentSegmentId, state.selectedEnvironmentObjectId], ["E2", "S2", "shared"]);
+  state.search = "共同对象";
+  ctx.restoreEnvironmentContextFromNote(record);
+  assert.equal(state.search, "共同对象");
+  state.expandedEnvironmentIds.clear();
+  assert.equal(ctx.restoreEnvironmentContextFromNote(record), true, "an already selected object can be inside a collapsed branch");
+  assert.ok(state.expandedEnvironmentIds.has("S2"));
+});
+
+test("AP and DT stage Issues restore by ID, clear conflicting filters and disambiguate same-code navigation buttons", async () => {
+  for (const [view, route, type, kind, key] of [
+    ["dev-lifecycle", "/development-security", "lifecycle_application_stage", "application_security_development", "dev"],
+    ["data-lifecycle", "/data-security", "lifecycle_data_process", "data", "data"],
+  ]) {
+    const { ctx, state } = session();
+    vm.runInContext(read("viewModels.js"), ctx);
+    ctx.ensureRoutePackages = async () => {};
+    const filter = key + "LifecycleStageSearch";
+    const selected = key === "dev" ? "selectedDevProcessId" : "selectedDataProcessId";
+    Object.assign(state, {
+      activeRoute: route, activeView: view, [selected]: "one", [filter]: "第一阶段",
+      lifecycleWorkbench: { objects: { lifecycle_stage: {
+        one: { id: "one", title: "第一阶段", code: "shared", lifecycleType: kind },
+        two: { id: "two", title: "第二阶段", code: "shared", lifecycleType: kind },
+      } } },
+    });
+    const issue = { target_ref: "base:" + type + ":shared", page_route: route, context_json: { process_id: "two" } };
+    assert.equal(await ctx.prepareNoteLocation(issue, () => true), true);
+    assert.equal(state[selected], "two");
+    assert.equal(state[filter], "");
+    const button = (lifecycleId) => ({ closest: () => ({ dataset: { lifecycleId } }) });
+    assert.equal(ctx.noteMatchesBranch(issue, button("one")), false);
+    assert.equal(ctx.noteMatchesBranch(issue, button("two")), true);
+    state[filter] = "第二阶段";
+    assert.equal(await ctx.prepareNoteLocation(issue, () => true), true);
+    assert.equal(state[filter], "第二阶段");
+    assert.equal(await ctx.prepareNoteLocation({ ...issue, context_json: {} }, () => true), false);
+    assert.equal(await ctx.prepareNoteLocation({ ...issue, target_ref: "base:" + type + ":stale" }, () => true), false);
+    assert.equal(await ctx.prepareNoteLocation({ ...issue, context_json: { process_id: "retired" } }, () => true), false);
+  }
+});
+
+test("MLPS Issues require one matching clause, including legacy groups with explicit coordinates", async () => {
+  const { ctx, state } = session();
+  const id = "mlps-level-3";
+  const code = "8.1.1安全物理环境";
+  const rows = ["8.1.1.9防静电", "8.1.1.10电磁防护"].map((title, i) => {
+    const rowId = id + ":" + id + ":" + (8 + i);
+    const target = ctx.maintenanceRowTarget("standards", {
+      id: rowId, frameworkId: id, tableId: id, values: { 等保控制项: code, 等保三级控制要求: title },
+    });
+    const row = {
+      dataset: { maintenanceId: rowId, standardRowId: rowId, standardRowCode: code,
+        annotationTargetRef: target.targetRef, annotationTitle: title },
+      closest: (selector) => selector === "[data-maintenance-id]" ? row : null,
+    };
+    return row;
+  });
+  const picked = rows[1].dataset;
+  assert.notEqual(rows[0].dataset.annotationTargetRef, picked.annotationTargetRef);
+  Object.assign(state, {
+    activeRoute: "/standards/" + id, activeMaintenancePage: "standards", activeStandardFramework: id,
+    activeStandardTableId: id, standards: { frameworks: [{ id }], loadedFrameworks: { [id]: { id, rows } } },
+  });
+  ctx.document.getElementById = (key) => key === "sourceList" ? { querySelectorAll: () => rows } : null;
+  ctx.annotationIndexEntriesForTargetRef = (ref) => rows.filter((row) => row.dataset.annotationTargetRef === ref).map((node) => ({ node }));
+  ctx.ensureRoutePackages = async () => {};
+  ctx.ensureStandardFrameworkTableLoaded = noop;
+  ctx.isAnnotationAnchorVisible = () => true;
+  const entry = {
+    ...note("mlps"), anchor_type: "object", page_route: state.activeRoute,
+    target_ref: picked.annotationTargetRef, object_title: picked.annotationTitle,
+  };
+  const legacy = { ...entry, target_ref: "base:standard_control:" + code };
+  const coordinate = { framework_id: id, table_id: id, object_id: code, row_id: picked.maintenanceId, column_id: "1" };
+  const verify = async (issue, hit) => {
+    assert.equal(await ctx.prepareNoteLocation(issue, () => true), hit);
+    assert.equal(state.selectedMaintenanceId, hit ? picked.maintenanceId : null);
+    assert.equal(ctx.findAnnotationAnchorElement(issue), hit ? rows[1] : null);
+  };
+  await verify(entry, true);
+  await verify({ ...legacy, context_json: coordinate }, true);
+  await verify(legacy, false);
+  await verify({ ...legacy, context_json: { ...coordinate, row_id: rows[0].dataset.maintenanceId } }, false);
+  await verify({ ...entry, object_title: "已变更" }, false);
+  await verify({ ...entry, target_ref: "base:standard_control:retired" }, false);
+  rows.push({ ...rows[1] });
+  await verify(entry, false);
+});
+
+test("leaving maturity with a pending edit preserves the two history entries on cancellation and resumes the same traversal", () => {
+  const { ctx, state, components } = session();
+  const project = "/workbench/maturity/editing";
+  const list = "/workbench/maturity";
+  const history = [list, project, "/knowledge/scopes"];
+  let position = 1;
+  const moves = [];
+  ctx.window.history = {
+    get state() { return { sapdDepth: position }; },
+    go(delta) { moves.push(delta); },
+  };
+  ctx.routeFromBrowserLocation = () => history[position];
+  let pending;
+  let dirty = true;
+  components.MaturityAssessmentWorkbench = {
+    deferNavigation(resume) {
+      if (!dirty) return false;
+      pending = resume;
+      return true;
+    },
+  };
+  ctx.activateRoute(project);
+  for (const direction of [-1, 1, -1]) {
+    position += direction;
+    ctx.restoreRouteFromLocation(); // popstate
+    ctx.restoreRouteFromLocation(); // hashchange before history.go() has moved
+    assert.equal(state.activeRoute, project);
+    assert.equal(moves.at(-1), -direction);
+    position += moves.at(-1);
+    ctx.restoreRouteFromLocation();
+    assert.equal(position, 1);
+  }
+  dirty = false;
+  pending();
+  position += moves.at(-1);
+  assert.equal(position, 0);
+  ctx.restoreRouteFromLocation();
+  assert.equal(state.activeRoute, list);
+  assert.deepEqual(moves, [1, -1, 1, -1]);
+});
+
+test("maturity route guard ignores stale callbacks, other workspaces and same-project refresh", () => {
+  const { ctx, state, components } = session();
+  const project = "/workbench/maturity/project-A";
+  let pending;
+  components.MaturityAssessmentWorkbench = {
+    deferNavigation(resume) { pending = resume; return true; },
+  };
+  ctx.activateRoute(project);
+  ctx.activateRoute(project);
+  assert.equal(pending, undefined);
+  ctx.activateRoute("/knowledge/scopes");
+  assert.equal(state.activeRoute, project);
+  state.activeRoute = "/workbench/maturity/project-B";
+  pending();
+  assert.equal(state.activeRoute, "/workbench/maturity/project-B");
+  components.MaturityAssessmentWorkbench.deferNavigation = () => false;
+  ctx.activateRoute("/knowledge/scopes");
+  assert.equal(state.activeRoute, "/knowledge/scopes");
+});
+
+test("deferred search resumes the complete result after confirmation, preserving the local guide route and standard row", () => {
+  for (const item of [result, { route: "/guides", selectedContentId: "guide-2", title: "本地指南" }]) {
+    const { ctx, state, components, calls } = session();
+    const project = "/workbench/maturity/editing";
+    ctx.activateRoute(project);
+    Object.assign(state, { selectedMaintenanceId: "before", selectedContentId: "guide-1" });
+    let pending;
+    let dirty = true;
+    components.MaturityAssessmentWorkbench = {
+      deferNavigation(action) {
+        if (!dirty) return false;
+        pending = action;
+        return true;
+      },
+    };
+    ctx.renderContent = noop;
+    const resolve = ctx.resolveRouteTarget;
+    const routes = [];
+    ctx.resolveRouteTarget = (route) => {
+      routes.push(route);
+      return route.startsWith("/guides") ? { view: "content", route: "/guides" } : resolve(route);
+    };
+    calls.length = 0;
+    ctx.activateGlobalSearchResult(item);
+    assert.equal(state.activeRoute, project);
+    assert.equal(state.selectedMaintenanceId, "before");
+    assert.equal(state.selectedContentId, "guide-1");
+    assert.equal(calls.length, 0);
+    dirty = false;
+    pending();
+    assert.equal(state.activeRoute, item.route);
+    const requested = item.selectedContentId ? "/guides?collection=local" : item.route;
+    assert.ok(routes.filter((route) => route === requested).length >= 2);
+    assert.deepEqual(calls.filter(([kind]) => kind === "route"), [["route", requested]]);
+    if (item.selectedContentId) assert.equal(state.selectedContentId, "guide-2");
+    else assert.equal(state.selectedMaintenanceId, "SDO-23");
+  }
+});
+
+test("Issue and L2 guards share the same rollback without replacing the list or skipping it on the next Back", async () => {
+  for (const action of ["cancel", "discard", "save", "issue-only"]) {
+    const { ctx, state, components, calls } = session();
+    const list = "/workbench/maturity";
+    const project = list + "/project-A";
+    const original = ["/knowledge/scopes", list, project];
+    const history = [...original];
+    let position = 2;
+    const moves = [];
+    ctx.window.history = {
+      get state() { return { sapdDepth: position }; },
+      go(delta) { moves.push(delta); },
+    };
+    ctx.routeFromBrowserLocation = () => history[position];
+    ctx.syncBrowserRoute = (route, { replace } = {}) => {
+      if (replace) history[position] = route;
+      else history.splice(++position, history.length, route);
+    };
+    const traverse = (delta) => {
+      position += delta;
+      ctx.restoreRouteFromLocation(); // popstate
+      ctx.restoreRouteFromLocation(); // hashchange, before queued go() runs
+      assert.deepEqual(history, original);
+    };
+    const complete = (delta) => {
+      assert.deepEqual(moves.splice(0), [delta]);
+      traverse(delta);
+      assert.equal(state.activeRouteDepth, position);
+      assert.equal(state.activeRoute, history[position]);
+    };
+    ctx.activateRoute(project, { fromBrowser: true });
+    state.userAnnotationDraft = "Issue on project A";
+    ctx.captureNewIssueTarget(state.activeUserTarget);
+    let dirty = action !== "issue-only";
+    let proceed;
+    components.MaturityAssessmentWorkbench = {
+      deferNavigation(resume) {
+        if (!dirty) return false;
+        assert.equal(proceed, undefined, "the second browser event must not reopen the dialog");
+        proceed = resume;
+        return true;
+      },
+    };
+
+    traverse(-1);
+    complete(1);
+    assert.ok(state.pendingAnnotationAction);
+    assert.equal(proceed, undefined);
+    ctx.handleAnnotationDraftCancelSwitch();
+    assert.equal(state.userAnnotationDraft, "Issue on project A");
+    assert.equal(position, 2);
+    assert.deepEqual(moves, []);
+
+    if (action === "cancel") ctx.clearNewIssueDraft();
+    traverse(-1);
+    complete(1);
+    if (action === "save") await ctx.handleAnnotationDraftSaveAndSwitch();
+    else if (action !== "cancel") ctx.handleAnnotationDraftDiscardAndSwitch();
+    assert.equal(calls.filter(([kind]) => kind === "create").length, Number(action === "save"));
+    assert.equal(state.userAnnotationDraft, "");
+    if (dirty) {
+      assert.equal(typeof proceed, "function");
+      assert.deepEqual(moves, [], "opening the L2 dialog must leave the history position unchanged");
+      if (action !== "save") {
+        proceed = undefined; // choose to stay, then try Back again
+        traverse(-1);
+        complete(1);
+      }
+      dirty = false;
+      proceed();
+    }
+    complete(-1);
+    assert.equal(state.activeRoute, list);
+    traverse(1);
+    assert.equal(state.activeRoute, project);
+    assert.deepEqual(moves, []);
+  }
+});

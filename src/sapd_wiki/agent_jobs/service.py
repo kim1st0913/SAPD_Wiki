@@ -47,6 +47,17 @@ class JobService:
         )
         if job["state"] == "waiting_auth" and not job["pending"]["options"]:
             data["allowed_actions"] = ["cancel"]
+        if any(action in data["allowed_actions"] for action in ("approve", "review", "input")):
+            # Reopening the lab creates a fresh peer. Never offer an approval or
+            # continuation that is already invalid for the current recipient.
+            try:
+                self._check(db, job)
+                if job["state"] != "awaiting_approval" and not self._dispatch_matches(db, job):
+                    raise JobError("DISPATCH_CONFLICT", 409)
+                if job["state"] == "pending_review" and digest(job["result"]) != job["result_sha256"]:
+                    raise JobError("RESULT_CHANGED", 409)
+            except JobError as exc:
+                data.update(allowed_actions=["cancel"], blocked_reason=exc.code)
         return data
 
     def get(self, owner, job_id, after=0):

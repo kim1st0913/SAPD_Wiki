@@ -18,11 +18,13 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from .candidates import normalize_text
 from .excel_reader import _load_openpyxl
 from .import_publication import validate_approved_job, validate_base_export
 from .paths import PROJECT_ROOT, resolve_project_path
 from .source_files import sha256_file
-from .reconciled_sources import candidate_input
+from .reconciled_sources import candidate_input, historical_environment, confirmed_sources, export_sources
+from . import confirmed_export_050
 from .reviewed_roles import project_roles, read_decisions
 from .standard_control_mapping import extract_focus_codes
 from .queries import item_counts_by_type, relation_counts_by_type, table_counts
@@ -253,22 +255,31 @@ def _install_candidate(candidate: Path, output: Path, backup: Path) -> None:
 
 
 @contextmanager
-def export_candidate(conn: sqlite3.Connection, output: Path, **scope):
+def export_candidate(conn: sqlite3.Connection, output: Path, *, operation=None, primary=None,
+                     projection_result=None, **scope):
     """Select the approved version and build its projections in one SQLite read view."""
     conn.execute("SAVEPOINT base_export")
     try:
-        validate_base_export(conn, **scope)
-        candidate_input(conn, output=output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".sapd-export-", dir=output.parent) as raw:
-            candidate = Path(raw) / "candidate"
-            candidate.mkdir()
-            token = _candidate_dirs.set((candidate, output, conn))
-            try:
-                yield candidate
-            finally:
-                _candidate_dirs.reset(token)
-            _install_candidate(candidate, output, Path(raw) / "previous")
+        with export_sources(conn, output, operation) as confirmed:
+            validate_base_export(conn, **scope)
+            candidate_input(conn, output=output)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".sapd-export-", dir=output.parent) as raw:
+                candidate = Path(raw) / "candidate"
+                candidate.mkdir()
+                token = _candidate_dirs.set((candidate, output, conn))
+                try:
+                    yield candidate
+                finally:
+                    _candidate_dirs.reset(token)
+                if confirmed:
+                    stats = confirmed_export_050.finish_projection(confirmed, operation, candidate, primary)
+                    if stats is not None and projection_result is not None:
+                        projection_result["stats"] = stats
+                    confirmed.check_output(output)
+                    candidate.rename(output)
+                else:
+                    _install_candidate(candidate, output, Path(raw) / "previous")
     finally:
         conn.execute("RELEASE base_export")
 
@@ -298,12 +309,14 @@ def _published_export(*, item_types=None, relation_types=None, directory=None):
             else:
                 destination = resolve_project_path(kwargs["output_path"])
                 output = destination.parent
-            with export_candidate(conn, output, **scope) as candidate:
+            result = {}
+            with export_candidate(conn, output, operation=function.__name__, projection_result=result,
+                                  primary=None if directory else destination.name, **scope) as candidate:
                 if directory:
                     kwargs["output_dir"] = candidate
                 else:
                     kwargs["output_path"] = candidate / destination.name
-                result = function(conn, **kwargs)
+                result.update(function(conn, **kwargs))
                 files = []
                 for path in result["files"]:
                     if not Path(path).is_file():
@@ -1659,7 +1672,7 @@ def _xlsx_sheet_path(archive: zipfile.ZipFile, sheet_name: str) -> str | None:
     rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
     rel_targets = {rel.attrib.get("Id"): rel.attrib.get("Target") for rel in rels}
     rel_id = None
-    for sheet in workbook.find("m:sheets", XLSX_NS) or []:
+    for sheet in workbook.findall("m:sheets/m:sheet", XLSX_NS):
         if sheet.attrib.get("name") == sheet_name:
             rel_id = sheet.attrib.get(f"{{{XLSX_REL_NS}}}id")
             break
@@ -1684,13 +1697,13 @@ def _xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
 def _xlsx_style_fills(archive: zipfile.ZipFile) -> dict[str, dict[str, str]]:
     root = ET.fromstring(archive.read("xl/styles.xml"))
     fill_colors: list[dict[str, str]] = []
-    for fill in root.find("m:fills", XLSX_NS) or []:
+    for fill in root.findall("m:fills/m:fill", XLSX_NS):
         pattern = fill.find("m:patternFill", XLSX_NS)
         color = pattern.find("m:fgColor", XLSX_NS) if pattern is not None else None
         fill_colors.append(dict(color.attrib) if color is not None else {})
 
     styles: dict[str, dict[str, str]] = {}
-    for index, style in enumerate(root.find("m:cellXfs", XLSX_NS) or []):
+    for index, style in enumerate(root.findall("m:cellXfs/m:xf", XLSX_NS)):
         try:
             fill_id = int(style.attrib.get("fillId", "0"))
         except ValueError:
@@ -1821,13 +1834,13 @@ def _latest_xlsx_source_paths(conn: sqlite3.Connection, sheet: str) -> list[Path
     return paths
 
 
-def _scene_measure_candidates_from_xlsx(path: Path) -> list[dict[str, Any]]:
+def _scene_mapping_rows(path: Path) -> dict[int, dict[str, dict[str, Any]]]:
     if not path.exists():
-        return []
+        return {}
     with zipfile.ZipFile(path) as archive:
         sheet_path = _xlsx_sheet_path(archive, SCENE_TECHNICAL_MAPPING_SHEET)
         if not sheet_path or sheet_path not in archive.namelist():
-            return []
+            return {}
         shared_strings = _xlsx_shared_strings(archive)
         style_fills = _xlsx_style_fills(archive)
         root = ET.fromstring(archive.read(sheet_path))
@@ -1845,83 +1858,121 @@ def _scene_measure_candidates_from_xlsx(path: Path) -> list[dict[str, Any]]:
                 "fill": style_fills.get(cell.attrib.get("s", "0"), {}),
             }
 
-    inherited_values = {"B": "", "C": "", "D": "", "E": "", "G": "", "H": ""}
-    inherited_sources: dict[str, dict[str, Any]] = {}
-    inherited_fills: dict[str, dict[str, Any]] = {}
-    source_columns = {
-        "B": "信息化环境",
-        "C": "environment_segment",
-        "D": "信息化对象",
-        "E": "作用域",
-        "G": TECHNICAL_MEASURE_SOURCE_COLUMN,
-        "H": "安全系统",
-    }
-    candidates: list[dict[str, Any]] = []
-    for row_number in sorted(rows):
-        row = rows[row_number]
-        if _normalize_measure_name(row.get("D", {}).get("value")):
-            inherited_values["G"] = ""
-            inherited_sources.pop("G", None)
-            inherited_fills.pop("G", None)
-            inherited_values["H"] = ""
-            inherited_sources.pop("H", None)
-            inherited_fills.pop("H", None)
-        for column in ("B", "C", "D", "E", "G", "H"):
-            raw_value = row.get(column, {}).get("value")
-            normalized = _normalize_measure_name(raw_value)
-            if normalized:
-                inherited_values[column] = raw_value
-                inherited_sources[column] = _source_payload(
-                    row_number,
-                    source_columns[column],
-                    row.get(column, {}).get("cell"),
-                    raw_value,
-                )
-                inherited_fills[column] = row.get(column, {}).get("fill", {})
+    # Resolve only the coordinates explicitly covered by a merge in this workbook.
+    # The physical row keys remain distinct from the anchor cells used as evidence.
+    from openpyxl.utils import range_boundaries
+    merged = set()
+    for span in root.findall(".//m:mergeCell", XLSX_NS):
+        left, top, right, bottom = range_boundaries(span.attrib["ref"])
+        if bottom < 3 or right < 2 or left > 7:
+            continue
+        if left != right:
+            raise ValueError("IMPORT_PUBLICATION_BLOCKED: ambiguous scene column merge")
+        col = chr(64 + left)
+        anchor = rows.get(top, {}).get(col, {})
+        for row in range(top, bottom + 1):
+            if (row, col) in merged:
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: overlapping scene merges")
+            merged.add((row, col))
+            if row in rows:
+                rows[row][col] = anchor
+    return rows
 
-        if not inherited_values["B"] or not inherited_values["D"]:
+
+_SCENE_COLUMNS = {
+    "B": "信息化环境", "C": "environment_segment", "D": "信息化对象",
+    "E": "作用域", "F": "安全技术服务", "G": TECHNICAL_MEASURE_SOURCE_COLUMN,
+}
+
+
+def _scene_source(row, col):
+    cell = row[col]
+    return _source_payload(_xlsx_row(cell["cell"]), _SCENE_COLUMNS[col], cell["cell"], cell["value"])
+
+
+def _scene_candidates(rows):
+    candidates = []
+    for number, row in sorted(rows.items()):
+        if not all(normalize_text(row.get(c, {}).get("value")) for c in "BDG"):
             continue
-        measure_cell = row.get("G", {})
-        raw_measure = measure_cell.get("value")
-        style = _technical_measure_style(measure_cell.get("fill", {}))
-        if is_blank_or_placeholder(raw_measure) and inherited_values["G"]:
-            raw_measure = inherited_values["G"]
-            style = _technical_measure_style(inherited_fills.get("G", {}))
-        if not style:
+        style = _technical_measure_style(row["G"].get("fill", {}))
+        if not style or is_blank_or_placeholder(row["G"]["value"]):
             continue
-        if is_blank_or_placeholder(raw_measure):
-            continue
-        for name, was_note_wrapper in _split_measure_names(raw_measure):
-            category, status = _measure_category_status(name, style, was_note_wrapper)
-            service_cell = row.get("F", {})
-            sources = _combine_sources(
-                [_source_payload(row_number, TECHNICAL_MEASURE_SOURCE_COLUMN, measure_cell.get("cell") or inherited_sources.get("G", {}).get("cell"), raw_measure)],
-                [_source_payload(row_number, "安全技术服务", service_cell.get("cell"), service_cell.get("value"))]
-                if service_cell.get("value")
-                else None,
-                [inherited_sources["E"]] if "E" in inherited_sources else None,
-                [inherited_sources["D"]] if "D" in inherited_sources else None,
-                limit=20,
-            )
-            candidates.append(
-                {
-                    "name": name,
-                    "category": category,
-                    "status": status,
-                    "service_raw": service_cell.get("value"),
-                    "scope_raw": _scope_value_with_service_scope(inherited_values["E"], service_cell.get("value")),
-                    "sources": sources,
-                }
-            )
+        service = row.get("F", {}).get("value")
+        # Keep the catalogue's accepted row coordinate for a merged G value.
+        # Environment mapping below always uses the real G anchor instead.
+        sources = [_source_payload(number, TECHNICAL_MEASURE_SOURCE_COLUMN, f"G{number}", row["G"]["value"])]
+        sources.extend(_scene_source(row, col) for col in "FED" if row.get(col, {}).get("value"))
+        for name, wrapped in _split_measure_names(row["G"]["value"]):
+            category, status = _measure_category_status(name, style, wrapped)
+            candidates.append({
+                "name": name, "category": category, "status": status, "service_raw": service,
+                "scope_raw": _scope_value_with_service_scope(row.get("E", {}).get("value"), service),
+                "sources": sources,
+            })
     return candidates
 
 
-def _security_technical_measure_candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _scene_measure_candidates_from_xlsx(path: Path) -> list[dict[str, Any]]:
+    return _scene_candidates(_scene_mapping_rows(path))
+
+
+def _scene_measure_input(conn):
     for path in _latest_xlsx_source_paths(conn, SCENE_TECHNICAL_MAPPING_SHEET):
-        candidates = _scene_measure_candidates_from_xlsx(path)
+        rows = _scene_mapping_rows(path)
+        candidates = _scene_candidates(rows)
         if candidates:
-            return candidates
-    return []
+            return candidates, rows
+    return [], {}
+
+
+def _scene_measure_index(rows, measures, services):
+    """Join a complete physical B:G row to an existing service and catalogue item.
+
+    A catalogue entry can occur in another style elsewhere in G. The catalogue
+    determines membership, not the style of a single occurrence. Historical
+    relation row numbers and the display-limited measure sources are never keys.
+    """
+    by_code = {}
+    for item_id, service in services.items():
+        code = service.get("code")
+        if code:
+            if code in by_code:
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: ambiguous scene service code")
+            by_code[code] = item_id
+    by_title = {}
+    for item in measures:
+        for service_id in item["related_service_ids"]:
+            key = (service_id, item["name"])
+            if key in by_title:
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: ambiguous scene measure")
+            by_title[key] = item
+    index = {}
+    for row in rows.values():
+        values = {c: row.get(c, {}).get("value") for c in _SCENE_COLUMNS}
+        if not all(normalize_text(v) for v in values.values()):
+            continue
+        service_id = by_code.get(service_parts(values["F"])["code"])
+        if not service_id:
+            continue
+        for name, _ in _split_measure_names(values["G"]):
+            measure = by_title.get((service_id, name))
+            if not measure:
+                continue
+            sources = [_scene_source(row, col) for col in _SCENE_COLUMNS]
+            for code, _ in split_scope_values(values["E"]):
+                if not code:
+                    continue
+                key = (*(normalize_text(values[col]) for col in "BCD"), code, service_id)
+                owners = index.setdefault(key, {})
+                if measure["id"] in owners:
+                    raise ValueError("IMPORT_PUBLICATION_BLOCKED: ambiguous scene measure path")
+                owners[measure["id"]] = {
+                    **measure, "type": "security_technical_measure", "objectKind": "安全技术措施",
+                    "kind": "安全技术措施", "title": measure["name"],
+                    "mapping_sources": sources, "sources": sources,
+                }
+    return index
 
 
 def _xlsx_text(value: object) -> str:
@@ -2296,6 +2347,7 @@ def _build_security_technical_measures(
     conn: sqlite3.Connection,
     items: dict[str, dict[str, Any]],
     refs: dict[str, list[dict[str, Any]]],
+    scene_candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     technical_services = {item_id: item for item_id, item in items.items() if item["type"] == "security_technical_service"}
     technical_measure_items = {
@@ -2343,7 +2395,7 @@ def _build_security_technical_measures(
         confirmed_measure_keys_by_name.setdefault(name, set()).add((name, category))
     confirmed_measure_keys = {key for keys in confirmed_measure_keys_by_name.values() for key in keys}
 
-    for candidate in _security_technical_measure_candidates(conn):
+    for candidate in scene_candidates:
         candidate_name = _normalize_measure_name(candidate["name"])
         if not candidate_name or is_blank_or_placeholder(candidate_name):
             continue
@@ -2988,29 +3040,11 @@ def export_management_knowledge(
             module_payloads.append(module_payload)
         return module_payloads
 
-    def scene_measure_payloads_for_service(service_id: str, service_scene_rows: set[int]) -> list[dict[str, Any]]:
-        if not service_scene_rows:
-            return []
-        measure_payloads: list[dict[str, Any]] = []
-        for measure in security_technical_measures:
-            measure_sources = scene_row_sources(measure.get("sources", []), service_scene_rows)
-            if not measure_sources:
-                continue
-            measure_payload = {
-                **measure,
-                "type": "security_technical_measure",
-                "objectKind": "安全技术措施",
-                "kind": "安全技术措施",
-                "title": measure.get("title") or measure.get("name"),
-                "mapping_sources": measure_sources,
-                "sources": measure_sources,
-            }
-            measure_payloads.append(measure_payload)
-        return measure_payloads
-
     scope_catalog_sheet = "安全能力作用域目录"
     scope_payloads = []
     scope_catalog_rows = _scope_catalog_rows_from_xlsx(conn)
+    if confirmed_sources():
+        confirmed_export_050.verify_scope(scope_catalog_rows)
     scope_items_by_code = {item.get("code"): item for item in scope_types.values() if item.get("code")}
     for catalog_row in scope_catalog_rows:
         item = scope_items_by_code.get(catalog_row.get("code") or "")
@@ -3053,7 +3087,9 @@ def export_management_knowledge(
         payload_item["environments"] = brief_many(information_environments, environments_by_module.get(item["id"], []))
         module_payloads.append(payload_item)
     security_technical_services, _service_module_index_by_id = _build_service_module_index(conn)
-    security_technical_measures = _build_security_technical_measures(conn, items, refs)
+    scene_candidates, mapping_rows = _scene_measure_input(conn)
+    security_technical_measures = _build_security_technical_measures(conn, items, refs, scene_candidates)
+    measures_by_path = _scene_measure_index(mapping_rows, security_technical_measures, technical_services)
 
     object_entries_by_environment: dict[str, dict[tuple[str, str, str | None], dict[str, Any]]] = {}
 
@@ -3156,7 +3192,11 @@ def export_management_knowledge(
                         environment_id=environment_id,
                         service_scene_rows=service_scene_rows,
                     )
-                    measure_payloads_for_service = scene_measure_payloads_for_service(service_id, service_scene_rows)
+                    measure_payloads_for_service = []
+                    for segment_id in segment_ids:
+                        path = (environment["title"], environment_segments[segment_id]["title"],
+                                info_object["title"], scope_types[scope_id]["code"], service_id)
+                        measure_payloads_for_service.extend(measures_by_path.get(path, {}).values())
                     service_payload["modules"] = module_payloads_for_service
                     service_payload["measures"] = measure_payloads_for_service
                     service_payload["module_count"] = len(module_payloads_for_service)
@@ -3228,6 +3268,8 @@ def export_management_knowledge(
         "security_technical_measures": security_technical_measures,
         "environment_scope_tree": environment_scope_tree,
     }
+    if confirmed_sources():
+        confirmed_export_050.verify_management(conn, payload)
     _write_json(output, payload)
     return {"count": len(work_function_layers), "files": [str(output)], "stats": payload["stats"]}
 
@@ -3578,6 +3620,8 @@ def export_lifecycle_knowledge(
             ],
         },
     }
+    if confirmed_sources():
+        confirmed_export_050.verify_lifecycle(payload)
     _write_json(output, payload)
     return {"count": len(application_process_ids) + len(data_process_ids), "files": [str(output)], "stats": payload["stats"]}
 
@@ -3749,6 +3793,8 @@ WORKBENCH_TOP_LEVEL_KEYS = (
 
 
 def _frontend_data_path(file_name: str) -> Path:
+    if confirmed := confirmed_sources():
+        return confirmed.frontend(file_name)
     if roots := _candidate_dirs.get():
         for directory in roots[:2]:
             if (directory / file_name).is_file():
@@ -4024,10 +4070,15 @@ def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str
         raise ValueError("IMPORT_PUBLICATION_BLOCKED: standard mapping workbook has no matching approved version")
     load_workbook = _load_openpyxl()
     workbook = load_workbook(BytesIO(workbook_bytes), read_only=True, data_only=True)
-    if STANDARD_MAPPING_SHEET not in workbook.sheetnames:
+    try:
+        if STANDARD_MAPPING_SHEET not in workbook.sheetnames:
+            return []
+        return _mapping_rows_from_sheet(workbook[STANDARD_MAPPING_SHEET])
+    finally:
         workbook.close()
-        return []
-    worksheet = workbook[STANDARD_MAPPING_SHEET]
+
+
+def _mapping_rows_from_sheet(worksheet):
     rows: list[dict[str, Any]] = []
     for row_idx, row in enumerate(worksheet.iter_rows(min_row=5, max_col=14), 5):
         focus_code = _wb_text(row[4].value).strip()
@@ -4052,7 +4103,6 @@ def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str
                         },
                     }
                 )
-    workbook.close()
     return rows
 
 
@@ -4202,6 +4252,8 @@ def export_capability_workbench(
     _, focus_by_code = _capability_lookups(capability_tree)
     standard_frameworks_by_code, standard_controls_by_key = _standard_items_for_workbench(conn)
     standard_mapping_rows = _capability_standard_mapping_rows(conn)
+    if confirmed_sources():
+        confirmed_export_050.verify_mapping(standard_mapping_rows)
     standard_mapping_missing_controls: list[dict[str, Any]] = []
     standard_mapping_unmatched_focuses: list[dict[str, Any]] = []
     standard_mapping_source_pairs: set[tuple[str, str, str]] = set()
@@ -4411,6 +4463,35 @@ def export_capability_workbench(
     return {"count": len(relations), "files": [str(output)], "stats": stats}
 
 
+def _retain_graph_only_measures(prior, objects, relations, seen, evidence):
+    """Keep frozen graph edges without inferring new scene paths or approvals."""
+    linked = {
+        (service["id"], measure["id"])
+        for environment in prior["environment_scope_tree"]
+        for obj in environment["objects"]
+        for mapping in obj["scope_mappings"]
+        for service in mapping["services"]
+        for measure in service["measures"]
+    }
+    old_refs = {item["id"]: item for item in prior["evidenceRefs"]}
+    for edge in prior["relations"]:
+        pair = edge["sourceId"], edge["targetId"]
+        if edge["type"] != "has_measure" or pair in linked:
+            continue
+        key = (pair[0], edge["type"], pair[1])
+        if key in seen:
+            raise ValueError("IMPORT_PUBLICATION_BLOCKED: historical graph edge promoted to scene")
+        for kind, item_id in zip(("security_technical_service", "security_technical_measure"), pair):
+            item = objects[kind].get(item_id)
+            original = prior["objects"][kind][item_id]
+            if not item or any(item[field] != original[field] for field in ("id", "type", "code", "title")):
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: historical graph endpoint changed")
+        for ref in edge["evidenceRefs"]:
+            evidence[ref] = old_refs[ref]
+        relations.append(edge)
+        seen.add(key)
+
+
 @_published_export()
 def export_environment_workbench(
     conn: sqlite3.Connection,
@@ -4524,6 +4605,9 @@ def export_environment_workbench(
                             _wb_add_relation(relations, seen_relations, "has_measure", service_obj, measure_obj, label="关联措施", evidence_refs=_wb_collect_evidence(evidence_refs, service, measure))
         navigator_tree.append(_wb_navigator_node(environment, "information_environment", object_nodes))
 
+    if prior := historical_environment(conn):
+        _retain_graph_only_measures(prior, objects, relations, seen_relations, evidence_refs)
+
     payload["navigator"] = {
         "defaultSelectedObjectId": default_object_id,
         "tree": navigator_tree,
@@ -4553,6 +4637,8 @@ def export_environment_workbench(
     ]
     output = resolve_project_path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
+    if confirmed_sources():
+        confirmed_export_050.verify_environment(payload, prior)
     _write_json(output, payload)
     return {"count": len(relations), "files": [str(output)], "stats": stats}
 

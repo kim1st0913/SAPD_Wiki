@@ -2240,6 +2240,16 @@ def _merge_business_hierarchy(sheet: Any, rows: list[dict[str, Any]], start_row:
             group_start = group_end
 
 
+class _WorkbookTextError(ValueError):
+    """A field that cannot be written verbatim must not become a successful export."""
+
+
+def _workbook_text(value, sheet, row, column):
+    if isinstance(value, str) and (len(value) > 32767 or re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\ufffe\uffff]", value)):
+        raise _WorkbookTextError(f"请检查《{sheet}》第 {row} 行第 {column} 列的文本，移除无效字符并限制在 32767 字以内。")
+    return value
+
+
 def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_entries: list[dict[str, Any]] | None = None) -> bytes:
     from openpyxl import Workbook
     from openpyxl.comments import Comment
@@ -2290,7 +2300,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
     for row_index, (label, value) in enumerate(info_rows, start=2):
         info.cell(row_index, 1, label)
         info.merge_cells(start_row=row_index, start_column=2, end_row=row_index, end_column=4)
-        info.cell(row_index, 2, value)
+        info.cell(row_index, 2, _workbook_text(value, info.title, row_index, 2))
         info.cell(row_index, 2).data_type = "s"
         for column in range(1, 5):
             cell = info.cell(row_index, column)
@@ -2352,7 +2362,7 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
     business_rows = _template_business_rows(template, score_entries)
     for row_index, row in enumerate(business_rows, start=3):
         for column, value in enumerate(_workbook_row_values(row), start=1):
-            cell = assessment.cell(row_index, column, value)
+            cell = assessment.cell(row_index, column, _workbook_text(value, assessment.title, row_index, column))
             cell.font = body_font
             cell.border = border
             cell.alignment = center if column in {4, 7, 8, 9, 10, 11, 12, 17, 18, 19, 20} else left
@@ -2393,6 +2403,23 @@ def _build_maturity_workbook(template: dict[str, Any], *, purpose: str, score_en
     return output.getvalue()
 
 
+def _workbook_input_area(sheet):
+    # The normal worksheet iterator materializes every missing cell out to
+    # the last style, which can be an entire empty column. Read the sparse
+    # openpyxl cell map without changing cells or expanding merged ranges.
+    rows = columns = 0
+    for cell in sheet._cells.values():
+        if cell.value is None:
+            continue
+        if cell.data_type in {"f", "e"}:
+            return 0, 0, [{"row": cell.row, "code": "xlsx_nonliteral",
+                           "message": f"《{sheet.title}》{cell.coordinate} 含公式或错误值，请核对后改为实际内容。"}]
+        rows, columns = max(rows, cell.row), max(columns, cell.column)
+    for merged in sheet.merged_cells.ranges:
+        rows, columns = max(rows, merged.max_row), max(columns, merged.max_col)
+    return rows, columns, []
+
+
 def _load_maturity_workbook(exchange: dict[str, Any]) -> tuple[Any | None, list[dict[str, Any]]]:
     from openpyxl import load_workbook
 
@@ -2416,7 +2443,10 @@ def _load_maturity_workbook(exchange: dict[str, Any]) -> tuple[Any | None, list[
            or any(row.hidden for row in sheet.row_dimensions.values()) for sheet in workbook):
         return None, [{"row": 0, "code": "hidden_fields", "message": "请移除隐藏的工作表、行或列。"}]
     info = workbook[MATURITY_INFO_SHEET]
-    if info.max_column > 4 or info.max_row > 8 or any(
+    rows, columns, errors = _workbook_input_area(info)
+    if errors:
+        return None, errors
+    if columns > 4 or rows > 8 or any(
         info.cell(i, 1).value != label for i, label in enumerate(
             ("模板名称", "模板类型", "模板版本", "模板说明", "评分维度", "等级范围", "填写说明"), 2)):
         return None, [{"row": 0, "code": "info_fields", "message": "模板基础信息应只保留约定的业务字段。"}]
@@ -2478,7 +2508,10 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
             (1, 13): "目标等级",
         }
     )
-    scoped = modern_targets and sheet.max_column >= 26
+    max_row, max_column, errors = _workbook_input_area(sheet)
+    if errors:
+        return [], errors
+    scoped = modern_targets and max_column >= 26
     if modern_targets:
         header_checks[1, 25] = "其他说明"
         if scoped:
@@ -2486,7 +2519,7 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
         for start in (13, 21):
             for offset, label in enumerate(("组织说明", "流程说明", "工具说明", "数据说明")):
                 header_checks[2, start + offset] = label
-    if sheet.max_column > 26 or sheet.max_row > 10000:
+    if max_column > 26 or max_row > 10000:
         return [], [{"row": 0, "code": "header_invalid", "message": "工作表超出约定的行列范围。"}]
     for merged in sheet.merged_cells.ranges:
         if merged.max_row > 2 and (merged.min_row < 3 or merged.max_col > 5 or merged.min_col != merged.max_col):
@@ -2497,7 +2530,7 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
     merged_values = _merged_value_map(sheet)
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
-    for row_number in range(3, sheet.max_row + 1):
+    for row_number in range(3, max_row + 1):
         column_count = 26 if scoped else 25 if modern_targets else 14
         values = [merged_values.get((row_number, column), sheet.cell(row_number, column).value) for column in range(1, column_count + 1)]
         if not any(_text(value) for value in values):
@@ -3035,7 +3068,10 @@ def export_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     validation = validate_maturity_template(template)
     if not validation["valid"]:
         return {"ok": False, "dataState": "invalid_template", "validation": validation}
-    workbook_bytes = _build_maturity_workbook(template, purpose="项目评分", score_entries=_list(payload.get("scoreEntries")))
+    try:
+        workbook_bytes = _build_maturity_workbook(template, purpose="项目评分", score_entries=_list(payload.get("scoreEntries")))
+    except _WorkbookTextError as exc:
+        return {"ok": False, "dataState": "invalid_text", "message": str(exc)}
     errors = _workbook_roundtrip_check(workbook_bytes, template, structure=False)
     if errors:
         return {"ok": False, "dataState": "invalid_structure", "message": errors[0]["message"], "rowErrors": errors}
@@ -3245,7 +3281,10 @@ def export_maturity_template_exchange(payload: dict[str, Any]) -> dict[str, Any]
     validation = validate_maturity_template(template)
     if template.get("type") not in {"base", "custom"} or not validation["valid"]:
         return {"ok": False, "dataState": "invalid_template", "validation": validation, "message": "只有校验通过的标准或自定义模板可以导出。"}
-    workbook_bytes = _build_maturity_workbook(template, purpose="模板配置", score_entries=None)
+    try:
+        workbook_bytes = _build_maturity_workbook(template, purpose="模板配置", score_entries=None)
+    except _WorkbookTextError as exc:
+        return {"ok": False, "dataState": "invalid_text", "message": str(exc)}
     errors = _workbook_roundtrip_check(workbook_bytes, template, structure=True)
     if errors:
         return {"ok": False, "dataState": "invalid_structure", "message": errors[0]["message"], "rowErrors": errors}

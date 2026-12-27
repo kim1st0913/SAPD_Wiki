@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { frontendIndexAsset, hasVersionedAsset } from "./search_entry_scripts.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFileSync(path.join(projectRoot, relativePath), "utf8");
@@ -35,10 +36,27 @@ assert(
   appSource.includes('if (event.target.closest(".modeling-legend-section")) return;'),
   "元素图例分组未与共享 document action router 隔离",
 );
-assert(
-  indexSource.includes("modeling-legend-native-toggle-20260805-1"),
-  "index.html 未刷新元素图例交互缓存版本",
-);
+// These two app.js builds predate the current entry. Future refreshes need no
+// specific release suffix. A version on a different script cannot satisfy this check.
+const retiredKeys = ["modeling-legend-native-toggle-20260805-1", "native-r52-20261227-1"];
+function hasCurrentLegendEntry(html) {
+  if (!hasVersionedAsset(html, "app.js")) return false;
+  const entry = new URL(frontendIndexAsset(html, "app.js"), "http://localhost/");
+  const key = entry.searchParams.get("v");
+  return /^[a-z0-9][a-z0-9._-]*$/i.test(key) && /[0-9]/.test(key)
+    && !retiredKeys.some((old) => key === old || key.endsWith("-" + old));
+}
+
+assert(hasCurrentLegendEntry(indexSource), "入口必须唯一加载有有效新版本的 ./app.js");
+const script = (src) => `<script src="${src}"></script>`;
+const fresh = script("./app.js?v=next-2");
+assert(hasCurrentLegendEntry(fresh), "后续有效的入口版本应可独立更新");
+for (const invalid of [
+  script("./app.js"), script("./app.js?v="), script("./app.js?v=1&v=2"),
+  script("./app.js.old?v=next-2"), script("./other.js?v=next-2") + script("./app.js"),
+  `<!-- ${fresh} -->`, fresh + fresh,
+  ...retiredKeys.map((old) => script("./app.js?v=release-" + old)),
+]) assert(!hasCurrentLegendEntry(invalid), "错误接受了失效入口 " + invalid);
 
 console.log("contract=modeling-legend-native-toggle-v1");
 if (issues.length) {

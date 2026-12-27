@@ -240,13 +240,20 @@ def _live(folder, receipt):
         raise
 
 
-def _check_live(folder, receipt, original):
+def _check_live(folder, receipt, original, seed=None):
     with closing(_live(folder, receipt)) as db:
         db.execute("BEGIN IMMEDIATE")
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
                 and not db.execute("PRAGMA foreign_key_check").fetchall(), "正式子库完整性检查失败。")
         files = upgrade._files(folder, upgrade.DATABASE, live=True, compare=original)
-        return upgrade._recheck(db, folder, files, original)
+        counts = upgrade._recheck(db, folder, files, original)
+        if seed:
+            # A restored store can contain work added long after the initial
+            # migration. Verify that history against the actual restore point.
+            identity = receipt.get("seedIdentity")
+            with upgrade._offline(seed[upgrade.DATABASE], receipt["originHash"], tuple(identity) if identity else None) as prior:
+                upgrade._retained_history(db, prior)
+        return counts
 
 
 def _activate(root, receipt, original, seed):
@@ -269,7 +276,7 @@ def _activate(root, receipt, original, seed):
             db.execute(upgrade.STORE_SCHEMA)
         db.execute("INSERT INTO store_identity VALUES (?,?)", _identity(receipt))
         db.commit()
-    counts = _check_live(stage, receipt, original)
+    counts = _check_live(stage, receipt, original, seed)
     upgrade._publish(stage, root / "live")
     return counts
 
@@ -300,7 +307,7 @@ def _ensure(target, expect, *, incoming=None, verify_only=False):
         else:
             require(not verify_only, "未找到工作区发布标记。若迁入中断，请核对原指纹并执行 resume，否则请从备份恢复到新目录。")
         if repeated:
-            counts = _check_live(root / "live", receipt, original)
+            counts = _check_live(root / "live", receipt, original, seed)
         else:
             counts = _activate(root, receipt, original, seed)
         if not published:
@@ -338,11 +345,11 @@ def backup(target, output):
     root, dest = _path(target), _path(output)
     _separate(root, dest)
     with _locked(root, offline=True):
-        receipt, original, _ = _read_source(root / "source")
+        receipt, original, seed = _read_source(root / "source")
         _published(root, receipt)
         if (root / "rollback").exists():
             require(_read_source(root / "rollback")[0] == receipt, "回退登记与原始来源不符。")
-        counts = _check_live(root / "live", receipt, original)
+        counts = _check_live(root / "live", receipt, original, seed)
         seed = upgrade._files(root / "live", upgrade.DATABASE, live=True)
         identity = _identity(receipt)
         key = _input_hash(original, seed, identity)

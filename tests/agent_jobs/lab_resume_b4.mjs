@@ -26,6 +26,7 @@ const selected = { ...summary, allowed_actions: ["input", "cancel"],
   sources: [{id: "E1", location: "A2"}], events: { items: [] },
   pending: { ...binding, kind: "evidence", options: [{ choice: "provide", input_id: "E1" }] } };
 const requests = [];
+let conflict, missing, drop;
 async function fetch(url, options) {
   const body = options.body && JSON.parse(options.body);
   requests.push({url, body});
@@ -35,7 +36,14 @@ async function fetch(url, options) {
   if (url === "/agent-lab/sample.json") return reply({knowledge_version: "sample", refs: []});
   if (url === base + "/recent") return reply({data: {items: [summary], next_before: id}});
   if (url === base + "/recent?before=" + id) return reply({data: {items: [{...summary, job_id: old}]}});
-  if (url === base + "/" + id + "?after_seq=0") return reply({data: selected});
+  if (url === base + "/" + id + "?after_seq=0") {
+    if (missing) throw new Error("Unavailable");
+    return reply({data: selected});
+  }
+  if (conflict) {
+    return {ok: false, status: 409, json: async () => ({ error: { code: "REVISION_CONFLICT" } })};
+  }
+  if (drop) throw new Error("No receipt");
   if (url === base + "/" + id + "/input") {
     return reply({data: {...selected, state: "pending_review", pending: null, allowed_actions: ["review"]}});
   }
@@ -69,3 +77,36 @@ assert.deepEqual(requests.at(-1), {url: base + "/" + id + "/input",
 assert.equal(elements.provide.hidden, true);
 assert.equal(elements.review.hidden, false);
 console.log("PASS recovered list, explicit selection, pagination, scoped input and review");
+// A change in a second tab must invalidate the old action, including if the GET fails.
+conflict = true;
+const final = { state: "accepted_draft", revision: 9, pending: null, allowed_actions: [] };
+const original = structuredClone(selected);
+Object.assign(selected, final);
+await elements.accept.onclick();
+assert.deepEqual(requests.slice(-2).map(r => r.url), [base + "/" + id + "/review", base + "/" + id + "?after_seq=0"]);
+assert.equal(elements.state.textContent, "已保留草稿");
+assert.match(elements.notice.textContent, /REVISION_CONFLICT/);
+assert.equal(elements.accept.hidden, true);
+assert.equal(elements.retry.hidden, true);
+Object.assign(selected, original);
+await elements.refresh.onclick();
+missing = true;
+await elements.provide.onclick();
+assert.equal(elements.provide.hidden, true);
+assert.equal(elements.current.children.length, 0);
+assert.equal(elements.jobs.children[0]["aria-current"], "false");
+missing = conflict = false;
+await elements.jobs.children[0].onclick();
+drop = true;
+await elements.provide.onclick();
+assert.equal(elements.retry.hidden, false);
+const lost = requests.at(-1);
+drop = false;
+Object.assign(selected, final);
+await elements.retry.onclick();
+assert.deepEqual(requests.at(-2), lost);
+assert.equal(requests.at(-1).body, undefined);
+assert.equal(elements.retry.hidden, true);
+assert.equal(elements.state.textContent, "已保留草稿");
+assert.equal(elements.accept.hidden, true);
+console.log("PASS stale-tab conflict, failed refresh and repeated receipt recovery");

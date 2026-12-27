@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
@@ -34,7 +34,8 @@ def _reply(handler: Any, status: int, payload: bytes, content_type: str) -> None
 
 
 @contextmanager
-def attach_isolated_lab(server: Any, session_token: str) -> Iterator[Any]:
+def attach_isolated_lab(server: Any, session_token: str, *, root: Path | None = None,
+                        acp_scenario: str = "normal", a2a_scenario: str = "normal") -> Iterator[Any]:
     """Attach to one explicit test server; own its temporary job store and processes."""
     address, port = server.server_address[:2]
     if address != "127.0.0.1" or not port or port in (5173, 28774, 28775, 28776) or not session_token:
@@ -44,8 +45,12 @@ def attach_isolated_lab(server: Any, session_token: str) -> Iterator[Any]:
     from .agent_jobs.api import build_isolated_agent_api, handle_agent_request
 
     host = f"{address}:{port}"
-    with tempfile.TemporaryDirectory(prefix="sapd-agent-lab-") as tmp:
-        api = build_isolated_agent_api(Path(tmp), expected_host=host, session_token=session_token)
+    storage = nullcontext(root) if root is not None else tempfile.TemporaryDirectory(prefix="sapd-agent-lab-")
+    with storage as tmp:
+        api = build_isolated_agent_api(Path(tmp), expected_host=host, session_token=session_token,
+                                       acp_scenario=acp_scenario, a2a_scenario=a2a_scenario)
+        if root is not None:
+            api.fixture_info["retained"] = True
 
         def handle(handler: Any) -> bool:
             path = urlsplit(handler.path).path

@@ -9,7 +9,7 @@ const componentPath = "frontend/capability-browser/components/MaturityAssessment
 const component = readFileSync(componentPath, "utf8");
 const source = readFileSync("scripts/audit_maturity_p2_regressions.mjs", "utf8");
 const harness = source.slice(source.indexOf("function maturityHarness("), source.indexOf("function deferred("))
-  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
+  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
 const setup = new Function("assert", "component", "componentPath", "vm", harness + "\nreturn maturityHarness();");
 const h = setup(assert, component, componentPath, vm);
 const workspaceId = "b".repeat(32);
@@ -126,6 +126,409 @@ console.log("local_sqlite UI identity, position, Dashboard, report and score exp
     assert.deepEqual(requests[2], requests[1], action);
   }
   console.log("changed file, template, source, reason, approval and exact retry passed");
+}
+
+// A stale second window must keep all local edits until the user confirms a
+// targeted refresh. Re-reading another workspace is never a refresh.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  ui.model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  ui.model.route = "/workbench/maturity/shared";
+  const old = { project: { ...project, id: "shared", status: "scoring" }, scoreEntries: [{ scoreItemId: "p", note: "旧页输入" }] };
+  const other = { project: { ...project, id: "other" }, localSaveState: "saved" };
+  ui.model.details = { shared: old, other };
+  const next = { project: { ...old.project, revision: 4 }, scoreEntries: [{ scoreItemId: "p", note: "新版输入" }] };
+  const latest = { ...ui.model.workspace, dataState: "ready", projectDetails: { shared: next } };
+  let sent = 0, confirmed = false;
+  ui.window.sapdDataClient = {
+    maturityProject() {
+      sent++;
+      return { data: { ok: false, code: "revision_conflict", dataState: "rejected",
+        conflict: { id: "shared", revision: 4, deleted: false }, message: "项目已在另一处修改" } };
+    },
+    getMaturityWorkspace: () => structuredClone(latest),
+  };
+  const blocked = () => {
+    let prevented = false;
+    ui.protectServerDrafts({ preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(blocked(), false);
+  ui.persistDetail(old);
+  assert.equal(blocked(), true);
+  await assert.rejects(ui.flushWrites(old), /另一处/);
+  old.scoreEntries[0].note = "冲突后补充";
+  ui.persistDetail(old);
+  assert.equal(sent, 1);
+  assert.equal(blocked(), true);
+  assert.match(ui.renderFeedback(), /版本冲突.*[\s\S]*载入新版/);
+  assert.doesNotMatch(ui.renderFeedback(), /retry-save/);
+  assert.match(ui.isolatedSaveMessage(old), /版本冲突/);
+  ui.model.capabilityL2BatchDraftDirty = { "shared:cap": { current: true }, "other:cap": { target: true } };
+  ui.window.confirm = message => {
+    assert.match(message, /载入修订 4.*未保存修改将丢失/);
+    return confirmed;
+  };
+  await ui.reloadConflict(old);
+  assert.equal(ui.model.details.shared, old);
+  assert.equal(old.scoreEntries[0].note, "冲突后补充");
+  confirmed = true;
+  latest.workspaceId = "f".repeat(32);
+  await ui.reloadConflict(old);
+  assert.equal(ui.model.details.shared, old);
+  assert.match(ui.renderFeedback(), /未能核对/);
+  latest.workspaceId = workspaceId;
+  await ui.reloadConflict(old);
+  assert.equal(ui.model.details.shared.project.revision, 4);
+  assert.equal(ui.model.details.shared.scoreEntries[0].note, "新版输入");
+  assert.equal(ui.model.details.other, other);
+  assert.deepEqual(Object.keys(ui.model.capabilityL2BatchDraftDirty), ["other:cap"]);
+  assert.equal(blocked(), true);
+  delete ui.model.capabilityL2BatchDraftDirty["other:cap"];
+  assert.equal(blocked(), false);
+  assert.equal(sent, 1);
+  assert.equal(ui.storageWriteCount(), 0);
+  console.log("conflict, late input, beforeunload, wrong workspace, cancel and project-only reload passed");
+}
+
+// A subsequent deletion needs its own proof. An absent detail alone could
+// also be an incomplete response and must never cause a discard.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const old = { project: { ...project, id: "shared" }, saveError: "冲突", revisionConflict: { id: "shared", revision: 4, deleted: false } };
+  ui.model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  ui.model.details.shared = old;
+  ui.model.route = "/workbench/maturity/shared";
+  const latest = { ...ui.model.workspace, dataState: "ready", projectDetails: {} };
+  ui.window.sapdDataClient = { getMaturityWorkspace: () => latest };
+  let confirmations = 0;
+  ui.window.confirm = message => {
+    assert.match(message, /移除已删除的项目.*未保存修改将丢失/);
+    return ++confirmations === 2;
+  };
+  for (const map of [undefined, { other: 5 }, { shared: 4 }, { shared: "5" }]) {
+    latest.deletedProjectRevisions = map;
+    await ui.reloadConflict(old);
+    assert.equal(ui.model.details.shared, old);
+    assert.equal(confirmations, 0);
+  }
+  latest.deletedProjectRevisions = { shared: 5 };
+  await ui.reloadConflict(old);
+  assert.equal(ui.model.details.shared, old);
+  await ui.reloadConflict(old);
+  assert.equal(confirmations, 2);
+  assert.equal(ui.model.details.shared, undefined);
+  console.log("conflict followed by delete, missing or stale proof, cancel and targeted removal passed");
+}
+
+// Recreate the old sidebar bypass with two dirty projects. A failed delete
+// keeps both. A confirmed delete cannot be reintroduced by list hydration.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const shared = { project: { ...project, id: "shared", status: "scoring" } };
+  const other = { project: { ...project, id: "shared-two", status: "scoring" } };
+  const model = ui.model;
+  model.details = { shared, "shared-two": other };
+  model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId, projectDetails: { ...model.details } };
+  const maps = [model.capabilityL2BatchDraftDirty, model.capabilityL2BatchDrafts, model.capabilityL2UniformModes];
+  for (const map of maps) Object.assign(map, { "shared:cap": { current: true }, "shared:cap2": {}, "shared-two:cap": { target: true } });
+  model.projectInfoEditId = "shared-two";
+  model.projectInfoDraft = { name: "不能丢" };
+  model.l2ValidationError = { projectId: "shared" };
+  model.hierarchyExpansionByProject.shared = new Set();
+  ui.unmount();
+  assert.equal(ui.window.sapdComponents.MaturityAssessmentWorkbench.deferNavigation(() => {}), false);
+  let receipt = false;
+  ui.window.sapdDataClient = {
+    maturityProject() { return { data: { ok: true, detail: { project: { ...shared.project, revision: 4, deleted: receipt } } } }; },
+    getMaturityWorkspace: () => ({ ...model.workspace, dataState: "ready", projectDetails: { "shared-two": structuredClone(other) } }),
+  };
+  await ui.removeIsolated(shared);
+  assert.equal(model.details.shared, shared);
+  assert.equal(maps[0]["shared:cap"].current, true);
+  receipt = true;
+  await ui.removeIsolated(shared);
+  assert.equal(model.error, "");
+  assert.equal(model.loaded, true);
+  assert.equal(model.details.shared, undefined);
+  assert.equal(model.workspace.projectDetails.shared, undefined);
+  assert.equal(model.details["shared-two"], other);
+  assert.equal(model.projectInfoDraft.name, "不能丢");
+  assert.equal(model.l2ValidationError, null);
+  assert.equal(model.hierarchyExpansionByProject.shared, undefined);
+  for (const map of maps) assert.deepEqual(Object.keys(map), ["shared-two:cap"]);
+  console.log("confirmed deletion removes only its own dirty editor, even after unmount and reload");
+}
+
+// A delayed response acknowledges the sent values. Later edits remain in
+// the same wizard or metadata editor, attached to the accepted revision.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const model = ui.model;
+  model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  const requests = [];
+  let resolve;
+  ui.window.sapdDataClient = { maturityProject(payload) {
+    requests.push(payload);
+    return new Promise(done => { resolve = () => done({ data: { ok: true, detail: { project: {
+      ...payload.project, id: "accepted", status: payload.action === "draft" ? "draft" : "scoring", revision: requests.length,
+    } } } }); });
+  } };
+  const edit = (field, value) => ui.handleInput({ target: { value, dataset: { [field]: "name" },
+    matches: selector => selector === (field === "createField" ? "[data-create-field]" : "[data-project-info-field]") } });
+  ui.openCreateWizard();
+  edit("createField", "A1");
+  let saving = ui.saveCreateDraft();
+  edit("createField", "A2");
+  resolve();
+  await saving;
+  assert.equal(requests[0].project.name, "A1");
+  assert.equal(model.createOpen, true);
+  assert.equal(model.createDraft.name, "A2");
+  assert.equal(model.createDraftProjectId, "accepted");
+  assert.match(model.createErrors.pending, /尚未保存/);
+  saving = ui.saveCreateDraft();
+  resolve();
+  await saving;
+  assert.equal(model.createOpen, false);
+  assert.equal(requests[1].id, "accepted");
+  assert.equal(requests[1].revision, 1);
+  assert.equal(requests[1].project.name, "A2");
+  const detail = model.details.accepted;
+  Object.assign(detail.project, { status: "scoring", binding: "sealed" });
+  model.projectInfoEditId = "accepted";
+  model.route = "/workbench/maturity/accepted";
+  const fields = { Name: "A3", Organization: "客户", Industry: "行业", CompanySize: "大型企业", Owner: "负责人" };
+  ui.document.getElementById = id => ({ value: fields[id.replace("maturityProjectInfo", "")] || "" });
+  ui.window.confirm = () => true;
+  saving = ui.saveProjectInfo(detail);
+  await Promise.resolve();
+  edit("projectInfoField", "A4");
+  resolve();
+  await saving;
+  assert.equal(requests[2].project.name, "A3");
+  assert.equal(detail.project.revision, 3);
+  assert.equal(model.projectInfoDraft.name, "A4");
+  assert.equal(model.projectInfoEditId, "accepted");
+  assert.match(model.projectInfoErrors.pending, /尚未保存/);
+  fields.Name = "A4";
+  saving = ui.saveProjectInfo(detail);
+  await Promise.resolve();
+  resolve();
+  await saving;
+  assert.equal(requests[3].revision, 3);
+  assert.equal(requests[3].project.name, "A4");
+  assert.equal(model.projectInfoEditId, "");
+  model.route = "/workbench/maturity";
+  ui.openCreateWizard();
+  Object.assign(model.createDraft, { name: "B1", templateType: "base", templateLibraryId: "base",
+    source: { id: "base" }, intent: "direct", organization: "客户" });
+  saving = ui.createProject();
+  edit("createField", "B2");
+  resolve();
+  await saving;
+  assert.equal(model.createOpen, true);
+  assert.equal(requests[4].project.name, "B1");
+  saving = ui.createProject();
+  resolve();
+  await saving;
+  assert.equal(requests[5].action, "save");
+  assert.equal(requests[5].revision, 5);
+  assert.equal(requests[5].project.name, "B2");
+  assert.equal(model.createOpen, false);
+  console.log("delayed wizard and metadata receipts retain subsequent edits and reuse the accepted ID");
+}
+
+// Going forward reads the form into a new object, including on validation
+// failure. A live wizard owns its ID independently of that object's identity.
+for (const mode of ["next", "invalid", "closed", "reopened", "reopened-error"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const model = ui.model;
+  model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  const click = maturityAction => ui.handleClick({ target: {
+    closest: selector => selector === "[data-maturity-action]" ? { dataset: { maturityAction } } : null,
+  } });
+  const fields = { Name: "A1", Organization: "客户", Owner: "负责人", Industry: "行业", CompanySize: "大型企业" };
+  ui.document.getElementById = id => ({ value: fields[id.replace("maturityCreate", "")] || "" });
+  const type = value => {
+    fields.Name = value;
+    ui.handleInput({ target: { dataset: { createField: "name" }, value, matches: selector => selector === "[data-create-field]" } });
+  };
+  const requests = [];
+  let release;
+  ui.window.sapdDataClient = { maturityProject(payload) {
+    requests.push(payload);
+    const number = requests.length;
+    return new Promise(resolve => { release = () => resolve({ data: mode === "reopened-error" && number === 1
+      ? { ok: false, dataState: "rejected", message: "旧向导已拒绝" }
+      : { ok: true, detail: { project: { ...payload.project, id: payload.id || "created-" + number, status: "draft",
+        revision: (payload.revision || 0) + 1 } } } }); });
+  } };
+  const finish = async () => { release(); await new Promise(resolve => setImmediate(resolve)); };
+  click("new-project");
+  type("A1");
+  click("save-create-draft");
+  type("A2");
+  if (mode === "invalid") fields.Owner = "";
+  click("create-next");
+  if (mode === "closed" || mode.startsWith("reopened")) click("close-create");
+  if (mode.startsWith("reopened")) { click("new-project"); type("B"); }
+  await finish();
+  assert.equal(requests[0].project.name, "A1");
+  assert.equal(model.createOpen, mode !== "closed", mode);
+  if (mode === "closed" || mode.startsWith("reopened")) {
+    assert.equal(model.createDraftProjectId, "", mode);
+    assert.equal(model.createDraft.name, mode === "closed" ? "" : "B");
+    assert.equal(Object.keys(model.createErrors).length, 0);
+    assert.equal(model.toast || "", "");
+    if (mode === "closed") continue;
+    click("save-create-draft");
+    await finish();
+    assert.equal(requests[1].id, undefined);
+    assert.equal(requests[1].revision, undefined);
+    assert.equal(requests[1].project.name, "B");
+    continue;
+  }
+  assert.equal(model.createDraftProjectId, "created-1", mode);
+  assert.equal(model.createStep, mode === "invalid" ? 1 : 2);
+  if (mode === "invalid") assert.match(model.createErrors.owner, /负责人/);
+  assert.equal(model.createDraft.name, "A2");
+  click("save-create-draft");
+  await finish();
+  assert.equal(requests[1].id, "created-1");
+  assert.equal(requests[1].revision, 1);
+  assert.equal(requests[1].project.name, "A2");
+  assert.deepEqual(Object.keys(model.details), ["created-1"]);
+  assert.equal(model.details["created-1"].project.revision, 2);
+  assert.equal(model.createOpen, false);
+}
+console.log("wizard step validation, assigned ID reuse, dismissal and independent next wizard passed");
+
+// An edit made while applying an L2 selection stays in the active batch.
+// Only the approved dimensions reach the first request.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const model = ui.model;
+  model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  model.route = "/workbench/maturity/shared";
+  const capability = { id: "cap" };
+  const items = [{ id: "point", focusId: "focus", capabilityId: "cap" }];
+  const detail = model.details.shared = { project: { ...project, id: "shared", status: "scoring" }, scoreEntries: [],
+    template: { capabilities: [capability], focuses: [{ id: "focus", capabilityId: "cap" }], scoreItems: items },
+    batchPolicy: { cap: { allowed: true } } };
+  const requests = [];
+  let done;
+  ui.window.confirm = () => true;
+  ui.window.sapdDataClient = { maturityProject(payload) {
+    requests.push(payload);
+    return new Promise(resolve => { done = () => resolve({ data: { ok: true, detail: { ...detail,
+      project: { ...detail.project, revision: detail.project.revision + 1 }, scoreEntries: payload.scoreEntries } } }); });
+  } };
+  const apply = () => ui.saveIsolatedBatch(detail, { capability }, ui.capabilityL2BatchDraft(detail, capability, items),
+    ui.capabilityL2BatchDirtyState(detail, "cap"), false);
+  ui.setCapabilityL2BatchDraft(detail, "cap", "current", "organization", "L2");
+  let applying = apply();
+  await Promise.resolve();
+  await Promise.resolve();
+  ui.setCapabilityL2BatchDraft(detail, "cap", "current", "organization", "L3");
+  done();
+  assert.equal(await applying, false);
+  assert.equal(requests[0].scoreEntries[0].elements.organization, "L2");
+  assert.equal(model.capabilityL2BatchDrafts["shared:cap"].current.organization, "L3");
+  assert.equal(model.capabilityL2BatchDraftDirty["shared:cap"].revision, 4);
+  applying = apply();
+  await Promise.resolve();
+  await Promise.resolve();
+  done();
+  assert.equal(await applying, true);
+  assert.equal(requests[1].revision, 4);
+  assert.equal(requests[1].scoreEntries[0].elements.organization, "L3");
+  assert.equal(model.capabilityL2BatchDraftDirty["shared:cap"], undefined);
+  model.selectedCapabilityId = model.selectedScoreViewId = "cap";
+  model.selectedScoreViewLevel = "L2";
+  model.root = { append() {} };
+  let exits = 0, dialogs = 0;
+  const controls = {};
+  ui.document.createElement = () => {
+    dialogs++;
+    return { setAttribute() {}, addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; },
+      querySelector(key) { return controls[key] ||= {}; } };
+  };
+  const defer = ui.window.sapdComponents.MaturityAssessmentWorkbench.deferNavigation;
+  assert.equal(defer(() => exits++), false);
+  ui.setCapabilityL2BatchDraft(detail, "cap", "target", "organization", "L4");
+  assert.equal(defer(() => exits++), true);
+  assert.equal(defer(() => exits++), true);
+  assert.equal(dialogs, 1);
+  controls["[data-stay]"].onclick();
+  assert.equal(exits, 0);
+  assert.equal(defer(() => exits++), true);
+  controls["[data-drop]"].onclick();
+  assert.equal(exits, 1);
+  assert.equal(defer(() => exits++), false);
+  console.log("delayed L2 acceptance retains a newer edit without advancing");
+}
+
+// Dismissing the previous export receipt must not replace the file input
+// while the platform picker is open. Subsequent selection still previews.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  ui.model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  ui.showToast("模板已保存", "success");
+  const toast = { outerHTML: ui.renderFeedback() };
+  const file = { name: "评估模板.xlsx" };
+  const input = { files: [file], value: file.name, matches: s => s === "[data-maturity-template-library-file]" };
+  let preview = null;
+  ui.window.sapdDataClient = { importMaturityTemplateExchange(exchange) {
+    preview = exchange;
+    return { data: { ok: true, template: { name: "待确认模板", stats: { scoreItems: 1 }, scopes: [] } } };
+  } };
+  ui.window.confirm = () => false;
+  ui.model.root = { querySelector: selector => selector === "[data-maturity-toast]" ? toast : input,
+    set innerHTML(value) { assert.fail("file input was replaced while choosing a file"); } };
+  ui.runTimers();
+  assert.equal(toast.outerHTML, "");
+  ui.handleChange({ target: input });
+  ui.model.root = null;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(preview.fileName, file.name);
+  assert.equal(input.value, "");
+  console.log("export toast expiry keeps the template picker connected and preview reaches the client");
+}
+
+// Long queues and repeated rows require stable group + control identifiers.
+// The timer queue may not move focus or scroll after a later interaction.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const rows = Array.from({ length: 185 }, (_, n) => ({
+    entry: { isApplicable: true }, item: { id: "point-" + n }, focus: { name: "关注点" }, service: {},
+  }));
+  const markup = ui.renderReviewQueueRows({}, rows, "未完成");
+  assert.equal(markup.match(/data-maturity-action="adjust-review-item"/g)?.length, 185);
+  assert.match(markup, /data-score-item-id="point-184"/);
+  const attrs = { "data-score-item-id": "point-184", "data-score-level": "L4", "data-score-mode": "target", "data-element": "tool" };
+  const control = { localName: "button", hasAttribute: name => Object.hasOwn(attrs, name), getAttribute: name => attrs[name],
+    closest: selector => selector.includes("review-group") ? { dataset: { maturityReviewGroup: "no-evidence" } } : null };
+  ui.document.activeElement = control;
+  let focused = 0;
+  ui.model.root = { contains: () => true, querySelector: () => null, querySelectorAll: () => [] };
+  const locator = ui.activeControlLocator();
+  for (const field of ["no-evidence", "point-184", "L4", "target", "tool"]) assert.ok(locator.includes(field));
+  const tree = { scrollTop: 0, scrollLeft: 0 };
+  const group = { open: false, querySelector: () => null };
+  ui.model.root = {
+    querySelector: query => query.includes("review-group") ? group : query.includes("directory-tree") ? tree : null,
+    querySelectorAll: query => query === locator ? [{ closest: () => null, focus() { focused++; } }] : [],
+  };
+  ui.restoreRenderPosition({ controlLocator: locator, control, owners: [], groups: [{ key: "no-evidence", open: true }],
+    directoryTop: 2450, directoryLeft: 0, pageX: 0, pageY: 0 });
+  assert.equal(tree.scrollTop, 2450);
+  assert.equal(group.open, true);
+  tree.scrollTop = 2700;
+  ui.runTimers();
+  assert.equal(tree.scrollTop, 2700);
+  assert.equal(focused, 1);
+  console.log("185 review rows, duplicate groups, target level + direction and subsequent scroll passed");
 }
 
 // Python owns the disposable directory. Each real command reopens SQLite in

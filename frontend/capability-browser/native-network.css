@@ -178,7 +178,7 @@
   font: 600 10px var(--r3font);
   fill: #935609;
 }
-.net51 .net-node.fade {
+.net51 .net-node.fade:not(:focus-visible) {
   opacity: 0.16;
 }
 .net51 .tracing .net-lines path:not(.hot) {

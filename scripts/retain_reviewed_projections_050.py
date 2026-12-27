@@ -85,15 +85,64 @@ def check_workbenches(original, generated, lifecycle):
             require(not added and Counter(k[2] for k in removed) == {"maps_to_service":3, "contains_activity":7}
                     and old_ids-new_ids == {(k[3], k[4]) for k in removed if k[2] == "contains_activity"},
                     "unexpected lifecycle delta")
-        elif name == ENV:
-            require(not removed and all(k[2] == "has_measure" for k in added) and old_ids == new_ids,
-                    "environment comparison contains unrelated edges")
         else:
             require(not added and not removed and old_ids == new_ids, f"{name}: unrelated graph change")
         report[name] = {"old_objects":len(old_ids), "old_edges":len(a), "raw_edges":len(b),
                         "raw_added":sorted(added), "raw_removed":sorted(removed),
                         "retained_baseline":name != WB or not lifecycle}
     return report
+
+
+def check_scene_paths(old, new, cells, receipt):
+    """Independently compare paths, not just the union of service-to-measure edges."""
+    def paths(package):
+        result = {}
+        for env in package["environment_scope_tree"]:
+            for obj in env["objects"]:
+                for mapping in obj["scope_mappings"]:
+                    for svc in mapping["services"]:
+                        require(svc["measure_count"] == len(svc["measures"]), "invalid scene measure count")
+                        for measure in svc["measures"]:
+                            key = (env["id"], tuple(s["id"] for s in obj["segments"]), obj["id"],
+                                   mapping["scope"]["id"], svc["id"], measure["id"])
+                            require(key not in result and len(obj["segments"]) == 1, "ambiguous scene identity")
+                            result[key] = ((env["title"], obj["segments"][0]["title"], obj["title"],
+                                            mapping["scope"]["code"], svc["code"], measure["title"]), measure)
+        return result
+
+    previous, generated = paths(old), paths(new)
+    require(previous.keys() == generated.keys(), "environment scene identity changed")
+    expected = unique(receipt["rows"], lambda r: (r["path"][0], r["segment"], *r["path"][1:]), "scene rows")
+    require(len(generated) == len(expected), "environment scene coverage differs")
+    checked = []
+    for key, (path, item) in generated.items():
+        prior = expected[path]
+        require(previous[key][0] == path and tuple(prior["pair"]) == key[-2:], "environment labels changed")
+        refs = item["mapping_sources"]
+        require(item["sources"] == refs and len(refs) == 6, "incomplete B:G source evidence")
+        for col, source in zip("BCDEFG", refs, strict=True):
+            anchor = cells.at(f'{col}{prior["source_row"]}')
+            require(source["sheet"] == reg.SHEET and source["cell"] == anchor["anchor"]
+                    and source["row"] == int(anchor["anchor"][1:]) and source["raw_value"] == anchor["raw"],
+                    f'wrong physical source at {col}{prior["source_row"]}')
+        checked.append({"identity":key, "physical_row":prior["source_row"], "sources":refs})
+    pairs = {key[-2:] for key in generated}
+    exceptions = {tuple(pair) for pair in receipt["edges_outside_catalog"]}
+    require(not pairs & exceptions, "graph-only exception promoted to a path")
+
+    def edges(package):
+        return unique((edge for edge in package["relations"] if edge["type"] == "has_measure"),
+                      lambda r: (r["sourceId"],r["targetId"]), "environment edges")
+
+    prior_edges, current = edges(old), edges(new)
+    require(prior_edges.keys() == current.keys() == pairs | exceptions, "environment edge set changed")
+    refs = by_id(new["evidenceRefs"])
+    old_refs = by_id(old["evidenceRefs"])
+    for pair in exceptions:
+        require(current[pair] == prior_edges[pair] and all(
+            old_refs[k] == refs[k] for k in current[pair]["evidenceRefs"]), "graph-only evidence changed")
+    return {"source_sha256":reg.BOOK_SHA, "path_count":len(checked), "path_pairs":len(pairs),
+            "graph_only_pairs":len(exceptions), "edges":[current[k] for k in sorted(exceptions)], "rows":checked}
 
 
 def activity_changes(old, new):
@@ -153,12 +202,15 @@ def workbench_changes(old, new, restored):
     old["meta"]["generated_at"] = new["meta"]["generated_at"]
 
 
-def retain(root, out, db, reports, results, lifecycle):
+def retain(root, out, db, reports, results, lifecycle, book, environment):
     candidate, baseline = (out / label / PACKAGE_DIR for label in ("candidate","baseline"))
     files = {name for result in results.values() for name in result["files"]}
     require(len(files) == 43, "partial comparison export")
     ledger = compare_packages(baseline, candidate, files, out / "raw-differences.jsonl.gz")
     graphs = check_workbenches(baseline, candidate, lifecycle)
+    scene = check_scene_paths(read(baseline / ENV), read(candidate / ENV), r.old.Cells(book[reg.SHEET]), environment)
+    r.write_json(out / "environment-raw.json", scene)
+    graphs[ENV].update({k:v for k,v in scene.items() if k not in ("edges", "rows")})
     # Preserve the approved display contract, including the frozen environment tree,
     # source redaction and ordering. Never transfer incidental full-export changes.
     old, new = read(baseline / ROLE_FILES[0]), read(candidate / ROLE_FILES[0])

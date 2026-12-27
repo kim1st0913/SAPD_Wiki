@@ -48,6 +48,38 @@ func desktopTest() throws {
         }
         return
     }
+    if args[3] == "files" {
+        let origin = URL(string: "http://127.0.0.1:29991/")
+        for url in ["http://127.0.0.1:29991/assets/guide.html", "blob:http://127.0.0.1:29991/test"] {
+            precondition(DesktopFiles.isLocalDownload(URL(string: url), origin: origin))
+        }
+        for url in ["blob:http://127.0.0.1:29992/test", "blob:null/test", "https://127.0.0.1:29991/a",
+                    "http://user@127.0.0.1:29991/a", "file:///tmp/data", "data:text/plain,test"] {
+            precondition(!DesktopFiles.isLocalDownload(URL(string: url), origin: origin))
+        }
+        let physicalHome = URL(fileURLWithPath: args[1], isDirectory: true)
+        let folder = physicalHome.appendingPathComponent("export")
+        let original = try DesktopFiles.destination(in: folder, name: "指南.html")
+        try "original".write(to: original, atomically: true, encoding: .utf8)
+        let next = try DesktopFiles.destination(in: folder, name: "指南.html")
+        let third = try DesktopFiles.destination(in: folder, name: "指南.html", reserved: [next])
+        precondition(next.lastPathComponent == "指南 (2).html" && third.lastPathComponent == "指南 (3).html")
+        precondition((try? String(contentsOf: original, encoding: .utf8)) == "original")
+        for name in ["评分记录.xlsx", "原件.json", "说明.md", "底图.drawio.svg", "指南.pdf"] {
+            let file = try DesktopFiles.destination(in: folder, name: name)
+            precondition(file.path == folder.appendingPathComponent(name).path)
+        }
+        for name in ["", "../escape.xlsx", "bad:dir.md", "bad\\dir.json", ".hidden.html", "run.command", "bad\nname.md"] {
+            precondition((try? DesktopFiles.destination(in: folder, name: name)) == nil)
+        }
+        let link = physicalHome.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        precondition((try? DesktopFiles.destination(in: link, name: "linked.md")) == nil)
+        let dangling = folder.appendingPathComponent("dangling.md")
+        try FileManager.default.createSymbolicLink(at: dangling, withDestinationURL: home.appendingPathComponent("missing"))
+        precondition((try? DesktopFiles.destination(in: folder, name: "dangling.md")) == nil)
+        return
+    }
     if args[3] == "startup-error" {
         let root = URL(fileURLWithPath: args[2]).appendingPathComponent("backend")
         let logs = root.appendingPathComponent("logs")
@@ -172,6 +204,9 @@ class MacDesktopWorkspaceTests(unittest.TestCase):
     def test_backend_rejection_requires_this_run_and_matching_exit(self):
         self.run_test("startup-error")
 
+    def test_file_destinations_are_local_unique_and_never_follow_symlinks(self):
+        self.run_test("files")
+
     def test_screen_geometry(self):
         self.run_test("geometry")
 
@@ -250,3 +285,59 @@ class MacDesktopWorkspaceTests(unittest.TestCase):
         self.config.write_text("not JSON")
         self.assertIn("请先恢复", self.run_test(self.data, ok=False))
         self.assertFalse(self.store.exists())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Desktop probe sessions require macOS")
+class DesktopProbeSessionTests(unittest.TestCase):
+    def test_probe_checks_paths_before_reading_issue_and_requires_one_real_id(self):
+        from unittest.mock import patch
+        from apps.macos.SAPDWiki.script import desktop_acceptance as acceptance
+
+        base = MAC / ".build" if MAC.is_relative_to("/private/tmp") else Path("/private/tmp")
+        base.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="probe-test-", dir=base) as folder:
+            root = Path(folder)
+            workspace = root / "SAPDWiki"
+            database = workspace / "Runtime" / "test.sqlite3"
+            database.parent.mkdir(parents=True)
+            database.touch()
+            bundle = "com.sapd.wiki.probe.example"
+            url = "http://127.0.0.1:32401/"
+            (root / "ready.json").write_text(json.dumps({"url": url, "bundleId": bundle, "pid": os.getpid()}))
+            runtime = {"label": "probe", "user_database": {"path": str(database), "persistent": True, "ready": True,
+                                                           "schema_version": "user_schema_0.3"}}
+            for key, sub in (("app_data_root", ""), ("import_directory", "import"), ("export_directory", "export")):
+                (workspace / sub).mkdir(exist_ok=True)
+                runtime[key] = {"path": str(workspace / sub)}
+            issue = ("my-id", "/standards/mlps-level-3", "base:standard_control:mlps-level-3:mlps-level-3:9")
+            notes = [dict(zip(("id", "page_route", "target_ref"), issue), body="private")]
+            api = {"health": {"runtime": runtime}, "user/notes": {"notes": notes}}
+            with patch.object(acceptance, "read_api", side_effect=lambda port, route: api[route]) as read:
+                def check():
+                    return acceptance.check_session(root, url, bundle, "probe", issue)
+
+                with self.assertRaises(ValueError):
+                    acceptance.check_session(root, "http://127.0.0.1:5173/", bundle, "probe", issue)
+                read.assert_not_called()
+                runtime["user_database"]["persistent"] = False
+                with self.assertRaises(ValueError):
+                    check()
+                self.assertEqual(read.call_count, 1)
+                runtime["user_database"]["persistent"] = True
+                result = check()
+                self.assertEqual(result["issueId"], "my-id")
+                self.assertNotIn("private", result.values())
+                notes.append(notes[0].copy())
+                with self.assertRaises(ValueError):
+                    check()
+                notes.pop()
+                notes[0]["target_ref"] = "base:standard_control:group"
+                with self.assertRaises(ValueError):
+                    check()
+                alias = workspace / "alias"
+                alias.symlink_to(database)
+                runtime["user_database"]["path"] = str(alias)
+                read.reset_mock()
+                with self.assertRaises(ValueError):
+                    check()
+                self.assertEqual(read.call_count, 1)

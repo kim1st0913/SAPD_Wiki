@@ -293,6 +293,28 @@ class MaturityUpgrade(unittest.TestCase):
                 self.assertTrue(self.request("original_record", d)["record"]["result"]["ok"])
             self.assertEqual(set(u.verify(self.target, self.key)["holds"]), {"stale", "tampered"})
 
+    def test_bound_draft_checks_input_without_recalculating_or_trusting_review(self):
+        os.environ[OLD] = str(self.old)
+        first = self.create(id="unchanged")
+        second = self.create(id="changed")
+        with w.transaction(self.old) as db:
+            for d in (first, second):
+                # Review values are inactive in a draft. The original evidence
+                # is preserved even when the calculation disregards it.
+                d["scoreEntries"][0]["reviewElements"] = {"tool": "L1"}
+                if d is second:
+                    d["scoreEntries"][0]["note"] = "与原试算不符"
+                w._store(db, d)
+        with patch.object(m, "calculate_maturity_assessment", side_effect=AssertionError("must not recalculate")):
+            result = self.transfer()
+            self.assertEqual(set(result["holds"]), {"changed"})
+            loaded = self.load()
+            self.assertTrue(loaded["unchanged"]["result"]["ok"])
+            self.assertIsNone(loaded["changed"]["result"])
+            self.request("save", loaded["changed"], scoreEntries=second["scoreEntries"], ok=False)
+            self.assertEqual(self.request("original_record", loaded["changed"])["record"]["scoreEntries"],
+                             second["scoreEntries"])
+
     def test_protect_backup_and_reject_nested_target(self):
         path, _ = self.browser()
         key = u.preflight(path)["sourceHash"]

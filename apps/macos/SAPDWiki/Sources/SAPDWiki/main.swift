@@ -354,9 +354,28 @@ fileprivate enum AppSettingsStore {
         )
     }
 
+    // Older installs can have custom directories only in Runtime/config.
+    // A non-default native selection, including an explicit reset, wins.
+    private static let selectedRootKey = "SAPDWiki.ExplicitDirectoryRoot"
+
+    static func preservingDirectories(_ settings: AppSettings) throws -> AppSettings {
+        let root = settings.dataRoot
+        guard UserDefaults.standard.string(forKey: selectedRootKey) != root.path else { return settings }
+        let paths = try RuntimePreferences.priorDirectories(runtimeRoot: root.appendingPathComponent("Runtime"))
+        return AppSettings(
+            dataRoot: root,
+            importDirectory: isDefaultImportDirectory(settings.importDirectory, for: root)
+                ? (paths["import_dir"] ?? settings.importDirectory) : settings.importDirectory,
+            downloadDirectory: isDefaultDownloadDirectory(settings.downloadDirectory, for: root)
+                ? (paths["download_dir"] ?? settings.downloadDirectory) : settings.downloadDirectory
+        )
+    }
+
     static func ensureConfigured() throws -> AppSettings {
-        if let settings = load() {
+        if let saved = load() {
+            let settings = try preservingDirectories(saved)
             try ensureDirectories(for: settings)
+            save(settings)
             return settings
         }
 
@@ -383,14 +402,16 @@ fileprivate enum AppSettingsStore {
         let shouldMoveDownload = existing.map { isDefaultDownloadDirectory($0.downloadDirectory, for: $0.dataRoot) } ?? true
         let importDirectory = shouldMoveImport ? defaultImportDirectory(for: dataRoot) : existing?.importDirectory ?? defaultImportDirectory(for: dataRoot)
         let downloadDirectory = shouldMoveDownload ? defaultDownloadDirectory(for: dataRoot) : existing?.downloadDirectory ?? defaultDownloadDirectory(for: dataRoot)
-        let settings = AppSettings(dataRoot: dataRoot, importDirectory: importDirectory, downloadDirectory: downloadDirectory)
-        save(settings)
+        let settings = try preservingDirectories(AppSettings(dataRoot: dataRoot, importDirectory: importDirectory,
+                                                              downloadDirectory: downloadDirectory))
         try ensureDirectories(for: settings)
+        save(settings)
         return settings
     }
 
-    static func save(_ settings: AppSettings) {
+    static func save(_ settings: AppSettings, explicit: Bool = false) {
         let defaults = UserDefaults.standard
+        if explicit { defaults.set(settings.dataRoot.path, forKey: selectedRootKey) }
         defaults.set(settings.dataRoot.path, forKey: dataRootKey)
         defaults.set(settings.importDirectory.path, forKey: importDirectoryKey)
         defaults.set(settings.downloadDirectory.path, forKey: downloadDirectoryKey)
@@ -499,6 +520,9 @@ final class RuntimeInstaller {
             throw RuntimeError("Bundled runtime is missing at \(sourceRuntime.path).")
         }
         try RuntimeIntegrity.validateRequiredContentAssetDatabase(root: sourceRuntime)
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            try RuntimeIntegrity.validateConfirmedData(root: sourceRuntime)
+        }
 
         AppWrapperLogger.write("prepare-runtime start source=\(sourceRuntime.path)")
         try RuntimeIntegrity.rejectSymbolicLinksInWritePath(settings.dataRoot)
@@ -509,26 +533,23 @@ final class RuntimeInstaller {
         try fileManager.createDirectory(at: runtimeRoot, withIntermediateDirectories: true)
         try RuntimeIntegrity.rejectSymbolicLinksInWritePath(runtimeRoot)
 
-        let current = runtimeIsCurrent(sourceRoot: sourceRuntime, targetRoot: runtimeRoot)
-        try RuntimePreferences.prepareConfiguration(sourceRoot: sourceRuntime, runtimeRoot: runtimeRoot, refresh: !current)
-        if current {
-            AppWrapperLogger.write("prepare-runtime reuse-current-runtime")
-        } else {
-            try copyReplacing("SAPD-Wiki-Backend", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacingIfPresent("_internal", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("app", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("diagnostics", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("README-FIRST.md", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("start-macos.command", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("stop-macos.command", from: sourceRuntime, to: runtimeRoot)
-            try syncBaseData(from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing(runtimeFingerprintName, from: sourceRuntime, to: runtimeRoot)
+        try RuntimeUpdate.locked(runtimeRoot) {
+            func finish() throws {
+                try seedUserDataIfNeeded(from: sourceRuntime, to: runtimeRoot)
+                try seedMaturityReportsIfNeeded(from: sourceRuntime, to: runtimeRoot)
+                try writeRuntimePreferences(to: runtimeRoot)
+                try fileManager.createDirectory(at: runtimeRoot.appendingPathComponent("logs", isDirectory: true),
+                                                withIntermediateDirectories: true)
+            }
+            if runtimeIsCurrent(sourceRoot: sourceRuntime, targetRoot: runtimeRoot) {
+                try RuntimeIntegrity.validateInstalledData(root: runtimeRoot)
+                try RuntimePreferences.prepareConfiguration(sourceRoot: sourceRuntime, runtimeRoot: runtimeRoot, refresh: false)
+                try finish()
+                AppWrapperLogger.write("prepare-runtime reuse-current-runtime")
+            } else {
+                try RuntimeUpdate.refresh(sourceRoot: sourceRuntime, runtimeRoot: runtimeRoot, finish: finish)
+            }
         }
-
-        try seedUserDataIfNeeded(from: sourceRuntime, to: runtimeRoot)
-        try seedMaturityReportsIfNeeded(from: sourceRuntime, to: runtimeRoot)
-        try writeRuntimePreferences(to: runtimeRoot)
-        try fileManager.createDirectory(at: runtimeRoot.appendingPathComponent("logs", isDirectory: true), withIntermediateDirectories: true)
         clearQuarantineRecursively(at: runtimeRoot)
 
         let backend = runtimeRoot.appendingPathComponent("SAPD-Wiki-Backend")
@@ -560,34 +581,6 @@ final class RuntimeInstaller {
             return ""
         }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func copyReplacing(_ relativePath: String, from sourceRoot: URL, to targetRoot: URL) throws {
-        let source = sourceRoot.appendingPathComponent(relativePath)
-        let target = targetRoot.appendingPathComponent(relativePath)
-        guard fileManager.fileExists(atPath: source.path) else {
-            throw RuntimeError("Required runtime resource is missing: \(relativePath)")
-        }
-        try RuntimeIntegrity.rejectSymbolicLinksInWritePath(target)
-        if fileManager.fileExists(atPath: target.path) {
-            try fileManager.removeItem(at: target)
-        }
-        try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fileManager.copyItem(at: source, to: target)
-    }
-
-    private func copyReplacingIfPresent(_ relativePath: String, from sourceRoot: URL, to targetRoot: URL) throws {
-        let source = sourceRoot.appendingPathComponent(relativePath)
-        guard fileManager.fileExists(atPath: source.path) else {
-            return
-        }
-        let target = targetRoot.appendingPathComponent(relativePath)
-        try RuntimeIntegrity.rejectSymbolicLinksInWritePath(target)
-        if fileManager.fileExists(atPath: target.path) {
-            try fileManager.removeItem(at: target)
-        }
-        try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fileManager.copyItem(at: source, to: target)
     }
 
     private func clearQuarantineRecursively(at root: URL) {
@@ -626,20 +619,6 @@ final class RuntimeInstaller {
         AppWrapperLogger.write("prepare-runtime quarantine-clear removed=\(removed) failures=\(failures)")
     }
 
-    private func syncBaseData(from sourceRoot: URL, to targetRoot: URL) throws {
-        let sourceBase = sourceRoot.appendingPathComponent("data/base", isDirectory: true)
-        let targetBase = targetRoot.appendingPathComponent("data/base", isDirectory: true)
-        guard fileManager.fileExists(atPath: sourceBase.path) else {
-            throw RuntimeError("Runtime base data is missing.")
-        }
-        try RuntimeIntegrity.rejectSymbolicLinksInWritePath(targetBase)
-        if fileManager.fileExists(atPath: targetBase.path) {
-            try fileManager.removeItem(at: targetBase)
-        }
-        try fileManager.createDirectory(at: targetBase.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fileManager.copyItem(at: sourceBase, to: targetBase)
-    }
-
     private func writeRuntimePreferences(to runtimeRoot: URL) throws {
         let configURL = runtimeRoot.appendingPathComponent("config/app-config.json")
         try RuntimeIntegrity.rejectSymbolicLinksInWritePath(configURL)
@@ -670,6 +649,16 @@ final class RuntimeInstaller {
         try fileManager.createDirectory(at: targetUser, withIntermediateDirectories: true)
         let sourceDB = sourceUser.appendingPathComponent("sapd_wiki_user.sqlite3")
         let targetDB = targetUser.appendingPathComponent("sapd_wiki_user.sqlite3")
+        try RuntimeIntegrity.rejectSymbolicLinksInWritePath(targetDB)
+        if !fileManager.fileExists(atPath: targetDB.path) {
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let sidecar = URL(fileURLWithPath: targetDB.path + suffix)
+                try RuntimeIntegrity.rejectSymbolicLinksInWritePath(sidecar)
+                if fileManager.fileExists(atPath: sidecar.path) {
+                    throw RuntimeError("用户库文件不完整。请保留原目录并恢复原库，未填入空库。")
+                }
+            }
+        }
         guard fileManager.fileExists(atPath: sourceDB.path) else {
             AppWrapperLogger.write("prepare-runtime user-db-seed-skipped missing-source=\(sourceDB.path)")
             return
@@ -807,6 +796,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 switch result {
                 case .success(let url):
                     AppWrapperLogger.write("launch-backend ready url=\(url.absoluteString)")
+                    if RuntimePreferences.legacyFallback(runtimeRoot: runtimeRoot, url: url,
+                                                         requested: process.arguments?.contains("--maturity-compatibility") == true) {
+                        let alert = NSAlert()
+                        alert.messageText = "本次使用备用入口，可能看不到旧项目"
+                        alert.informativeText = "旧项目保存在原应用的常用入口。请先退出，关闭占用该入口的其他窗口，再重新打开原应用。若继续查看，请核对项目后再编辑，避免重复创建。"
+                        alert.addButton(withTitle: "退出应用")
+                        alert.addButton(withTitle: "继续查看")
+                        if alert.runModal() != .alertSecondButtonReturn {
+                            NSApp.terminate(nil)
+                            return
+                        }
+                    }
                     delegate.load(url: url)
                 case .failure(let error):
                     AppWrapperLogger.write("launch-backend failed error=\(error.localizedDescription)")
@@ -929,7 +930,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 516),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -986,6 +987,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         runtimeNote.font = .systemFont(ofSize: 12)
         runtimeNote.textColor = .secondaryLabelColor
 
+        let compatibility = NSButton(checkboxWithTitle: "使用兼容模式查看旧项目",
+                                     target: self, action: #selector(changeCompatibility(_:)))
+        compatibility.state = RuntimePreferences.compatibility ? .on : .off
+        compatibility.identifier = NSUserInterfaceItemIdentifier("maturity-compatibility")
+        let compatibilityNote = NSTextField(wrappingLabelWithString: "请先保存项目并重启应用。查看旧项目时，请用原应用和原入口打开。备用入口可能看不到旧项目。两个工作区分别保留，取消勾选后沿用原设置。")
+        compatibilityNote.font = .systemFont(ofSize: 12)
+        compatibilityNote.textColor = .secondaryLabelColor
+
         let doneButton = NSButton(title: "完成", target: self, action: #selector(closeSettingsWindow(_:)))
         doneButton.bezelStyle = .rounded
         doneButton.keyEquivalent = "\r"
@@ -996,7 +1005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         buttonRow.distribution = .fill
         buttonRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [titleLabel, descriptionLabel, versionRow, dataRootRow, importRow, downloadRow, runtimeRow, runtimeNote, buttonRow])
+        let stack = NSStackView(views: [titleLabel, descriptionLabel, versionRow, dataRootRow, importRow, downloadRow, runtimeRow, runtimeNote, compatibility, compatibilityNote, buttonRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
@@ -1015,6 +1024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             downloadRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             runtimeRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             runtimeNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            compatibilityNote.widthAnchor.constraint(equalTo: stack.widthAnchor),
             buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
@@ -1078,6 +1088,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return row
     }
 
+    @objc private func changeCompatibility(_ sender: NSButton) {
+        UserDefaults.standard.set(sender.state == .on, forKey: RuntimePreferences.compatibilityKey)
+    }
+
     @objc private func changeDataRootPath(_ sender: Any?) {
         let current = settings ?? AppSettingsStore.load() ?? AppSettingsStore.defaultSettings()
         do {
@@ -1127,7 +1141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func saveSettings(_ next: AppSettings) {
         settings = next
-        AppSettingsStore.save(next)
+        AppSettingsStore.save(next, explicit: true)
         try? AppSettingsStore.ensureDirectories(for: next)
         refreshSettingsFields()
     }
@@ -1317,6 +1331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         process.executableURL = backendURL
         process.currentDirectoryURL = runtimeRoot
         process.arguments = ["--bundle-root", runtimeRoot.path, "--no-browser"]
+            + (RuntimePreferences.compatibility ? ["--maturity-compatibility"] : [])
 
         let logsRoot = runtimeRoot.appendingPathComponent("logs", isDirectory: true)
         try FileManager.default.createDirectory(at: logsRoot, withIntermediateDirectories: true)
@@ -1400,7 +1415,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let stateURL = runtimeRoot.appendingPathComponent("logs/runtime-state.json")
         let deadline = Date().addingTimeInterval(35)
         while Date() < deadline {
-            if let url = readRuntimeURL(from: stateURL), healthCheck(url: url) {
+            if let url = readRuntimeURL(from: stateURL, pid: process.processIdentifier),
+               healthCheck(url: url, pid: process.processIdentifier) {
                 return url
             }
             if !process.isRunning {
@@ -1412,24 +1428,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         throw RuntimeError("本地服务启动超时。请查看 \(runtimeRoot.appendingPathComponent("logs/runtime.log").path)。")
     }
 
-    nonisolated private static func readRuntimeURL(from stateURL: URL) -> URL? {
+    nonisolated fileprivate static func readRuntimeURL(from stateURL: URL, pid: Int32) -> URL? {
         guard let data = try? Data(contentsOf: stateURL),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let value = object["url"] as? String
+              object["pid"] as? Int == Int(pid),
+              let value = object["url"] as? String,
+              let url = URL(string: value), url.scheme == "http",
+              ["127.0.0.1", "localhost"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port != nil,
+              url.port == object["port"] as? Int
         else {
             return nil
         }
-        return URL(string: value)
+        return url
     }
 
-    nonisolated private static func healthCheck(url: URL) -> Bool {
+    nonisolated private static func healthCheck(url: URL, pid: Int32) -> Bool {
         guard let healthURL = URL(string: "/api/v1/health", relativeTo: url)?.absoluteURL else {
             return false
         }
         let semaphore = DispatchSemaphore(value: 0)
         let result = HealthCheckResult()
         let task = URLSession.shared.dataTask(with: healthURL) { data, response, _ in
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, data != nil {
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, let data,
+               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let state = payload["state"] as? [String: Any], state["pid"] as? Int == Int(pid),
+               state["port"] as? Int == url.port {
                 result.isReady = true
             }
             semaphore.signal()

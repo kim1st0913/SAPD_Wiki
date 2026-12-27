@@ -26,6 +26,26 @@ func desktopTest() throws {
           resources?.path == URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().path else {
         throw RuntimeError("Test paths must be isolated: \(home), \(String(describing: resources))")
     }
+    if args[3] == "origin" {
+        let root = URL(fileURLWithPath: args[1], isDirectory: true).appendingPathComponent("origin")
+        let config = root.appendingPathComponent("config/app-config.json")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let usual = URL(string: "http://127.0.0.1:31201/")!
+        let other = URL(string: "http://127.0.0.1:31202/")!
+        for preference in [nil, false, true] as [Bool?] {
+            var options: [String: Any] = ["preferred_port": 31201]
+            if let preference { options["maturity_persistence_enabled"] = preference }
+            try JSONSerialization.data(withJSONObject: options).write(to: config)
+            precondition(!RuntimePreferences.legacyFallback(runtimeRoot: root, url: usual, requested: true))
+            precondition(RuntimePreferences.legacyFallback(runtimeRoot: root, url: other, requested: false) == (preference == false))
+            precondition(RuntimePreferences.legacyFallback(runtimeRoot: root, url: other, requested: true))
+        }
+        let state = root.appendingPathComponent("state.json")
+        try JSONSerialization.data(withJSONObject: ["url": other.absoluteString, "port": 31202, "pid": 42]).write(to: state)
+        precondition(AppDelegate.readRuntimeURL(from: state, pid: 42) == other)
+        precondition(AppDelegate.readRuntimeURL(from: state, pid: 43) == nil)
+        return
+    }
     if args[3] == "dialogs" {
         let origin = URL(string: "http://127.0.0.1:29991/")
         let page = URL(string: "http://127.0.0.1:29991/#/maturity")
@@ -123,7 +143,18 @@ func desktopTest() throws {
     let root = URL(fileURLWithPath: args[3], isDirectory: true)
     let settings = AppSettings(dataRoot: root, importDirectory: root.appendingPathComponent("import"),
                                downloadDirectory: root.appendingPathComponent("export"))
-    _ = try RuntimeInstaller(settings: settings).prepareRuntime()
+    if args.count > 4 {
+        let runtime = root.appendingPathComponent("Runtime")
+        try RuntimeUpdate.locked(runtime) {
+            if args[4] == "recover" { return }
+            try RuntimeUpdate.refresh(sourceRoot: Bundle.main.resourceURL!.appendingPathComponent("Runtime"), runtimeRoot: runtime) {
+                if args[4] == "interrupt" { exit(88) }
+                throw RuntimeError("injected failure")
+            }
+        }
+        return
+    }
+    _ = try RuntimeInstaller(settings: AppSettingsStore.preservingDirectories(settings)).prepareRuntime()
 }
 do { try desktopTest() } catch {
     FileHandle.standardError.write(Data(error.localizedDescription.utf8))
@@ -171,9 +202,9 @@ class MacDesktopWorkspaceTests(unittest.TestCase):
             path.write_text(text)
         (cls.bundle / "config").mkdir()
 
-    def run_test(self, target, ok=True):
-        result = subprocess.run([self.binary, self.home, self.root, target], capture_output=True, text=True, env=self.env)
-        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+    def run_test(self, target, *args, ok=True):
+        result = subprocess.run([self.binary, self.home, self.root, target, *args], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 88 if args == ("interrupt",) else 0 if ok else 1, result.stderr)
         return result.stderr
 
     def package(self, flag=None):
@@ -197,6 +228,9 @@ class MacDesktopWorkspaceTests(unittest.TestCase):
             path = self.store / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text("existing-" + name)  # Only file guards here. The backend validates the actual schema.
+
+    def test_compatibility_warns_before_loading_backup_port_and_rejects_stale_process(self):
+        self.run_test("origin")
 
     def test_dialog_origin_and_single_result(self):
         self.run_test("dialogs")
@@ -274,6 +308,65 @@ class MacDesktopWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), original)
         self.assertEqual((self.data / "external").read_text(), "existing-store.lock")
         self.assertFalse((self.data / "missing").exists())
+
+    def test_prior_paths_and_verified_previous_release_survive_refresh(self):
+        self.package()
+        custom = {"import_dir": str(self.data / "custom-in"), "download_dir": str(self.data / "custom-out")}
+        for folder in custom.values():
+            Path(folder).mkdir()
+        prior = json.dumps({**custom, KEY: False, "obsolete": True})
+        self.config.write_text(prior)
+        (self.runtime / MARKER).write_text("old")
+        self.run_test(self.data)
+        actual = json.loads(self.config.read_text())
+        self.assertEqual({key: actual[key] for key in custom}, custom)
+        self.assertIs(actual[KEY], False)
+        self.assertNotIn("obsolete", actual)
+        backups = list(self.data.glob(".sapd-runtime-previous-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / "previous/config/app-config.json").read_text(), prior)
+        self.assertEqual((backups[0] / "previous" / MARKER).read_text(), "old")
+        self.assertFalse((backups[0] / "previous/data/user").exists())
+
+    def test_fail_and_interrupted_swap_restore_owned_paths_only(self):
+        self.package()
+        self.config.write_text('{"old":true}')
+        (self.runtime / MARKER).write_text("old")
+        self.seed_store()
+        mcp = self.runtime / "data/mcp/certificate"
+        mcp.parent.mkdir()
+        mcp.write_text("preserve")
+        def snapshot():
+            return {p.relative_to(self.runtime): p.read_bytes() for p in self.runtime.rglob("*") if p.is_file()}
+        before = snapshot()
+        self.assertIn("injected failure", self.run_test(self.data, "fail", ok=False))
+        self.assertEqual(snapshot(), before)
+        self.run_test(self.data, "interrupt")
+        pending = self.data / ".sapd-runtime-pending"
+        previous = pending / "previous/config/app-config.json"
+        previous.write_text("corrupt")
+        partial = snapshot()
+        self.assertIn("备份不完整", self.run_test(self.data, "recover", ok=False))
+        self.assertEqual(snapshot(), partial)
+        previous.write_text('{"old":true}')
+        self.run_test(self.data, "recover")
+        self.assertFalse(pending.exists())
+        self.assertEqual(snapshot(), before)
+
+    def test_missing_user_db_with_orphan_sqlite_files_never_gets_empty_template(self):
+        self.package()
+        self.config.write_text('{"old":true}')
+        user = self.runtime / "data/user/sapd_wiki_user.sqlite3"
+        user.parent.mkdir(parents=True)
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                sidecar = Path(str(user) + suffix)
+                sidecar.write_bytes(b"previous")
+                self.assertIn("未填入空库", self.run_test(self.data, ok=False))
+                self.assertFalse(user.exists())
+                self.assertEqual(sidecar.read_bytes(), b"previous")
+                self.assertEqual(self.config.read_text(), '{"old":true}')
+                sidecar.unlink()
 
     def test_invalid_preference_fails_closed(self):
         self.package()

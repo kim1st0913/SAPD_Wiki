@@ -175,6 +175,7 @@ def run(root: Path):
             sheet[column + "3"] = "L4"
         sheet["Y3"] = "原始证据"
         sheet["H4"] = "适用"
+        sheet["I4"] = "L2"  # An actual incomplete score, beyond the default applicability cell.
 
     exchange = alter(package, file_changes)
     opts = {"exchange": exchange, "partial": True}

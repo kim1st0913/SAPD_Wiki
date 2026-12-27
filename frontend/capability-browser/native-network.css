@@ -139,24 +139,19 @@
     opacity 0.16s,
     stroke-width 0.16s;
 }
-.net51 .net-node .net-core {
-  filter: drop-shadow(0 2px 2px #2849692a);
-  stroke: #fff;
-  stroke-width: 2;
+/* Keep the measured core and its original pointer target separate from the visible dot. */
+.net51 .net-core {
+  fill: transparent;
+  stroke: transparent;
 }
-.net51 .net-node .net-glow {
-  fill: var(--hue);
-  opacity: 0.08;
-}
-.net51 .net-node .net-halo {
+.net51 .net-dot.leaf {
   stroke: var(--hue);
-  stroke-width: 1.1;
-  fill: none;
-  opacity: 0.23;
+  stroke-width: 1.2;
 }
-.net51 .net-node:is(.shared, .n-root) .net-halo {
-  stroke-width: 1.45;
-  opacity: 0.66;
+.net51 .net-halo {
+  stroke: var(--hue);
+  fill: none;
+  opacity: 0;
 }
 .net51 .net-node .net-label text {
   fill: #253e58;
@@ -188,12 +183,9 @@
   opacity: 1;
   stroke-width: 2.9;
 }
-.net51 .net-node:is(.hot, :focus-visible) .net-halo {
+.net51 .net-node:is(.hot, .traced, [aria-pressed="true"], [aria-expanded="true"], :focus-visible) .net-halo {
   opacity: 1;
   stroke-width: 2.1;
-}
-.net51 .net-node.hot .net-glow {
-  opacity: 0.24;
 }
 .net51 :is(.net-float, .net-hint) {
   position: absolute;
@@ -232,11 +224,11 @@
   font-weight: 650;
 }
 .net51 .net-float small {
-  font:
-    500 11px/1.4 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
+  font: 500 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.net51 .net-trace {
+  display: block;
+  font-weight: 600;
 }
 .net51 .net-float p {
   margin: 3px 0;
@@ -261,7 +253,6 @@
   stroke: #0877e6;
   stroke-width: 3px;
   opacity: 1;
-  filter: drop-shadow(0 0 3px #007aff57);
 }
 #app #capabilityWorkspace:has(.net51) #expandCapabilityCatalogTab {
   top: 12px;

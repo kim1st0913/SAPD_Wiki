@@ -18,8 +18,8 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from list_isolated_mcp import (
-    LEGACY, NAMES, bridge_command, bridge_session, checked_directory, endpoint, isolated_env,
-    invalid_constant, serve, stop, unique_fields,
+    LEGACY, NAMES, bridge_command, bridge_session, checked_directory, checked_first_query, endpoint, isolated_env,
+    invalid_constant, serve, stop, unique_fields, verify_observation,
 )
 
 REF = "fixture://objects/public-a"
@@ -89,7 +89,17 @@ async def exercise(ready, listing, call):
     return {"five_tools": True, "image_bytes": images, "oversize_text_only": True, "extra_arg_rejected": True}
 
 
-async def sdk_client(ready):
+async def first_search(call, started, listed):
+    response = await call(NAMES[0], {"query": "common", "limit": 1})
+    received = perf_counter()
+    first = checked_first_query(response)
+    verified = perf_counter()
+    return {"first_query": first, "validate_ms": round((verified - received) * 1000, 3),
+            "query_roundtrip_ms": round((received - listed) * 1000, 3),
+            "client_to_verified_ms": round((verified - started) * 1000, 3)}
+
+
+async def sdk_client(ready, *, first_only=False):
     endpoint(ready)
     sdk = version("mcp")
     started = perf_counter()
@@ -127,7 +137,8 @@ async def sdk_client(ready):
                 first = perf_counter()
             return result
 
-        result = await exercise(ready, tools, call)
+        result = (await first_search(call, started, listed) if first_only
+                  else await exercise(ready, tools, call))
         return {"server": ready["profile"], "client": sdk, "negotiated": negotiated,
                 "discovered": discovered, "import_to_first_ms": round((first - started) * 1000, 1),
                 "phases": timings(started, loaded, handshake, listed, first), **result}
@@ -163,7 +174,7 @@ async def native_listing(ready, command, options, package, home, env):
     return passed
 
 
-async def bridge_client(ready, package, *, check_listing=False):
+async def bridge_client(ready, package, *, check_listing=False, first_only=False):
     url = endpoint(ready)
     stock_ok = True
     if check_listing:
@@ -183,11 +194,48 @@ async def bridge_client(ready, package, *, check_listing=False):
                 first = perf_counter()
             return reply
 
-        result = await exercise(ready, listing["tools"], call)
+        result = (await first_search(call, started, listed) if first_only
+                  else await exercise(ready, listing["tools"], call))
     phases = timings(started, started, handshake, listed, first)
     del phases["imports_ms"]  # Node process startup is part of connect_and_negotiate_ms.
     return {"server": ready["profile"], "client": "mcp-remote 0.1.38 stdio",
             "negotiated": LEGACY, "phases": phases, **result}, stock_ok
+
+
+async def sdk_process(python, ready, *, first_only=False):
+    with tempfile.TemporaryDirectory(prefix="sapd-client-") as home:
+        flags = ["--first-query"] if first_only else []
+        process = await asyncio.create_subprocess_exec(
+            python, "-IB", Path(__file__).resolve(), "--worker", *flags, cwd=home,
+            env=isolated_env(home), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(json.dumps(ready).encode()), 40)
+            assert process.returncode == 0
+            return json.loads(output)
+        finally:
+            await stop(process)
+
+
+async def observed_matrix(options):
+    """A fresh service per client, so each audit can be checked independently."""
+    assert version("mcp") == "1.28.1"
+    old, new = Path(sys.executable), options.candidate.absolute()
+    for profile, interpreter in (("candidate", new), ("legacy", old)):
+        for client in (new, old, None):
+            observation = {}
+            start = perf_counter()
+            async with serve(interpreter, profile, with_previews=False, observation=observation) as ready:
+                started = perf_counter()
+                if client:
+                    receipt = await sdk_process(client, ready, first_only=True)
+                else:
+                    receipt, _ = await bridge_client(ready, options.bridge.absolute(), first_only=True)
+                verified = perf_counter()
+            mode = "bridge" if not client else "discover" if receipt["discovered"] else "initialize"
+            verify_observation(receipt["first_query"], observation, mode=mode)
+            receipt.update(observation=observation, server_ready_ms=round(1000 * (started - start), 3),
+                           run_to_client_exit_ms=round(1000 * (verified - start), 3))
+            print(json.dumps(receipt), flush=True)
 
 
 async def matrix(options):
@@ -203,16 +251,7 @@ async def matrix(options):
             print(json.dumps({"server": profile, "server_ready_ms": round(1000 * (perf_counter() - server_start), 3)}),
                   flush=True)
             for python in (candidate, legacy):
-                with tempfile.TemporaryDirectory(prefix="sapd-client-") as home:
-                    process = await asyncio.create_subprocess_exec(
-                        python, "-IB", Path(__file__).resolve(), "--worker", cwd=home,
-                        env=isolated_env(home), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-                    try:
-                        output, _ = await asyncio.wait_for(process.communicate(json.dumps(ready).encode()), 40)
-                        assert process.returncode == 0
-                        print(json.dumps(json.loads(output)), flush=True)
-                    finally:
-                        await stop(process)
+                print(json.dumps(await sdk_process(python, ready)), flush=True)
             if options.bridge:
                 result, listed = await bridge_client(ready, options.bridge.absolute(), check_listing=options.native_list)
                 listing_passed &= listed
@@ -230,6 +269,7 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--bridge", type=Path, help="Optional local mcp-remote 0.1.38 package directory")
     parser.add_argument("--native-list", action="store_true", help="Also run the installed list-only CLI")
+    parser.add_argument("--first-query", action="store_true", help="Separate server and audit for each client")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not __debug__:
@@ -237,7 +277,11 @@ if __name__ == "__main__":
     if args.native_list and not args.bridge:
         parser.error("--native-list requires --bridge")
     if args.worker:
-        print(json.dumps(asyncio.run(sdk_client(json.load(sys.stdin)))))
+        print(json.dumps(asyncio.run(sdk_client(json.load(sys.stdin), first_only=args.first_query))))
+    elif args.first_query:
+        if not args.bridge or not args.candidate or args.native_list:
+            parser.error("--first-query requires --candidate and --bridge without --native-list")
+        asyncio.run(observed_matrix(args))
     elif args.candidate:
         asyncio.run(matrix(args))
     else:

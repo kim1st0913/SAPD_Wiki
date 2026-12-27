@@ -53,9 +53,11 @@ async def stop(process, signum=signal.SIGINT):
 
 
 @asynccontextmanager
-async def serve(interpreter, profile, signum=signal.SIGINT, *, with_previews=True):
+async def serve(interpreter, profile, signum=signal.SIGINT, *, with_previews=True, observation=None):
     with tempfile.TemporaryDirectory(prefix="sapd-server-") as home:
         options = ["--with-previews"] if with_previews else []
+        if observation is not None:
+            options.append("--observe-first")
         proc = await asyncio.create_subprocess_exec(
             interpreter, "-IB", LAUNCH, "--profile", profile, *options, cwd=home,
             env=isolated_env(home), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
@@ -75,6 +77,9 @@ async def serve(interpreter, profile, signum=signal.SIGINT, *, with_previews=Tru
             await stop(proc, signum)
         if proc.returncode != 0 or list(Path(home).glob("sapd-isolated-mcp-*")):
             raise RuntimeError("Fixture shutdown failed")
+        if observation is not None:
+            raw = await asyncio.wait_for(proc.stdout.read(), 2)
+            observation.update(json.loads(raw, object_pairs_hook=unique_fields, parse_constant=invalid_constant))
         with socket.socket() as check:
             check.settimeout(.5)
             if check.connect_ex(("127.0.0.1", url.port)) == 0:
@@ -172,17 +177,63 @@ async def bridge_session(ready, package, timeout=12):
             await stop(proxy)
 
 
+def checked_first_query(result):
+    """Require the exact business object for the fixed common/limit=1 fixture query."""
+    if (result.get("isError", False) is not False or "error" in result
+            or result.get("resultType", "complete") != "complete"):
+        raise ValueError("First query failed")
+    payload = result["structuredContent"]
+    rows = payload["data"]["items"]
+    if (payload["contract_version"] != "sapd-mcp-tools-v1" or payload["content_trust"] != "untrusted_reference"
+            or not isinstance(rows, list) or len(rows) != 1
+            or rows[0]["canonical_ref"] != "fixture://objects/public-a"
+            or rows[0]["display_name"] != "Synthetic common Alpha" or rows[0]["code"] != "STD-A"
+            or not all(isinstance(payload.get(k), str) and payload[k] for k in ("knowledge_version", "correlation_id"))):
+        raise ValueError("First query returned an unexpected object")
+    return {**{k: rows[0][k] for k in ("canonical_ref", "display_name", "code")},
+            **{k: payload[k] for k in ("knowledge_version", "correlation_id")}}
+
+
+def verify_observation(first, observation, *, mode="bridge"):
+    calls = {"bridge": 2, "discover": 0, "initialize": 1}[mode]
+    duration = observation.get("duration_ms")
+    if (type(duration) is not int or duration < 0 or type(observation.get("returned_count")) is not int
+            or type(observation.get("initializations")) is not int
+            or type(observation.get("bridge_probes")) is not int
+            or observation != {"protocols": [LEGACY] * calls, "initializations": calls,
+                               "bridge_probes": int(mode == "bridge"),
+                               "tool_name": NAMES[0], "returned_count": 1,
+                               "duration_ms": duration, "knowledge_version": first["knowledge_version"],
+                               "correlation_id": first["correlation_id"]}):
+        raise ValueError("Connection or audit did not match the first query")
+
+
 async def run(args):
     start = perf_counter()
-    async with serve(sys.executable, args.profile, with_previews=False) as ready:
+    observation = {} if args.first_query else None
+    async with serve(sys.executable, args.profile, with_previews=False, observation=observation) as ready:
         started = perf_counter()
         async with bridge_session(ready, args.bridge.absolute(), args.timeout) as proxy:
             result, handshake, listed = await proxy.list_tools()
+            if args.first_query:
+                reply = await proxy.rpc("tools/call", name=NAMES[0], arguments={"query": "common", "limit": 1})
+                received = perf_counter()
+                first = checked_first_query(reply)
+                verified = perf_counter()
     receipt = {"profile": args.profile, "sdk": ready["sdk"], "client": "mcp-remote 0.1.38 stdio",
                "negotiated": LEGACY, "tools": [t["name"] for t in result["tools"]],
                "server_ready_ms": round((started - start) * 1000, 3),
                "client_to_handshake_ms": round((handshake - started) * 1000, 3),
                "list_ms": round((listed - handshake) * 1000, 3)}
+    if args.first_query:
+        verify_observation(first, observation)
+        receipt.update(first_query=first, observation=observation,
+                       query_roundtrip_ms=round((received - listed) * 1000, 3),
+                       validate_ms=round((verified - received) * 1000, 3),
+                       client_to_verified_ms=round((verified - started) * 1000, 3),
+                       startup_to_verified_ms=round((verified - start) * 1000, 3))
+        if args.full:
+            receipt["query_result"] = reply
     if args.full:
         receipt["result"] = result
     return receipt
@@ -193,6 +244,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=["candidate", "legacy"], required=True)
     parser.add_argument("--bridge", type=Path, required=True, help="Local mcp-remote 0.1.38 package directory")
     parser.add_argument("--timeout", type=float, default=12, help="Per-request deadline in seconds (0 to 30)")
+    parser.add_argument("--first-query", action="store_true", help="Verify one synthetic search and its local audit")
     parser.add_argument("--full", action="store_true", help="Include the unmodified tools/list result")
     args = parser.parse_args()
     if not 0 < args.timeout <= 30:

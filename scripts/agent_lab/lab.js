@@ -6,6 +6,7 @@ const base = "/api/v1/agent-jobs";
 const states = {
   awaiting_approval: "待确认", queued: "排队中", dispatching: "正在发送", running: "执行中",
   pending_review: "待复核", accepted_draft: "已保留草稿", rejected: "已退回",
+  reconcile_queued: "等待核对", reconciling: "正在核对原任务",
   cancelling: "正在取消", cancelled: "已取消", unknown: "结果待核实",
   quarantined: "已隔离", failed: "执行失败", waiting_input: "待补充材料", waiting_auth: "待确认权限", expired: "已过期",
 };
@@ -76,13 +77,14 @@ function controls() {
   byId("retry").disabled = busy;
   byId("refresh").hidden = !job;
   const allowed = key => job?.allowed_actions?.includes(key);
+  byId("reconcile").hidden = !allowed("reconcile");
   byId("approve").hidden = !allowed("approve");
   byId("deny").hidden = !refusal(job);
   const proof = supplement(job);
   byId("provide").hidden = !proof;
   if (proof) byId("provide").textContent = "确认补充已列出的证据 " + proof.input_id;
   byId("earlier").hidden = !before;
-  byId("earlier").disabled = locked || ["queued", "dispatching", "running", "cancelling"].includes(job?.state);
+  byId("earlier").disabled = locked || ["queued", "dispatching", "running", "cancelling", "reconcile_queued", "reconciling"].includes(job?.state);
   byId("cancel").hidden = !allowed("cancel");
   byId("review").hidden = !allowed("review") || job.operation !== "draft";
   byId("review").textContent = "预览复核任务 · " + targetName(byId("target").value);
@@ -125,6 +127,11 @@ function render(job) {
   renderList();
   byId("state").textContent = states[job.state] || job.state;
   line(panel, "h3", targetName(job.target_profile_id) + " · " + job.job_id.slice(-6) + " · 修订 " + job.revision);
+  if (job.target && job.expires_at) {
+    const expires = new Date(job.expires_at).toLocaleString("zh-CN", { hour12: false });
+    line(panel, "small", job.target.protocol + " · 仅限本机合成材料 · 授权截止 " + expires);
+    if (job.parent_job_id) line(panel, "small", " · 原草稿 " + job.parent_job_id.slice(-6));
+  }
   line(panel, "p", (job.operation === "review" ? "复核现有草稿。" : "起草分析。") + job.preview.instruction);
   for (const row of job.preview.evidence) {
     line(panel, "h3", "证据 " + row.id);
@@ -147,14 +154,16 @@ function render(job) {
     awaiting_approval: "请核对执行方和将要发送的证据。确认后才会执行。",
     pending_review: job.operation === "review" ? "请核对复核意见，再决定是否保留。" : "请核对草稿与引用。可切换左侧执行方，另建复核任务。",
     accepted_draft: "草稿已保存在本次临时任务中，未写入知识库、项目评分或正式报告。",
-    unknown: "当前不能确定任务结果。请刷新核对，避免重复发送。",
+    unknown: job.allowed_actions.includes("reconcile")
+      ? "已取得对端任务号，暂未读到结果。可向原执行方查询这项任务，不会重新提交材料。"
+      : "当前无法确认原任务结果。只能查看本机记录，请勿重复发送。",
     waiting_input: refusal(job) ? "测试进程请求额外权限。可拒绝后继续，或取消任务。" :
       supplement(job) ? "对端请求再次提交已列出的证据。请核对编号和内容，再决定是否补充。" : "无法确认补充范围，可取消任务。",
     waiting_auth: "本测试页不授权访问其他服务。请取消任务。",
     quarantined: "返回内容未通过校验，已隔离。",
   };
   if (job.blocked_reason) {
-    notify("原任务的执行方、时限或材料已变化，已停用原授权。可核对记录或取消任务。" + job.blocked_reason, true);
+    notify("原任务的执行方、期限、材料或回执未通过核验。请核对记录。" + job.blocked_reason, true);
   } else {
     notify(messages[job.state] || ("当前状态为" + (states[job.state] || job.state) + "。"));
   }
@@ -164,7 +173,7 @@ function selectJob(data, expectedId) {
   active = data.job_id;
   jobs.set(active, data);
   render(data);
-  if (["queued", "dispatching", "running", "cancelling"].includes(data.state)) {
+  if (["queued", "dispatching", "running", "cancelling", "reconcile_queued", "reconciling"].includes(data.state)) {
     poll = setTimeout(() => readJob(data.job_id), 600);
   }
 }
@@ -248,6 +257,7 @@ function change(action, decision) {
 }
 byId("create").onclick = () => create();
 byId("target").onchange = controls;
+byId("reconcile").onclick = () => change("reconcile");
 byId("approve").onclick = () => change("approve");
 byId("deny").onclick = () => change("input");
 byId("provide").onclick = () => change("input", "provide");

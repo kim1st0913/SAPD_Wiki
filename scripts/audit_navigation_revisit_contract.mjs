@@ -9,7 +9,7 @@ globalThis.window = { addEventListener() {} };
 globalThis.document = { addEventListener() {} };
 for (const file of [
   "viewModels", "components/AppShell", "components/RuntimeState", "components/EnvironmentTree",
-  "components/CapabilityNetworkLayout", "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
+  "components/CapabilityNetworkPlacement", "components/CapabilityNetworkLayout", "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
   "components/FocusManagementMapping", "components/FocusScopeServiceMatrix", "components/CapabilityLocalRelationMap",
   "components/TechnicalServiceMaintenanceTable", "components/MaintenanceDetailPanel", "components/SystemSettings",
 ]) require("../frontend/capability-browser/" + file + ".js");
@@ -451,5 +451,77 @@ test("a shared module survives capability graph drag, detour and restore at diff
     assert.ok(layout.len(a, shared) > a.r + shared.r);
     layout.load(nodes, edges, before);
     assert.equal(JSON.stringify(layout.save(nodes, edges)), initial);
+  }
+});
+
+test("dense graph placement keeps object identity, labels and all routes stable across projection order changes", () => {
+  const layout = c.CapabilityNetworkLayout;
+  function sample(split, reverse) {
+    const node = (key, kind) => ({ key, kind, tw: 94, w: 94, th: 35, r: kind === "focus" ? 25 : 16 });
+    const root = node("root", "focus");
+    const services = ["a", "b", "c"].map((key) => node(key, "service"));
+    const shared = node("shared", "module");
+    const other = node("other", split ? "service" : "measure");
+    const nodes = [root, ...services, shared, other];
+    const edges = [];
+    for (const service of services) {
+      edges.push({ a: root, b: service }, { a: service, b: shared });
+      if (split) {
+        const join = node("join-" + service.key, "measure");
+        nodes.push(join);
+        edges.push({ a: service, b: join }, { a: other, b: join });
+      } else edges.push({ a: service, b: other });
+    }
+    if (split) edges.push({ a: root, b: other });
+    if (reverse) {
+      nodes.reverse();
+      edges.reverse();
+    }
+    const ids = nodes.map((n) => n.key);
+    const key = (e) => e.a.key + "/" + e.b.key;
+    const relations = edges.map(key);
+    const { w, h } = layout.plan(nodes, edges, root, 1031, 524);
+    assert.deepEqual(nodes.map((n) => n.key), ids);
+    assert.deepEqual(edges.map(key), relations);
+    for (const n of nodes) assert.ok(layout.vacant(n, nodes, w, h, n), n.key);
+    const paths = {};
+    for (const edge of edges) {
+      assert.equal(edge.path[0], edge.a);
+      assert.equal(edge.path.at(-1), edge.b);
+      for (const point of edge.path) assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y));
+      paths[key(edge)] = edge.path.map(({ x, y }) => [x, y]);
+      for (const { a, b } of layout.fragments(edge)) {
+        for (const n of nodes) {
+          if (n !== edge.a && n !== edge.b) assert.equal(layout.pierces(a, b, n.box), false, n.key);
+        }
+      }
+    }
+    return paths;
+  }
+  for (const split of [false, true]) assert.deepEqual(sample(split, true), sample(split, false));
+});
+
+test("oversized graphs keep all routes and label clearance without the dense placement search", (t) => {
+  const layout = c.CapabilityNetworkLayout;
+  const refine = t.mock.method(c.CapabilityNetworkPlacement, "refine");
+  const node = (kind, i, r) => ({ key: kind + i, family: "技术", kind, r, tw: 96, th: 20 });
+  const root = node("root", 1, 27);
+  const services = Array.from({ length: 16 }, (_, i) => node("service", i, 16));
+  const modules = Array.from({ length: 68 }, (_, i) => node("module", i, 12));
+  const nodes = [root, ...services, ...modules];
+  const edges = services.map((b) => ({ a: root, b }));
+  modules.forEach((b, i) => {
+    for (const j of [i, i + 1 + Math.floor(i / services.length)]) edges.push({ a: services[j % services.length], b });
+  });
+  const { w, h } = layout.plan(nodes, edges, root, 900, 580);
+  assert.equal(refine.mock.callCount(), 0);
+  assert.equal(edges.length, 152);
+  for (const n of nodes) assert.ok(layout.vacant(n, nodes, w, h, n), n.key);
+  for (const edge of edges) {
+    assert.equal(edge.path[0], edge.a);
+    assert.equal(edge.path.at(-1), edge.b);
+    for (const { a, b } of layout.fragments(edge)) {
+      for (const n of nodes) if (n !== edge.a && n !== edge.b) assert.equal(layout.pierces(a, b, n.box), false);
+    }
   }
 });

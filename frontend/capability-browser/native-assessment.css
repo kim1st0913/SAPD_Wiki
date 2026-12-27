@@ -259,7 +259,11 @@
 /* Management switch, project actions and template snapshots */
 #app #workbenchWorkspace .maturity-v26-home-grid[data-home-view=projects] > .maturity-v24-template-manager,
 #app #workbenchWorkspace .maturity-v26-home-grid[data-home-view=templates] > .maturity-v26-project-hub { display:none }
+#app #workbenchWorkspace .maturity-home-tools { display:flex; align-items:start; flex-wrap:wrap; gap:8px 16px; justify-content:space-between }
 #app #workbenchWorkspace .maturity-home-views { margin:1px }
+#app #workbenchWorkspace .maturity-storage { max-width:100%; font:500 13px/1.6 var(--r3font); color:var(--shell-secondary); overflow-wrap:anywhere }
+#app #workbenchWorkspace .maturity-storage summary { padding:8px 0; color:var(--shell-accent); cursor:pointer }
+#app #workbenchWorkspace .maturity-storage p { margin:0 0 6px }
 #app #workbenchWorkspace .maturity-report-modes { margin:10px 16px }
 #app #workbenchWorkspace .maturity-v26-home-grid table th:first-child { background:#e3f0fc; color:#215889 }
 #app #workbenchWorkspace .maturity-v26-home-grid tbody tr:hover td { background:#f4f9ff }
@@ -289,9 +293,7 @@
 #app #workbenchWorkspace .maturity-v1-modal-backdrop {
   background:#102d4933; -webkit-backdrop-filter:blur(5px); backdrop-filter:blur(5px);
 }
-#app #workbenchWorkspace .maturity-v1-modal {
-  background:white; border-radius:17px; box-shadow:0 20px 60px #142d5040;
-}
+#app #workbenchWorkspace .maturity-v1-modal { background:white; border-radius:17px; box-shadow:0 20px 60px #142d5040 }
 #app #workbenchWorkspace :is(.maturity-v1-panel-heading,.maturity-v1-modal > header,.maturity-v1-modal > footer) { background:linear-gradient(#fff,#fbfdff) }
 #app #workbenchWorkspace .maturity-v1-validation.is-valid {
   border:1px solid #c4e6d7; border-radius:10px; background:#ecf8f2; color:#116f50;
@@ -303,9 +305,7 @@
 #app #workbenchWorkspace [data-maturity-conflict] .maturity-v1-button { width:auto; height:auto; white-space:nowrap }
 
 /* The progress buttons navigate within the same directory. No default selection. */
-#app #workbenchWorkspace .maturity-v4-scoring-shell {
-  min-height:calc(100dvh - var(--topbar-height) - var(--page-header-height) - 60px);
-}
+#app #workbenchWorkspace .maturity-v4-scoring-shell { min-height:calc(100dvh - var(--topbar-height) - var(--page-header-height) - 60px) }
 #app #workbenchWorkspace .maturity-v4-score-directory {
   top:58px; margin:0; min-height:0;
   max-height:calc(100dvh - var(--topbar-height) - var(--page-header-height) - 60px);

@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
 const repoRoot = process.cwd();
-const tmpRoot = path.join(os.tmpdir(), `sapd-user-data-basket-api-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+const python = path.join(repoRoot, ".venv-local-mcp-web", "bin", "python");
+const tmpRoot = await mkdtemp(path.join(await realpath(os.tmpdir()), "sapd-user-data-basket-api-"));
+const fixtureEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONPATH: path.join(repoRoot, "src") };
+delete fixtureEnv.SAPD_MATURITY_WORKSPACE_DIR;
+delete fixtureEnv.SAPD_MATURITY_CANDIDATE_DIR;
 
 function fail(message, detail = undefined) {
   const suffix = detail === undefined ? "" : ` ${JSON.stringify(detail, null, 2)}`;
@@ -17,6 +21,7 @@ function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: repoRoot,
+      env: fixtureEnv,
       stdio: ["ignore", "pipe", "pipe"],
       ...options,
     });
@@ -44,16 +49,19 @@ async function sha256File(filePath) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-async function waitForState(statePath) {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
+async function waitForState(statePath, server, serverOutput) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && server.exitCode === null && server.signalCode === null) {
     try {
-      return JSON.parse(await readFile(statePath, "utf8"));
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      if (state.pid === server.pid) return state;
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // The peer can still be writing its own state.
     }
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  fail("runtime-state.json was not written");
+  const startup = await readFile(path.join(tmpRoot, "logs", "startup-check-result.json"), "utf8").catch(() => "");
+  fail("desktop smoke backend did not start", { exitCode: server.exitCode, output: serverOutput(), startup });
 }
 
 async function requestJson(url, options = {}) {
@@ -136,7 +144,7 @@ async function main() {
 
     const baseDb = path.join(baseDir, "sapd_wiki_base.sqlite3");
     const userDb = path.join(userDir, "sapd_wiki_user.sqlite3");
-    await run("python3", [
+    await run(python, [
       "-c",
       [
         "import sqlite3, sys",
@@ -151,8 +159,8 @@ async function main() {
       baseDb,
     ]);
     const contentAssetDb = path.join(baseDir, "sapd_content_assets.sqlite3");
-    await run("python3", ["-c", "import sqlite3, sys; conn=sqlite3.connect(sys.argv[1]); conn.close()", contentAssetDb]);
-    await run("python3", ["scripts/create_user_db.py", userDb]);
+    await run(python, ["-c", "import sqlite3, sys; conn=sqlite3.connect(sys.argv[1]); conn.close()", contentAssetDb]);
+    await run(python, ["scripts/create_user_db.py", userDb]);
 
     const preferredPort = 28_000 + Math.floor(Math.random() * 2_000);
     const baseDbSha256 = await sha256File(baseDb);
@@ -191,12 +199,16 @@ async function main() {
       preferred_port: preferredPort,
       fallback_ports: [preferredPort + 1, preferredPort + 2, preferredPort + 3],
       open_browser_on_start: false,
+      mcp_platform_integration: false,
+      import_dir: path.join(tmpRoot, "import"),
+      download_dir: path.join(tmpRoot, "export"),
     };
     await writeFile(path.join(baseDir, "base-manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
     await writeFile(path.join(tmpRoot, "config", "app-config.json"), JSON.stringify(config, null, 2), "utf8");
 
-    server = spawn("python3", ["scripts/run_local_server.py", "--bundle-root", tmpRoot, "--no-browser"], {
+    server = spawn(python, ["scripts/run_local_server.py", "--bundle-root", tmpRoot, "--no-browser"], {
       cwd: repoRoot,
+      env: fixtureEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let serverOutput = "";
@@ -207,7 +219,10 @@ async function main() {
       serverOutput += chunk.toString();
     });
 
-    const state = await waitForState(path.join(tmpRoot, "logs", "runtime-state.json"));
+    const state = await waitForState(path.join(tmpRoot, "logs", "runtime-state.json"), server, () => serverOutput);
+    if (state.import_directory !== config.import_dir || state.export_directory !== config.download_dir) {
+      fail("desktop smoke directories escaped the temporary fixture");
+    }
     const baseUrl = state.url.replace(/\/$/, "");
     const health = await waitForHealth(baseUrl, () => serverOutput);
     const token = health.json.auth?.session_token;

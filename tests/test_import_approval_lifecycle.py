@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -18,13 +20,13 @@ from sapd_wiki.exports import (
     export_capability_workbench, export_items, export_second_batch_summary, export_shared_lookups,
 )
 from sapd_wiki.import_lifecycle import (
-    ImportFinalizeError,
+    ImportFinalizeError, INTERMEDIATE_TABLES, restore_import_review,
     finalize_import,
     require_project_database_write_permission,
 )
 from sapd_wiki.paths import DEFAULT_DB_PATH
 from sapd_wiki.loader import ImportApprovalError, approve_import
-from sapd_wiki.import_review import keep_manual, prepare_review
+from sapd_wiki.import_review import digest, keep_manual, prepare_review
 from sapd_wiki.import_publication import validate_approved_job
 from sapd_wiki.source_files import register_source_file
 from sapd_wiki.staging import write_staging
@@ -805,6 +807,107 @@ class ImportReviewGuardTests(unittest.TestCase):
         self.assertEqual(item["title"], "人工裁定")
         self.assertEqual(json.loads(item["metadata_json"])["manual_protected"], 1)
         validate_approved_job(self.conn, "j2")
+
+    def historical_preview(self, job):
+        summary = json.loads(self.conn.execute("SELECT summary_json FROM import_jobs WHERE id=?", (job,)).fetchone()[0])
+        preview = summary["stage_summary"]["review_preview"]
+        preview["version"] = 1
+        preview["digest"] = digest({k: v for k, v in preview.items() if k != "digest"})
+        if "approval_summary" in summary:
+            approved = summary["approval_summary"]
+            approved["review_digest"] = preview["digest"]
+            for sid, decision in approved["keep_manual"].items():
+                note = {k: decision[k] for k in ("action", "reviewer", "reason")}
+                note["preview_digest"] = preview["digest"]
+                approved["keep_manual"][sid] = {**note, "decided_at": decision["decided_at"]}
+                self.conn.execute("""UPDATE review_decisions SET note=? WHERE import_job_id=?
+                                     AND staging_id=? AND decision='keep_manual'""", (json.dumps(note), job, sid))
+        self.conn.execute("UPDATE import_jobs SET summary_json=? WHERE id=?", (json.dumps(summary), job))
+        self.conn.commit()
+
+    def test_v1_approved_preservation_is_readable_but_pending_requires_new_preview(self):
+        self.stage("base")
+        approve_import(self.conn, "base")
+        self.conn.execute("UPDATE knowledge_items SET metadata_json=json_set(metadata_json,'$.manual_protected',1) WHERE code='S1'")
+        preview = self.stage("history")
+        keep_manual(self.conn, "history", staging_id=preview["issues"][0]["staging_id"],
+                    preview_digest=preview["digest"], reviewer="负责人", reason="保留原值")
+        approve_import(self.conn, "history")
+        self.historical_preview("history")
+        validate_approved_job(self.conn, "history")
+        finalize_import(self.root / "base.sqlite3", "history", apply=True, output_root=self.root / "archive")
+        validate_approved_job(self.conn, "history")
+        self.stage("pending")
+        self.historical_preview("pending")
+        before = self.formal()
+        with self.assertRaisesRegex(ImportApprovalError, "重新预览.*PREVIEW_DRIFT"):
+            approve_import(self.conn, "pending")
+        self.assertEqual(before, self.formal())
+        self.assertEqual(self.stage("pending")["version"], 2)
+
+    def test_v2_preservations_cannot_be_swapped_within_one_batch(self):
+        self.stage("base")
+        approve_import(self.conn, "base")
+        self.conn.execute("UPDATE knowledge_items SET metadata_json=json_set(metadata_json,'$.manual_protected',1)")
+        preview = self.stage("protected")
+        self.assertEqual(len(preview["issues"]), 2)
+        for issue in preview["issues"]:
+            keep_manual(self.conn, "protected", staging_id=issue["staging_id"],
+                        preview_digest=preview["digest"], reviewer="负责人", reason="保留原值")
+        first, second = self.conn.execute("SELECT id,note FROM review_decisions WHERE decision='keep_manual'").fetchall()
+        self.conn.executemany("UPDATE review_decisions SET note=? WHERE id=?",
+                              [(first["note"], second["id"]), (second["note"], first["id"])])
+        self.conn.commit()
+        before = self.formal()
+        with self.assertRaisesRegex(ImportApprovalError, "UNRESOLVED_DECISION"):
+            approve_import(self.conn, "protected")
+        self.assertEqual(before, self.formal())
+
+    def test_bound_recovery_cli_restores_order_only_into_new_copy_and_rejects_drift(self):
+        self.stage("base", relation=True)
+        approve_import(self.conn, "base")
+        self.conn.execute("UPDATE knowledge_items SET metadata_json=json_set(metadata_json,'$.manual_protected',1)")
+        preview = self.stage("recover", relation=True)
+        self.blocked("recover", "MANUAL_PROTECTED")
+        for issue in preview["issues"]:
+            keep_manual(self.conn, "recover", staging_id=issue["staging_id"],
+                        preview_digest=preview["digest"], reviewer="负责人", reason="保留复核结果")
+        approve_import(self.conn, "recover")
+
+        def rows(db):
+            return {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                    for table in (*INTERMEDIATE_TABLES, "import_jobs", "knowledge_items", "knowledge_relations", "source_references")}
+
+        before = rows(self.conn)
+        db = self.root / "base.sqlite3"
+        applied = finalize_import(db, "recover", apply=True, output_root=self.root / "archive")
+        manifest = Path(applied["recovery"]["manifest"])
+        copy = self.root.resolve() / "copy.sqlite3"
+        source_sha = file_hash(db)
+        result = subprocess.run([sys.executable, Path(__file__).resolve().parents[1] / "scripts/restore_import_review.py",
+                                 "recover", "--db", db, "--manifest", manifest, "--destination", copy],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["restored"], applied["deleted"])
+        with closing(connect(copy)) as restored:
+            self.assertEqual(rows(restored), before)
+            validate_approved_job(restored, "recover")
+        with self.assertRaisesRegex(ImportFinalizeError, "IMPORT_RECOVERY_PATH"):
+            restore_import_review(db, "recover", manifest_path=manifest, destination=copy)
+        self.assertEqual(file_hash(db), source_sha)
+        target = copy.with_name("blocked.sqlite3")
+        details = manifest.parent / "review_decisions.json"
+        original = details.read_bytes()
+        details.write_bytes(original + b" ")
+        with self.assertRaisesRegex(ImportFinalizeError, "IMPORT_RECOVERY_MISMATCH"):
+            restore_import_review(db, "recover", manifest_path=manifest, destination=target)
+        self.assertFalse(target.exists())
+        details.write_bytes(original)
+        self.conn.execute("UPDATE source_files SET file_hash='changed'")
+        self.conn.commit()
+        with self.assertRaisesRegex(ImportFinalizeError, "IMPORT_RECOVERY_DRIFT"):
+            restore_import_review(db, "recover", manifest_path=manifest, destination=target)
+        self.assertFalse(target.exists())
 
     def test_j3_j4_j5_blocking_error_missing_or_both_never_partially_approve(self):
         for name, level, missing, reason in (

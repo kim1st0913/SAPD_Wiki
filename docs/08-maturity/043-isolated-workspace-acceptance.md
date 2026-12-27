@@ -2,6 +2,12 @@
 
 本表按 2026-12-13 裁定的 D1—D5、A1—A8 和 U01—U40 编排。2026-12-21 在 a9f0df82 的 A 组隔离工作树完成定向检查。每行只列已取得的证据。全部场景仍需对照集成版本的独立网页、双服务及桌面回执，不能据此关闭 OI-202 或推定真实用户数据可迁移。
 
+## 0.5.0 第六批补验
+
+下表保留原始 0.4.3 证据。0.5.0 常规服务与临时 Mac 应用的入口见[保存与兼容规则](050-persistence.md)。本机工作区、浏览器旧记录与合成演练库分开核对。旧项目须使用原来的应用、浏览器和地址。切换端口导致旧记录不可见时，恢复原地址后再查，不能用空列表推断记录已删除。
+
+第六批在 [M-A-050-PLAN](../../task_plan.md) 下沿用 U01—U40。逐项回执保存在本机 `artifacts/050/batch6-20261227/acceptance/a/matrix.md`，按网页操作、服务端事务、间接检查和剩余分支分列。跨期比较、重试和归档见[集成记录](../07-governance/project-test-workflow-and-case-matrix.md)。临时应用通过不关闭 OI-202。
+
 ## 运行边界
 
 - [工作台约定 §64](../../frontend/design-handoff/implementation-specs/maturity-assessment-v2-1-complete-frontend-design-2026-07-12.md)覆盖建项、评分、文件、版本和报告。两套本地服务复用 [项目命令与存储](../../src/sapd_wiki/maturity_workspace.py) 和 [既有计分模块](../../src/sapd_wiki/maturity.py)。核对计分时以服务回执为准。

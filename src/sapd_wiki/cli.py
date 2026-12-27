@@ -1297,8 +1297,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Runtime user database path. Defaults to data/user/sapd_wiki_user.sqlite3.",
     )
     serve_cmd.add_argument(
+        "--maturity-mode", choices=("local", "compat"),
+        help="Persistent Web services default to local storage beside --user-db. Use compat for old browser projects.",
+    )
+    serve_cmd.add_argument(
         "--maturity-store-dir", type=Path, default=None,
-        help="Open a prepared local maturity store by absolute path. Omit to retain the existing storage profile.",
+        help="Use an existing verified local maturity workspace by absolute path. Never initializes this path.",
     )
     serve_cmd.add_argument(
         "--ephemeral-user-state",

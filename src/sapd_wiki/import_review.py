@@ -280,7 +280,7 @@ def _build_plan(
         if source["observed_sha256"] != job["file_hash"]:
             plan.issue("item", job["id"], "SOURCE_MISMATCH")
     preview = {
-        "version": 1, "revision": revision, "job_id": job["id"], "source": source,
+        "version": 2, "revision": revision, "job_id": job["id"], "source": source,
         "selected_sheets": sorted(sheets), "targets": targets,
         "stage_digest": digest([[_normalized(row) for row in plan.items + plan.relations], validations]),
         "issues": plan.issues.copy(), "superseded_decisions": superseded,
@@ -318,6 +318,27 @@ def decision_note(decision: dict) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def preservation_binding(preview: dict, sid: str) -> dict:
+    target = preview["targets"][sid]
+    return {
+        "preview_digest": preview["digest"], "staging_id": sid, "kind": target["kind"],
+        "target_id": target["id"], "target_digest": target["digest"], "action": target["action"],
+    }
+
+
+def valid_preservation(note: dict, preview: dict, issue: dict) -> bool:
+    if not all(isinstance(note.get(k), str) and note[k].strip() for k in ("reviewer", "reason")):
+        return False
+    if preview.get("version") == 1:  # Preserve already approved historical receipts.
+        return note.get("preview_digest") == preview.get("digest") and note.get("action") == issue["action"]
+    sid = issue["staging_id"]
+    if preview.get("version") != 2 or sid not in preview.get("targets", {}):
+        return False
+    binding = preservation_binding(preview, sid)
+    return (binding["kind"] == issue["kind"] and binding["action"] == issue["action"]
+            and all(note.get(k) == v for k, v in binding.items()))
+
+
 def checked_plan(conn: sqlite3.Connection, job: sqlite3.Row) -> ReviewPlan:
     summary = json.loads(job["summary_json"] or "{}")
     stage = summary.get("stage_summary", {})
@@ -335,7 +356,8 @@ def checked_plan(conn: sqlite3.Connection, job: sqlite3.Row) -> ReviewPlan:
             if canonical(expected.get("targets", {}).get(sid)) != canonical(plan.preview["targets"].get(sid))
         )
         plan.issue("item", job["id"], "PREVIEW_DRIFT", changed_targets=changed,
-                   expected=expected["digest"], actual=plan.preview["digest"])
+                   expected=expected["digest"], actual=plan.preview["digest"],
+                   preview_version=expected.get("version"), required_version=plan.preview["version"])
     declared = summary.get("source_file", {})
     if any(declared.get(k, v) != v for k, v in (
         ("id", job["source_file_id"]), ("file_hash", job["file_hash"]),
@@ -347,8 +369,8 @@ def checked_plan(conn: sqlite3.Connection, job: sqlite3.Row) -> ReviewPlan:
         sid = decision["staging_id"]
         note = decision_note(decision)
         if decision["decision"] == "keep_manual" and sid in protected and (
-            note.get("preview_digest") == plan.preview["digest"] and note.get("reviewer")
-            and note.get("reason") and protected[sid]["kind"] == decision["staging_type"]
+            sid not in plan.kept and protected[sid]["kind"] == decision["staging_type"]
+            and valid_preservation(note, plan.preview, protected[sid])
         ):
             plan.kept[sid] = {**note, "decided_at": decision["decided_at"]}
         elif (decision["decision"] == "needs_fix" and sid in protected
@@ -411,8 +433,8 @@ def keep_manual(
                       and i["code"] == "MANUAL_PROTECTED"), None)
         if not issue:
             raise ImportApprovalError("IMPORT_NOT_PROTECTED", "未找到对应的受保护目标")
-        note = canonical({"preview_digest": preview_digest, "reviewer": reviewer.strip(),
-                          "reason": reason.strip(), "action": issue["action"]})
+        note = canonical({**preservation_binding(plan.preview, staging_id),
+                          "reviewer": reviewer.strip(), "reason": reason.strip()})
         conn.execute(
             """INSERT INTO review_decisions(id,import_job_id,staging_type,staging_id,decision,note)
                VALUES (?,?,?,?,'keep_manual',?)""",

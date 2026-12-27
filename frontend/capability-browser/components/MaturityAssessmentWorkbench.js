@@ -466,13 +466,14 @@
     }
   }
 
-  function writeDashboardSummaryEntries(entries) {
+  function writeDashboardSummaryEntries(entries, keepOnFailure = false) {
     try {
       const storage = window.localStorage;
       if (!storage || typeof storage.setItem !== "function") return false;
       storage.setItem(DASHBOARD_SUMMARY_STORAGE_KEY, JSON.stringify(entries));
       return true;
     } catch {
+      if (keepOnFailure) return false;
       try {
         window.localStorage?.removeItem(DASHBOARD_SUMMARY_STORAGE_KEY);
       } catch {
@@ -497,6 +498,15 @@
     return writeDashboardSummaryEntries(entries);
   }
 
+  function refreshDashboardProgress(detail) {
+    const { id, completionRate } = dashboardSummaryEntry(detail);
+    const { entries } = readDashboardSummary();
+    const row = entries.find(item => item.id === id);
+    if (!row || row.completionRate === completionRate) return;
+    row.completionRate = completionRate;
+    writeDashboardSummaryEntries(entries, true);
+  }
+
   function removeDashboardSummary(projectId) {
     const normalized = text(projectId);
     if (!normalized) return false;
@@ -510,6 +520,8 @@
       .filter((detail) => detail?.project?.id && !detail.project.templateWorkspace && !isControlledDemoProject(detail))
       .map(dashboardSummaryEntry)
       .sort((left, right) => text(right.updatedAt).localeCompare(text(left.updatedAt), "zh-Hans-CN", { numeric: true }));
+    const current = readDashboardSummary();
+    if (current.available && JSON.stringify(entries) === JSON.stringify(current.entries)) return true;
     return writeDashboardSummaryEntries(entries);
   }
 
@@ -697,11 +709,11 @@
   // project's actual persisted representation, before hydration expands it.
   const localProjectVersions = new Map();
 
-  function projectStorageMatches(store, id, version = localProjectVersions.get(id)) {
+  function projectStorageMatches(store, id, version = localProjectVersions.get(id), reportFailure = true) {
     if (!localStoreReadAvailable) return false;
     if (list(store.deletedProjectIds).some((item) => text(item?.id || item) === id)
         || JSON.stringify(store.projects?.[id]) !== version) {
-      recordLocalStoreFailure({ stage: "write", kind: "project_changed" });
+      if (reportFailure) recordLocalStoreFailure({ stage: "write", kind: "project_changed" });
       return false;
     }
     return true;
@@ -1566,39 +1578,13 @@
     const currentControlledRevisions = new Map(Object.entries(workspace?.projectDetails || {})
       .filter(([id, detail]) => CONTROLLED_DEMO_PROJECT_IDS.has(id))
       .map(([id, detail]) => [id, text(detail?.project?.controlledDemoRevision)]));
-    const retainedDeletedMarkers = [];
     const deletedProjectIds = new Set();
-    list(localStore.deletedProjectIds).forEach((marker) => {
+    // A new controlled example supersedes only its own former deletion
+    // marker. Viewing the workspace must leave the browser original intact.
+    for (const marker of list(localStore.deletedProjectIds)) {
       const id = text(marker?.id || marker);
-      if (!id) return;
-      if (!CONTROLLED_DEMO_PROJECT_IDS.has(id)) {
-        retainedDeletedMarkers.push(marker);
-        deletedProjectIds.add(id);
-        return;
-      }
-      const markerRevision = text(marker?.controlledDemoRevision);
-      // Only an actually loaded controlled seed can establish a revision
-      // swap. Do not use the static revision map as a substitute here: when
-      // a seed is absent, a user's deletion marker must remain effective.
-      const currentRevision = currentControlledRevisions.get(id) || "";
-      // Markers created before V1.6 had no revision and are cleared only when
-      // the current controlled seed is available. New deletions carry the
-      // exact revision and remain effective for that seed only.
-      if (currentRevision && markerRevision && markerRevision === currentRevision) {
-        retainedDeletedMarkers.push(marker);
-        deletedProjectIds.add(id);
-      } else if (currentRevision && markerRevision && markerRevision !== currentRevision) {
-        // Retire only the old controlled-seed marker during the known revision swap.
-      } else if (currentRevision && !markerRevision) {
-        // Retire a legacy marker while replacing the known controlled seed.
-      } else {
-        retainedDeletedMarkers.push(marker);
-        deletedProjectIds.add(id);
-      }
-    });
-    if (JSON.stringify(retainedDeletedMarkers) !== JSON.stringify(list(localStore.deletedProjectIds))) {
-      localStore.deletedProjectIds = retainedDeletedMarkers;
-      writeStore(localStore);
+      const currentRevision = currentControlledRevisions.get(id);
+      if (id && (!currentRevision || text(marker?.controlledDemoRevision) === currentRevision)) deletedProjectIds.add(id);
     }
     const details = {};
     Object.entries(workspace?.projectDetails || {}).forEach(([id, detail]) => {
@@ -1765,6 +1751,7 @@
       const requestContext = {
         projectId: text(detail.project.id),
         reportId: text(detail.report?.id),
+        storedVersion: localProjectVersions.get(detail.project.id),
         artifactId: text(persistence.artifactId),
         inputHash: text(calculationRun.inputHash),
         resultHash: text(calculationRun.resultHash),
@@ -1782,6 +1769,7 @@
       const currentRun = detail.result?.calculationRun || {};
       if (
         model.details[requestContext.projectId] !== detail
+        || localProjectVersions.get(requestContext.projectId) !== requestContext.storedVersion
         || detail.reportNarrativeDirty
         || text(detail.report?.id) !== requestContext.reportId
         || text(currentPersistence.artifactId) !== requestContext.artifactId
@@ -1792,11 +1780,9 @@
       const report = unwrap(response);
       if (!reportExportReady(report) || !reportMatchesCurrentAssessment(detail, report)) {
         detail.report = detail.report?.id ? reportPersistenceReceipt(detail.report) : null;
-        persistDetail(detail);
         return;
       }
       detail.report = report;
-      persistDetail(detail);
     }));
   }
 
@@ -2710,6 +2696,36 @@
     `;
   }
 
+  function storageNotice() {
+    const local = persistentStore();
+    const rehearsal = !local && isolated();
+    let legacy = "";
+    if (local) {
+      try {
+        if (STORAGE_KEY in window.localStorage) legacy = "检测到旧版记录，旧项目未迁入";
+      } catch { legacy = "无法检查旧版存储"; }
+    }
+    const mode = local ? "本机工作区" : rehearsal ? "隔离演练" : "兼容模式 · 当前浏览器";
+    const desktop = model.workspace?.projectProfile === "delivery" && /Mac/.test(window.navigator?.platform || "");
+    const guidance = (local ? "项目、评分和报告保存在本机。" : "旧项目保存在当前浏览器，清除浏览器数据前请先备份。")
+      + (desktop ? `请先保存，在应用“系统设置”中${local ? "勾选" : "取消勾选"}“使用兼容模式查看旧项目”，再重新启动应用。`
+        : `请先保存并关闭页面，再以${local ? "兼容模式从原浏览器和原地址打开旧项目" : "本机工作区模式重新打开"}。`);
+    return `<details class="maturity-storage" data-maturity-storage>
+      <summary>${mode} · ${legacy || "保存方式"}</summary>
+      <p>${rehearsal ? "此处只保存演练项目，退出演练环境后请重新打开页面。" : guidance + "切换模式不会合并或删除项目。"}</p>
+      ${!rehearsal && (!local || legacy) ? `<p>迁入前请先下载旧版副本。核对来源后确认迁入独立的新工作区，原件保持不变。</p>
+        <button type="button" class="maturity-v1-button is-secondary" data-maturity-action="backup-browser">下载旧版副本</button>` : ""}
+    </details>`;
+  }
+
+  function backupBrowserRecord() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return showToast("当前地址未找到旧版记录，请在原浏览器和原地址操作。", "error");
+      downloadBlob(raw, "SAPD-成熟度-旧版副本.json", "application/json;charset=utf-8");
+    } catch { showToast("无法下载旧版副本，请检查此站点的存储和下载权限。", "error"); }
+  }
+
   function renderProjectList() {
     const projects = projectList();
     if (model.listStatus === "review") model.listStatus = "active";
@@ -2737,14 +2753,14 @@
       <section class="maturity-v1-page maturity-v1-list-page" aria-label="成熟度评估项目列表">
         ${renderFeedback()}
         <div class="maturity-v26-home-grid" data-home-view="${model.homeView}">
-          <nav class="maturity-home-views" aria-label="成熟度管理">
+          <div class="maturity-home-tools"><nav class="maturity-home-views" aria-label="成熟度管理">
             ${[["projects", "评估项目"], ["templates", "模板与导入"]].map(([id, label]) =>
               `<button type="button" class="${model.homeView === id ? "is-active" : ""}" aria-pressed="${model.homeView === id}" data-maturity-action="set-home-view" data-home-view="${id}">${label}</button>`
             ).join("")}
-          </nav>
+          </nav>${storageNotice()}</div>
           <section class="maturity-v26-project-hub" aria-label="评估项目管理">
         <header class="maturity-v24-home-heading maturity-v60-project-control-header">
-          <div class="maturity-v60-project-heading-copy"><h2>评估项目</h2>${persistentStore() ? `<small>本地保存</small>` : ""}</div>
+          <div class="maturity-v60-project-heading-copy"><h2>评估项目</h2></div>
           <div class="maturity-v1-filterbar maturity-v60-project-header-filters" aria-label="评估项目筛选">
             <label class="is-search"><span>项目 / 客户</span><input type="search" value="${escapeHtml(model.listSearch)}" placeholder="搜索项目、客户、负责人" autocomplete="off" data-maturity-list-search /></label>
             <label><span>模板</span><select data-maturity-list-filter="templateType">
@@ -3010,6 +3026,8 @@
     </div>${detail.reportDiagnostic ? `<p role="alert">${escapeHtml(detail.reportDiagnostic)}</p>` : ""}
     ${list(detail.reportPending).length ? "<p>正式报告待恢复，请在评估报告页核对并重试。</p>" : ""}
     ${comparison ? `<details><summary>与前次评估比较 · ${escapeHtml(comparison.label)}${comparison.difference == null ? "" : " · 当前指数变化 " + comparison.difference}</summary>
+       ${[["前次", comparison.previousScope], ["本次", comparison.currentScope]].map(([label, scope]) =>
+         scope ? `<p>${label}共 ${scope.total} 个评估点，适用 ${scope.applicable} 个，不适用 ${scope.notApplicable} 个。</p>` : "").join("")}
        <p>${escapeHtml(comparison.reason || "仅显示可核对的同口径差异。")}</p>
        ${list(comparison.rows).map((row) => `<p>${escapeHtml(row.name)} · ${row.eligible ? "当前指数变化 " + row.difference + "，前次目标 " + row.previousTarget + "，本次目标 " + row.target : escapeHtml(row.reason)}</p>`).join("")}</details>` : ""}
     </section>`;
@@ -8199,15 +8217,20 @@
     await Promise.all(candidates.map(async (detail) => {
       const projectId = text(detail.project.id);
       const calculationRevision = Number(detail.calculationRevision || 0);
+      const storedVersion = localProjectVersions.get(projectId);
       const requestIsCurrent = () => (
-        model.details[projectId] === detail
+        model.details[projectId] === detail && localProjectVersions.get(projectId) === storedVersion
         && calculationRevision === Number(detail.calculationRevision || 0)
       );
       try {
         const result = await requestMaturityCalculation(detail);
-        if (!requestIsCurrent()) return;
-        applyCalculatedResult(detail, result);
-        persistDetail(detail);
+        if (!requestIsCurrent() || (storedVersion && !projectStorageMatches(safeStore(), projectId, storedVersion, false))) return;
+        // Rebuild omitted results in memory. Only explicit edits save a
+        // browser project or change its last saved timestamp.
+        detail.result = result;
+        detail.resultStale = false;
+        detail.lastCalculatedAt = nowLabel();
+        if (storedVersion) refreshDashboardProgress(detail);
       } catch (error) {
         if (!requestIsCurrent()) return;
         detail.resultStale = true;
@@ -11737,6 +11760,7 @@
     }
     if (action === "dismiss-feedback") { model.toast = ""; model.toastRoute = ""; render(); return; }
     if (action === "retry-load") loadWorkspace({ force: true });
+    if (action === "backup-browser" && !detail && !model.createOpen) return backupBrowserRecord();
     if (action === "new-project" && !model.createOpen) openCreateWizard();
     if (action === "new-template") createStandaloneTemplateWorkspace();
     if (action === "request-project-delete") {

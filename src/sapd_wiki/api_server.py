@@ -22,7 +22,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import note_context
+from . import note_context, user_schema
 from .content_asset_service import (
     ASSET_HASH_PATTERN,
     ContentAssetError,
@@ -100,7 +100,7 @@ MAINTENANCE_SECTIONS = (
 
 DEFAULT_FRONTEND_PUBLIC_DATA_ROOT = (PROJECT_ROOT / "frontend" / "capability-browser" / "public" / "data").resolve()
 DEFAULT_FRONTEND_STATIC_DIR = (PROJECT_ROOT / "frontend" / "capability-browser").resolve()
-DEFAULT_USER_DB_PATH = (PROJECT_ROOT / "data" / "user" / "sapd_wiki_user.sqlite3").resolve()
+DEFAULT_USER_DB_PATH = PROJECT_ROOT / "data" / "user" / "sapd_wiki_user.sqlite3"
 DEFAULT_CONTENT_ASSET_DB_PATH = (
     PROJECT_ROOT / "data" / "database" / "sapd_content_assets.sqlite3"
 ).resolve()
@@ -137,7 +137,9 @@ _BATCH1_PROJECTION_CACHE: tuple[
 ] | None = None
 MATURITY_REPORT_ARTIFACT_SCHEMA = "sapd-maturity-report-artifact-v1"
 RUNTIME_LABEL = "stable"
-USER_SCHEMA_VERSION = "user_schema_0.3"
+USER_SCHEMA_VERSION = user_schema.CURRENT
+_USER_DB_IDENTITY: os.stat_result | None = None
+_USER_DB_INIT_LOCK = Lock()
 LOCAL_API_AUTH_HEADER = "X-SAPD-Session-Token"
 USER_SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -642,6 +644,7 @@ def configure_runtime_paths(
     runtime_label: str | None = None,
     ephemeral_user_state: bool = False,
     maturity_store_dir: str | Path | None = None,
+    user_db_identity: os.stat_result | None = None,
 ) -> None:
     global BASE_DB_PATH, CONTENT_QUERY_DB_PATH, CONTENT_ASSET_DB_PATH
     global USER_DB_PATH, DATA_PACKAGE_ROOT, USER_EXPORT_DIR, RUNTIME_LABEL
@@ -649,7 +652,9 @@ def configure_runtime_paths(
     global USER_STATE_EPHEMERAL, _EPHEMERAL_USER_DB_URI, _EPHEMERAL_USER_ARTIFACTS
     global _EPHEMERAL_PREVIOUS_EXPORT_DIR
     global _PROJECTION_IDENTITY_CACHE, _BATCH1_PROJECTION_CACHE
+    global _USER_DB_IDENTITY
     maturity_workspace.configure_store(maturity_store_dir)
+    _USER_DB_IDENTITY = user_db_identity
     leaving_ephemeral_export_dir = _EPHEMERAL_PREVIOUS_EXPORT_DIR
     close_ephemeral_user_state()
     USER_STATE_EPHEMERAL = bool(ephemeral_user_state)
@@ -685,7 +690,7 @@ def configure_runtime_paths(
         else None
     )
     if user_db and not USER_STATE_EPHEMERAL:
-        USER_DB_PATH = resolve_project_path(user_db).resolve()
+        USER_DB_PATH = resolve_project_path(user_db)
     if data_root:
         DATA_PACKAGE_ROOT = resolve_project_path(data_root).resolve()
     if import_dir:
@@ -2769,17 +2774,15 @@ def is_allowed_loopback_origin(value: str, port: int) -> bool:
 
 
 def _initialize_user_schema(connection: sqlite3.Connection) -> None:
-    connection.executescript(USER_SCHEMA_SQL)
-    connection.executescript(USER_SCHEMA_V03_SQL)
+    if connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        raise ValueError("已有用户库不能重新初始化，请先核对版本和备份。")
+    connection.executescript("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;" + USER_SCHEMA_SQL + USER_SCHEMA_V03_SQL)
     ensure_user_note_columns(connection)
     connection.execute(
         """
         INSERT INTO user_meta(key, value, updated_at)
         VALUES ('schema_version', ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(key) DO UPDATE SET
-          value = excluded.value,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE user_meta.value <> excluded.value
+        ON CONFLICT(key) DO NOTHING
         """,
         (USER_SCHEMA_VERSION,),
     )
@@ -2798,6 +2801,27 @@ def _initialize_user_schema(connection: sqlite3.Connection) -> None:
         """,
         (USER_SCHEMA_VERSION,),
     )
+
+
+def _require_current_user_schema(version: str) -> None:
+    if version != USER_SCHEMA_VERSION:
+        raise ValueError("此用户库需要升级，请先备份并按正式迁移流程确认升级，再重新启动。")
+
+
+def _inspect_web_user(path: Path) -> os.stat_result | None:
+    info = user_schema.check_user_file(path) if os.path.lexists(path) else None
+    if not info or not info.st_size:
+        if any(os.path.lexists(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")):
+            raise ValueError("用户库缺失或为空且仍有事务文件，请保留现场并核对备份。")
+        return None
+    _require_current_user_schema(user_schema.inspect_user_schema(path))
+    return info
+
+
+def _check_user_identity() -> None:
+    if (_USER_DB_IDENTITY is None or not os.path.lexists(USER_DB_PATH)
+            or not os.path.samestat(_USER_DB_IDENTITY, user_schema.check_user_file(USER_DB_PATH))):
+        raise ValueError("运行期间用户库已更换或丢失，请保留原件并重新启动。")
 
 
 def ensure_user_db() -> None:
@@ -2819,9 +2843,26 @@ def ensure_user_db() -> None:
                     raise
                 _EPHEMERAL_USER_DB_KEEPER = connection
         return
-    USER_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(USER_DB_PATH)) as connection, connection:
-        _initialize_user_schema(connection)
+    global _USER_DB_IDENTITY
+    with _USER_DB_INIT_LOCK:
+        if _USER_DB_IDENTITY is not None:
+            _check_user_identity()
+        info = _inspect_web_user(USER_DB_PATH)
+        if info is None:
+            if _USER_DB_IDENTITY is not None:
+                raise ValueError("已打开的用户库已变为空文件，请先核对备份。")
+            USER_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                USER_DB_PATH.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+            info = user_schema.check_user_file(USER_DB_PATH)
+            with closing(sqlite3.connect(USER_DB_PATH.as_uri() + "?mode=rw", uri=True)) as db, db:
+                if info.st_size:
+                    _require_current_user_schema(user_schema.inspect_connection(db))
+                else:
+                    _initialize_user_schema(db)
+        _USER_DB_IDENTITY = info
 
 
 def close_ephemeral_user_state() -> None:
@@ -2837,18 +2878,24 @@ def close_ephemeral_user_state() -> None:
 
 @contextmanager
 def user_db_connection():
-    ensure_user_db()
+    if USER_STATE_EPHEMERAL or _USER_DB_IDENTITY is None:
+        ensure_user_db()
+    else:
+        _check_user_identity()
     # Shared-cache in-memory SQLite reports SQLITE_LOCKED immediately on a
     # concurrent reader. Serialize just this isolated fixture, not disk stores.
     with _EPHEMERAL_USER_DB_LOCK if USER_STATE_EPHEMERAL else nullcontext():
         connection = (
             sqlite3.connect(_EPHEMERAL_USER_DB_URI, uri=True)
             if USER_STATE_EPHEMERAL
-            else sqlite3.connect(USER_DB_PATH)
+            else sqlite3.connect(USER_DB_PATH.as_uri() + "?mode=rw", uri=True)
         )
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
+            if not USER_STATE_EPHEMERAL:
+                _check_user_identity()
+                _require_current_user_schema(user_schema.inspect_connection(connection))
             with connection:
                 yield connection
         finally:
@@ -2863,10 +2910,11 @@ def runtime_health_payload(*, mcp_runtime_id: str | None = None) -> dict[str, An
     else:
         try:
             if user_ready:
-                with closing(sqlite3.connect(USER_DB_PATH)) as connection, connection:
-                    row = connection.execute("SELECT value FROM user_meta WHERE key='schema_version'").fetchone()
-                    schema_version = row[0] if row else None
-        except sqlite3.Error:
+                if _USER_DB_IDENTITY is not None:
+                    _check_user_identity()
+                schema_version = user_schema.inspect_user_schema(USER_DB_PATH, structure_only=True)
+                user_ready = schema_version == USER_SCHEMA_VERSION
+        except (ValueError, sqlite3.Error, OSError):
             user_ready = False
             schema_version = None
     return {
@@ -5265,7 +5313,8 @@ def reserved_preview_port_blockers(args: argparse.Namespace) -> list[str]:
     runtime_label = str(getattr(args, "runtime_label", "stable") or "stable").strip()
     if runtime_label != "stable":
         blockers.append("runtime_label must be stable")
-    if getattr(args, "maturity_store_dir", None) is not None:
+    if (getattr(args, "maturity_store_dir", None) is not None or getattr(args, "maturity_mode", None) == "local"
+            or os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip()):
         blockers.append("explicit maturity storage requires a separate listener")
     if bool(getattr(args, "ephemeral_user_state", False)):
         blockers.append("ephemeral user state is test-only")
@@ -5378,6 +5427,39 @@ def default_stable_web_mcp_runtime_root() -> Path:
     return DEFAULT_STABLE_MCP_RUNTIME_ROOT
 
 
+def web_maturity_store(args: argparse.Namespace) -> Path | None:
+    """Keep test services, the stable preview and chosen compatibility mode separate."""
+    mode = getattr(args, "maturity_mode", None)
+    selected = getattr(args, "maturity_store_dir", None)
+    rehearsal = maturity_workspace._test_selection()
+    if mode == "compat":
+        if selected is not None or rehearsal:
+            raise ValueError("兼容模式不能同时指定成熟度工作区。")
+        return None
+    if int(args.port) == RESERVED_STABLE_PREVIEW_PORT:
+        validate_reserved_preview_runtime(args)
+        return None
+    if rehearsal:
+        if mode or selected is not None:
+            raise ValueError("成熟度测试工作区不能与本地工作区混用。")
+        return None
+    if selected is not None:
+        # configure_runtime_paths only verifies explicit destinations.
+        return Path(selected)
+    if getattr(args, "ephemeral_user_state", False):
+        if mode == "local":
+            raise ValueError("临时服务使用本地工作区时，请明确指定已核验的独立目录。")
+        return None
+    user_db = resolve_project_path(getattr(args, "user_db", None) or DEFAULT_USER_DB_PATH)
+    if user_db.is_symlink() or user_db.is_dir():
+        raise ValueError("用户库须为独立文件，请核对用户库路径。")
+    # Sibling user databases are distinct profiles. Sharing a store across
+    # named profiles requires an explicit, verified --maturity-store-dir.
+    name = "maturity" if user_db.name == DEFAULT_USER_DB_PATH.name else (
+        "maturity-" + hashlib.sha256(os.fsencode(user_db.name)).hexdigest()[:24])
+    return maturity_workspace.prepare_default_store(user_db.parent / name)
+
+
 def serve(args: argparse.Namespace) -> None:
     validate_reserved_preview_runtime(args)
     if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
@@ -5399,11 +5481,13 @@ def serve(args: argparse.Namespace) -> None:
     if not is_loopback_host(str(args.host)):
         raise ValueError("SAPD Wiki Web and MCP control services must bind to a loopback host")
     static_dir = resolve_project_path(args.static_dir)
+    user_db = resolve_project_path(getattr(args, "user_db", None) or DEFAULT_USER_DB_PATH)
+    identity = None if getattr(args, "ephemeral_user_state", False) else _inspect_web_user(user_db)
     configure_runtime_paths(
         base_db=getattr(args, "base_db", None) or getattr(args, "db", None),
         content_query_db=getattr(args, "content_query_db", None),
         content_asset_db=getattr(args, "content_asset_db", None),
-        user_db=getattr(args, "user_db", None),
+        user_db=user_db,
         data_root=getattr(args, "data_root", None),
         export_dir=getattr(args, "export_dir", None),
         import_dir=getattr(args, "import_dir", None),
@@ -5411,8 +5495,19 @@ def serve(args: argparse.Namespace) -> None:
         app_version=getattr(args, "app_version", None),
         runtime_label=getattr(args, "runtime_label", None),
         ephemeral_user_state=bool(getattr(args, "ephemeral_user_state", False)),
-        maturity_store_dir=getattr(args, "maturity_store_dir", None),
+        maturity_store_dir=web_maturity_store(args),
+        user_db_identity=identity,
     )
+    global _USER_DB_IDENTITY
+    try:
+        _serve_configured(args, static_dir, agent_lab_enabled)
+    finally:
+        _USER_DB_IDENTITY = None
+        maturity_workspace.configure_store()
+        close_ephemeral_user_state()
+
+
+def _serve_configured(args: argparse.Namespace, static_dir: Path, agent_lab_enabled: bool) -> None:
     handler = lambda *handler_args, **kwargs: SapdWikiRequestHandler(*handler_args, directory=str(static_dir), **kwargs)
     server = LocalWebServer((args.host, args.port), handler)
     server.sapd_session_token = secrets.token_urlsafe(32)
@@ -5501,7 +5596,6 @@ def serve(args: argparse.Namespace) -> None:
         print("\nserver stopped")
     finally:
         server.sapd_mcp_supervisor.close()
-        close_ephemeral_user_state()
         server.server_close()
         for signal_number, previous_handler in previous_signal_handlers.items():
             signal.signal(signal_number, previous_handler)

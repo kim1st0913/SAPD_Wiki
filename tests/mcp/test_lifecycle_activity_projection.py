@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from sapd_wiki.local_mcp.base_query_service import SCOPE, BaseKnowledgeQueryService
+from sapd_wiki.local_mcp.dev_fixture import create_dev_formal_base
 from sapd_wiki.local_mcp.errors import CursorStaleError
 from sapd_wiki.local_mcp.lifecycle_activity_projection import (
     ACTIVITY_SOURCE_FIELD,
@@ -21,6 +22,11 @@ from sapd_wiki.local_mcp.models import RequestContext
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAL_DB = ROOT / "data" / "database" / "sapd_wiki.sqlite3"
+
+
+# The repaired 0.5.0 package has one physical item per numbered LC-AP activity.
+STAGE_COUNTS = {"AP-01": 5, "AP-02": 5, "AP-03": 5, "AP-04": 4,
+                "AP-05": 4, "AP-06": 5, "AP-07": 3, "AP-08": 5}
 
 
 class LifecycleActivityParserTests(unittest.TestCase):
@@ -64,13 +70,11 @@ class LifecycleActivityParserTests(unittest.TestCase):
         self.assertIn("numbering jumps", str(result.warning))
 
 
-@unittest.skipUnless(FORMAL_DB.is_file(), "formal read-only database is unavailable")
-class LifecycleActivityFormalCopyTests(unittest.TestCase):
+class ActivityChecks:
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="sapd-lifecycle-activity-")
         self.addCleanup(self.temporary.cleanup)
-        self.database = Path(self.temporary.name) / "sapd_wiki.sqlite3"
-        shutil.copy2(FORMAL_DB, self.database)
+        self.database = self.make_database(Path(self.temporary.name))
         self.service = BaseKnowledgeQueryService.create(
             base_database=self.database,
             cursor_key=b"lifecycle-activity-test-key-0000000000000000000000000001",
@@ -86,6 +90,7 @@ class LifecycleActivityFormalCopyTests(unittest.TestCase):
     def test_effective_counts_and_legacy_coverage_are_explicit(self) -> None:
         summaries = []
         connection = sqlite3.connect(self.database)
+        self.addCleanup(connection.close)
         connection.row_factory = sqlite3.Row
         source_rows = connection.execute(
             """
@@ -101,7 +106,17 @@ class LifecycleActivityFormalCopyTests(unittest.TestCase):
             )
             for row in source_rows
         }
-        connection.close()
+        self.assertEqual(len(source_rows), 8)
+        self.assertEqual(set(source_by_code), set(STAGE_COUNTS))
+        physical = {code: [] for code in STAGE_COUNTS}
+        for code, title in connection.execute("""
+            SELECT s.code, t.title FROM knowledge_items s
+            JOIN knowledge_relations r ON r.source_item_id=s.id
+            JOIN knowledge_items t ON t.id=r.target_item_id
+            WHERE s.type='lifecycle_process' AND s.code LIKE 'AP-%'
+              AND r.relation_type='has_main_activity' AND t.type='lifecycle_activity'
+        """):
+            physical[code].append(title)
         for code, source_fields in source_by_code.items():
             detail = self.service.get_knowledge_object(
                 code=code, request=self.request
@@ -110,17 +125,33 @@ class LifecycleActivityFormalCopyTests(unittest.TestCase):
                 detail["business_metadata"]["original_business_fields"],
                 source_fields,
             )
-            summaries.append(
-                detail["business_metadata"]["lifecycle_activity_projection"]
-            )
+            summary = detail["business_metadata"]["lifecycle_activity_projection"]
+            summaries.append(summary)
+            with self.subTest(stage=code):
+                self.assertTrue(summary["projection_available"])
+                self.assertEqual(summary["effective_activity_count"], STAGE_COUNTS[code])
+                self.assertEqual(summary["legacy_physical_activity_count"], self.physical_counts[code])
+                self.assertEqual(summary["legacy_reference_fragment_count"],
+                                 self.physical_counts[code] - STAGE_COUNTS[code])
+                self.assertEqual(len(physical[code]), self.physical_counts[code])
+                self.assertEqual(summary["legacy_ambiguous_activity_count"], 0)
+                expected = source_fields[ACTIVITY_SOURCE_FIELD].splitlines()
+                self.assertEqual(detail["business_metadata"]["main_activities"], expected)
+                self.assertCountEqual(physical[code], self.expected_titles(expected))
+                related = self.service.get_related_knowledge(
+                    code=code, direction="outgoing", relation_types=["has_main_activity"],
+                    object_types=["lifecycle_activity"], limit=60, request=self.request,
+                ).to_dict()["data"]
+                self.assertEqual(related["total_count"], STAGE_COUNTS[code])
+                self.assertEqual([item["related_object"]["name"] for item in related["items"]], expected)
         self.assertEqual(
             sum(item["effective_activity_count"] for item in summaries), 36
         )
         self.assertEqual(
-            sum(item["legacy_physical_activity_count"] for item in summaries), 43
+            sum(item["legacy_physical_activity_count"] for item in summaries), self.physical_total
         )
         self.assertEqual(
-            sum(item["legacy_reference_fragment_count"] for item in summaries), 7
+            sum(item["legacy_reference_fragment_count"] for item in summaries), self.fragment_total
         )
         self.assertEqual(
             sum(item["legacy_uncovered_activity_count"] for item in summaries), 0
@@ -129,6 +160,105 @@ class LifecycleActivityFormalCopyTests(unittest.TestCase):
             {item["projection_version"] for item in summaries},
             {ACTIVITY_PROJECTION_VERSION},
         )
+
+    def test_invalid_source_retains_physical_rows_and_warning(self) -> None:
+        self.service.close()
+        connection = sqlite3.connect(self.database)
+        try:
+            row = connection.execute(
+                "SELECT metadata_json FROM knowledge_items WHERE type='lifecycle_process' AND code='AP-01'"
+            ).fetchone()
+            metadata = json.loads(row[0])
+            metadata.setdefault("original_business_fields", {})[
+                ACTIVITY_SOURCE_FIELD
+            ] = "1）第一项\n3）跳过第二项"
+            connection.execute(
+                "UPDATE knowledge_items SET metadata_json=? WHERE type='lifecycle_process' AND code='AP-01'",
+                (json.dumps(metadata, ensure_ascii=False),),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.service = BaseKnowledgeQueryService.create(
+            base_database=self.database,
+            cursor_key=b"lifecycle-activity-test-key-0000000000000000000000000001",
+        )
+        self.addCleanup(self.service.close)
+        response = self.service.get_related_knowledge(
+            code="AP-01",
+            direction="outgoing",
+            relation_types=["has_main_activity"],
+            object_types=["lifecycle_activity"],
+            limit=60,
+            request=self.request,
+        ).to_dict()
+        self.assertEqual(response["data"]["total_count"], self.physical_counts["AP-01"])
+        self.assertTrue(
+            all(
+                item["related_object"]["canonical_ref"].startswith(
+                    "base:lifecycle_activity:"
+                )
+                for item in response["data"]["items"]
+            )
+        )
+        self.assertTrue(any("numbering jumps" in warning for warning in response["warnings"]))
+
+
+class LifecycleActivityLegacyTests(ActivityChecks, unittest.TestCase):
+    """Reproduce the former semicolon splitter without relying on a retired package."""
+
+    physical_counts = {"AP-01": 8, "AP-02": 6, "AP-03": 5, "AP-04": 4,
+                       "AP-05": 4, "AP-06": 8, "AP-07": 3, "AP-08": 5}
+    physical_total, fragment_total = 43, 7
+
+    def expected_titles(self, source):
+        return [part for line in source for part in line.split("；")]
+
+    def make_database(self, root):
+        path = create_dev_formal_base(root.resolve())
+        connection = sqlite3.connect(path)
+        try:
+            for stage, count in STAGE_COUNTS.items():
+                lines = [f"{n}）合成活动 {stage}-{n}" for n in range(1, count + 1)]
+                extra = self.physical_counts[stage] - count
+                if extra:
+                    lines[-1] += "；".join(f"[{stage} 引用 {n}]" for n in range(extra + 1))
+                fields = {ACTIVITY_SOURCE_FIELD: "\n".join(lines)}
+                metadata = {"lifecycle_type": "application_security_development",
+                            "original_business_fields": fields, "main_activities": self.expected_titles(lines)}
+                connection.execute("""
+                    INSERT INTO knowledge_items(id, type, code, title, status, metadata_json,
+                        stable_ref, created_at, updated_at)
+                    VALUES(?, 'lifecycle_process', ?, ?, 'active', ?, ?, 'now', 'now')
+                """, (stage, stage, stage, json.dumps(metadata), f"base:lifecycle_process:{stage}"))
+                for number, title in enumerate(self.expected_titles(lines), 1):
+                    key = f"{stage}-{number}"
+                    connection.execute("""
+                        INSERT INTO knowledge_items(id, type, title, status, stable_ref, created_at, updated_at)
+                        VALUES(?, 'lifecycle_activity', ?, 'active', ?, 'now', 'now')
+                    """, (key, title, f"base:lifecycle_activity:{key}"))
+                    connection.execute("""
+                        INSERT INTO knowledge_relations(id, source_item_id, target_item_id, relation_type,
+                            confidence, stable_ref, created_at, updated_at)
+                        VALUES(?, ?, ?, 'has_main_activity', 'exact', ?, 'now', 'now')
+                    """, (key, stage, key, f"base_relation:has_main_activity:{key}"))
+            connection.commit()
+        finally:
+            connection.close()
+        return path
+
+
+class LifecycleActivityFormalCopyTests(ActivityChecks, unittest.TestCase):
+    physical_counts = STAGE_COUNTS
+    physical_total, fragment_total = 36, 0
+
+    def make_database(self, root):
+        if not FORMAL_DB.is_file():
+            self.skipTest("formal read-only database is unavailable")
+        return Path(shutil.copyfile(FORMAL_DB, root / "sapd_wiki.sqlite3"))
+
+    def expected_titles(self, source):
+        return source
 
     def test_search_and_related_use_effective_activities(self) -> None:
         search = self.service.search_knowledge(
@@ -271,48 +401,6 @@ class LifecycleActivityFormalCopyTests(unittest.TestCase):
                 for item in relation_evidence
             )
         )
-
-    def test_invalid_source_retains_physical_rows_and_warning(self) -> None:
-        self.service.close()
-        connection = sqlite3.connect(self.database)
-        try:
-            row = connection.execute(
-                "SELECT metadata_json FROM knowledge_items WHERE type='lifecycle_process' AND code='AP-01'"
-            ).fetchone()
-            metadata = json.loads(row[0])
-            metadata.setdefault("original_business_fields", {})[
-                ACTIVITY_SOURCE_FIELD
-            ] = "1）第一项\n3）跳过第二项"
-            connection.execute(
-                "UPDATE knowledge_items SET metadata_json=? WHERE type='lifecycle_process' AND code='AP-01'",
-                (json.dumps(metadata, ensure_ascii=False),),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-        self.service = BaseKnowledgeQueryService.create(
-            base_database=self.database,
-            cursor_key=b"lifecycle-activity-test-key-0000000000000000000000000001",
-        )
-        self.addCleanup(self.service.close)
-        response = self.service.get_related_knowledge(
-            code="AP-01",
-            direction="outgoing",
-            relation_types=["has_main_activity"],
-            object_types=["lifecycle_activity"],
-            limit=60,
-            request=self.request,
-        ).to_dict()
-        self.assertEqual(response["data"]["total_count"], 8)
-        self.assertTrue(
-            all(
-                item["related_object"]["canonical_ref"].startswith(
-                    "base:lifecycle_activity:"
-                )
-                for item in response["data"]["items"]
-            )
-        )
-        self.assertTrue(any("numbering jumps" in warning for warning in response["warnings"]))
 
 
 if __name__ == "__main__":

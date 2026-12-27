@@ -9,7 +9,7 @@ const componentPath = "frontend/capability-browser/components/MaturityAssessment
 const component = readFileSync(componentPath, "utf8");
 const source = readFileSync("scripts/audit_maturity_p2_regressions.mjs", "utf8");
 const harness = source.slice(source.indexOf("function maturityHarness("), source.indexOf("function deferred("))
-  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
+  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, storageNotice, renderLifecycle, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
 const setup = new Function("assert", "component", "componentPath", "vm", harness + "\nreturn maturityHarness();");
 const h = setup(assert, component, componentPath, vm);
 const workspaceId = "b".repeat(32);
@@ -52,6 +52,142 @@ h.model.workspace.workspaceId = "corrupt";
 assert.throws(() => h.hydrateWorkspace(h.model.workspace), /工作区/);
 assert.equal(h.storageWriteCount(), 1);
 console.log("local_sqlite UI identity, position, Dashboard, report and score exports passed");
+
+// Checking the storage profile may reveal the existence of the old key.
+// Reading or exporting the original requires an explicit user action.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const key = "sapd-wiki-maturity-controlled-demo-v2.1";
+  const original = '{ "version":"2.1", "projects":{}, "note":"旧版原文" }';
+  ui.storage.set(key, original);
+  ui.window.localStorage[key] = original;
+  ui.model.workspace = { workspaceId, persistence: "local_sqlite", storageVersion: 2 };
+  const notice = ui.storageNotice();
+  assert.match(notice, /本机工作区/);
+  assert.match(notice, /旧项目未迁入/);
+  assert.doesNotMatch(notice, /bbbbbbbb|--maturity|app-config|旧版原文/);
+  assert.deepEqual(ui.storageReadKeys, []);
+  let href;
+  ui.document.createElement = () => ({ click() { href = this.href; }, remove() {} });
+  ui.document.body = { appendChild() {} };
+  ui.handleClick({ target: { closest: selector => selector === "[data-maturity-action]"
+    ? { dataset: { maturityAction: "backup-browser" } } : null } });
+  assert.equal(await (await fetch(href)).text(), original);
+  ui.runTimers();
+  assert.deepEqual(ui.storageReadKeys, [key]);
+  assert.equal(ui.storageWriteCount(), 0);
+  assert.equal(ui.storage.get(key), original);
+  ui.model.workspace.projectProfile = "delivery";
+  ui.window.navigator = { platform: "MacIntel" };
+  assert.match(ui.storageNotice(), /系统设置.*勾选.*兼容模式/);
+  ui.model.workspace.persistence = "browser_local_only";
+  assert.match(ui.storageNotice(), /兼容模式 · 当前浏览器/);
+  assert.match(ui.storageNotice(), /取消勾选/);
+  ui.model.workspace.persistence = "isolated_sqlite";
+  assert.match(ui.storageNotice(), /隔离演练/);
+  assert.doesNotMatch(ui.storageNotice(), /下载旧版副本/);
+  console.log("storage modes, explicit original backup, no implicit read or write passed");
+}
+
+// Compatibility hydration is a view. Keep the original byte-for-byte until a
+// user edit, including when a calculated result arrives after that edit.
+{
+  const key = "sapd-wiki-maturity-controlled-demo-v2.1";
+  const record = {
+    project: { id: "old", name: "旧项目", status: "scoring", templateType: "base", templateSnapshotId: "old-base" },
+    scoreEntries: [{ scoreItemId: "point", isApplicable: true, note: "原值", elements: {} }],
+    lastSavedAt: "旧时间", result: null, resultStale: true,
+  };
+  const original = JSON.stringify({ version: "2.1", projects: { old: record }, deletedProjectIds: ["demo-project-001"] }, null, 2);
+  const workspace = { persistence: "browser_local_only", template: { type: "base", snapshotId: "old-base",
+    scoreItems: [{ id: "point" }] }, projectDetails: { "demo-project-001": {
+      project: { id: "demo-project-001", status: "scoring", controlledDemoRevision: "refreshed" }, scoreEntries: [] } } };
+  const reopen = raw => {
+    const ui = setup(assert, component, componentPath, vm);
+    ui.storage.set(key, raw);
+    ui.model.workspace = structuredClone(workspace);
+    ui.hydrateWorkspace(ui.model.workspace);
+    ui.window.sapdDataClient = { calculateMaturityAssessment: () => ({ data: { ok: true, marker: "试算", summary: { completionRate: 60 } } }) };
+    return ui;
+  };
+  const cache = "sapd-wiki-maturity-dashboard-summary-v1";
+  for (let pass = 0; pass < 2; ++pass) {
+    const ui = reopen(original);
+    const other = { id: "other", name: "独立项目", completionRate: 25 };
+    ui.storage.set(cache, JSON.stringify([...JSON.parse(ui.storage.get(cache)), other]));
+    await ui.refreshHydratedAssessments();
+    assert.equal(ui.dashboardSnapshot().projects[0].completionRate, 60);
+    assert.deepEqual(JSON.parse(ui.storage.get(cache))[1], other);
+    const count = ui.storageWriteCount(cache);
+    ui.model.details.old.resultStale = true;
+    await ui.refreshHydratedAssessments();
+    assert.equal(ui.storageWriteCount(cache), count);
+    await ui.restorePersistedReports();
+    assert.equal(ui.model.details.old.result.marker, "试算");
+    assert.equal(ui.model.details.old.lastSavedAt, "旧时间");
+    ui.unmount();
+    assert.equal(ui.storage.get(key), original);
+    assert.equal(ui.storageWriteCount(key), 0);
+  }
+  const ui = reopen(original);
+  let resolve;
+  ui.window.sapdDataClient.calculateMaturityAssessment = () => new Promise(done => { resolve = done; });
+  const pending = ui.refreshHydratedAssessments();
+  const detail = ui.model.details.old;
+  ui.updateScoreEntry(detail, "point", { note: "主动修改", elements: { organization: "L2" } });
+  resolve({ data: { ok: true, marker: "过期" } });
+  await pending;
+  assert.notEqual(detail.result?.marker, "过期");
+  assert.equal(detail.resultStale, true);
+  assert.equal(ui.storageWriteCount(key), 1);
+  const changed = ui.storage.get(key);
+  assert.notEqual(changed, original);
+  const reopened = reopen(changed);
+  await reopened.refreshHydratedAssessments();
+  assert.equal(reopened.model.details.old.scoreEntries[0].note, "主动修改");
+  assert.equal(reopened.model.details.old.scoreEntries[0].elements.organization, "L2");
+  assert.equal(reopened.storage.get(key), changed);
+  assert.equal(reopened.storageWriteCount(key), 0);
+  const stale = reopen(original);
+  stale.window.sapdDataClient.calculateMaturityAssessment = () => new Promise(done => { resolve = done; });
+  const inflight = stale.refreshHydratedAssessments();
+  stale.storage.set(key, changed);
+  const nextCache = JSON.stringify([{ id: "old", completionRate: 90 }]);
+  stale.storage.set(cache, nextCache);
+  resolve({ data: { ok: true, summary: { completionRate: 15 } } });
+  await inflight;
+  assert.equal(stale.model.details.old.result, null);
+  assert.equal(stale.storage.get(cache), nextCache);
+  assert.equal(stale.storage.get(key), changed);
+  console.log("compatibility view retains byte-identical records, explicit edits survive, stale calculations ignored");
+}
+
+// A locked report restored from a receipt lives in memory only.
+{
+  const fixtures = source.slice(source.indexOf("function assessmentDetail("), source.indexOf("function editableAssessment("));
+  const { assessmentDetail, fullReport } = new Function(fixtures + "return { assessmentDetail, fullReport };")();
+  const ui = setup(assert, component, componentPath, vm);
+  const locked = assessmentDetail("locked");
+  const report = fullReport("formal", locked);
+  ui.model.details = { locked };
+  ui.window.sapdDataClient = { getMaturityReportArtifact: () => ({ data: report }) };
+  await ui.restorePersistedReports();
+  assert.equal(locked.report.html, report.html);
+  assert.equal(ui.storageWriteCount(), 0);
+}
+
+// Equal applicable counts do not imply equal original assessment scopes.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  ui.model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId };
+  const comparison = { label: "部分可比", difference: null, rows: [],
+    previousScope: { total: 171, applicable: 171, notApplicable: 0 },
+    currentScope: { total: 185, applicable: 171, notApplicable: 14 } };
+  const panel = ui.renderLifecycle({ project: { ...project, status: "completed" }, comparison });
+  assert.match(panel, /前次共 171 个评估点，适用 171 个，不适用 0 个/);
+  assert.match(panel, /本次共 185 个评估点，适用 171 个，不适用 14 个/);
+  assert.doesNotMatch(panel, /当前指数变化/);
+}
 
 // Uncertain receipt state cannot cross a workspace switch or new wizard.
 {

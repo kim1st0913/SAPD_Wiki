@@ -15,9 +15,15 @@ class DefaultMaturityProfileTests(unittest.TestCase):
             self.skipTest("requires a packaged capability-workbench fixture")
         for packaged, runtime, profile in [(False, "web", "development"), (True, "bundle", "delivery")]:
             api = bundle.projection_api if packaged else api_server
-            with self.subTest(profile=profile), patch.dict(os.environ, SAPD_MATURITY_WORKSPACE_DIR=""), \
-                    patch.object(api, "RUNTIME_LABEL", runtime), patch.object(api, "DATA_PACKAGE_ROOT", packages), \
-                    patch.object(api, "_DATA_PACKAGE_CACHE", {}), listener(packaged) as (server, token):
+            with (
+                self.subTest(profile=profile),
+                patch.dict(os.environ, SAPD_MATURITY_WORKSPACE_DIR="", SAPD_MATURITY_CANDIDATE_DIR=""),
+                patch.object(api.maturity_workspace, "_store_selection", None),
+                patch.object(api, "RUNTIME_LABEL", runtime),
+                patch.object(api, "DATA_PACKAGE_ROOT", packages),
+                patch.object(api, "_DATA_PACKAGE_CACHE", {}),
+                listener(packaged) as (server, token),
+            ):
                 status, raw, _ = request(server, "/api/v1/maturity/workspace", token)
                 self.assertEqual(status, 200)
                 workspace = json.loads(raw)["data"]

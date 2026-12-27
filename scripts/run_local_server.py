@@ -20,6 +20,7 @@ import re
 import signal
 import secrets
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -31,7 +32,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qs, unquote, urlparse
 
-from check_bundle_runtime import check_bundle, is_loopback_host, load_json, safe_bundle_child, sha256_file
+from check_bundle_runtime import (check_bundle, inspect_desktop_tables, inspect_desktop_user, is_loopback_host,
+                                  load_json, safe_bundle_child, sha256_file)
 from export_diagnostics import export_diagnostics
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -83,6 +85,8 @@ def load_projection_api_module() -> Any | None:
     return None
 
 
+from sapd_wiki.user_schema import CURRENT, check_user_file, inspect_connection
+
 projection_api = load_projection_api_module()
 note_context = getattr(projection_api, "note_context", None)
 
@@ -92,31 +96,11 @@ AUTH_HEADER = "X-SAPD-Session-Token"
 ELECTRON_BOOTSTRAP_CONTRACT = "sapd-electron-bootstrap-v1"
 ELECTRON_BOOTSTRAP_MAX_BYTES = 1024
 NATIVE_CONFIRMATION_CAPABILITY_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
-USER_SCHEMA_VERSION = "user_schema_0.3"
 BASE_ITEM_TABLE_CANDIDATES = [
     "knowledge_items",
     "knowledge_item",
     "capabilities",
     "items",
-]
-
-USER_NOTE_COLUMNS = {
-    "status": "TEXT NOT NULL DEFAULT 'todo'",
-    "page_route": "TEXT",
-    "page_title": "TEXT",
-    "anchor_type": "TEXT NOT NULL DEFAULT 'object'",
-    "object_type": "TEXT",
-    "object_title": "TEXT",
-    "tags_json": "TEXT",
-}
-
-USER_NOTE_INDEX_SQL = [
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_page_route_updated ON user_notes(page_route, updated_at DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_target_ref ON user_notes(target_ref)",
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_page_target ON user_notes(page_route, target_ref)",
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_anchor_type ON user_notes(anchor_type)",
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_object_type ON user_notes(object_type)",
-    "CREATE INDEX IF NOT EXISTS idx_user_notes_status ON user_notes(status)",
 ]
 
 USER_NOTE_SELECT_COLUMNS = """
@@ -160,8 +144,8 @@ FORBIDDEN_EXPORT_FIELDS = {
     "generated_at",
 }
 
-USER_WORKSPACE_TABLES = [
-    """
+USER_WORKSPACE_TABLES = {
+    "user_workspaces": """
     CREATE TABLE IF NOT EXISTS user_workspaces (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -171,7 +155,7 @@ USER_WORKSPACE_TABLES = [
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
-    """
+    "user_workspace_items": """
     CREATE TABLE IF NOT EXISTS user_workspace_items (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -185,10 +169,10 @@ USER_WORKSPACE_TABLES = [
         FOREIGN KEY(workspace_id) REFERENCES user_workspaces(id) ON DELETE CASCADE
     )
     """,
-]
+}
 
-USER_DATA_BASKET_TABLES = [
-    """
+USER_DATA_BASKET_TABLES = {
+    "user_data_baskets": """
     CREATE TABLE IF NOT EXISTS user_data_baskets (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -198,7 +182,7 @@ USER_DATA_BASKET_TABLES = [
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
-    """
+    "user_data_basket_items": """
     CREATE TABLE IF NOT EXISTS user_data_basket_items (
         id TEXT PRIMARY KEY,
         basket_id TEXT NOT NULL,
@@ -212,10 +196,10 @@ USER_DATA_BASKET_TABLES = [
         FOREIGN KEY(basket_id) REFERENCES user_data_baskets(id) ON DELETE CASCADE
     )
     """,
-]
+}
 
-USER_EXPORT_TABLES = [
-    """
+USER_EXPORT_TABLES = {
+    "user_export_profiles": """
     CREATE TABLE IF NOT EXISTS user_export_profiles (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -225,7 +209,7 @@ USER_EXPORT_TABLES = [
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
-    """
+    "user_export_jobs": """
     CREATE TABLE IF NOT EXISTS user_export_jobs (
         id TEXT PRIMARY KEY,
         profile_id TEXT,
@@ -238,7 +222,7 @@ USER_EXPORT_TABLES = [
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
-]
+}
 
 USER_DATA_BASKET_SELECT_COLUMNS = """
 id, name, description, status, created_at, updated_at
@@ -457,11 +441,11 @@ class BundleRuntime:
                 "sapd_content_assets.sqlite3",
             )
         self.user_db = safe_bundle_child(self.root / "data" / "user", user_file, "sapd_wiki_user.sqlite3")
-        self.ensure_user_note_columns()
-        self.ensure_user_workspace_tables()
-        self.ensure_user_data_basket_tables()
-        self.ensure_user_export_tables()
-        self.ensure_user_schema_version()
+        if self.user_db != self.root / "data/user" / user_file:
+            raise ValueError("用户库路径不允许链接。")
+        self._user_identity = check_user_file(self.user_db)
+        inspect_desktop_user(self.user_db, structure_only=True)
+        self._check_user_identity()
         self.import_dir.mkdir(parents=True, exist_ok=True)
         for category in ("maturity-templates", "maturity-scores"):
             (self.import_dir / category).mkdir(parents=True, exist_ok=True)
@@ -485,6 +469,8 @@ class BundleRuntime:
         candidate = Path(raw_value).expanduser()
         if not candidate.is_absolute():
             candidate = self.root / candidate
+        if candidate.resolve() != candidate.absolute():
+            raise ValueError("下载目录不能包含链接或上级路径。")
         return candidate.resolve()
 
     def export_category_dir(self, category: str) -> Path:
@@ -515,102 +501,40 @@ class BundleRuntime:
             "can_skip": False,
         }
 
-    def ensure_user_schema_version(self) -> None:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        with closing(sqlite3.connect(user_uri, uri=True)) as connection, connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS user_schema_migrations (
-                    version TEXT PRIMARY KEY,
-                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO user_meta(key, value, updated_at)
-                VALUES ('schema_version', ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (USER_SCHEMA_VERSION,),
-            )
-            connection.execute(
-                """
-                INSERT INTO user_schema_migrations(version)
-                VALUES (?)
-                ON CONFLICT(version) DO NOTHING
-                """,
-                (USER_SCHEMA_VERSION,),
-            )
-
-    def ensure_user_note_columns(self) -> None:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        with closing(sqlite3.connect(user_uri, uri=True)) as connection, connection:
-            rows = connection.execute("PRAGMA table_info(user_notes)").fetchall()
-            existing = {row[1] for row in rows}
-            for column, definition in USER_NOTE_COLUMNS.items():
-                if column not in existing:
-                    connection.execute(f"ALTER TABLE user_notes ADD COLUMN {column} {definition}")
-            for statement in USER_NOTE_INDEX_SQL:
-                connection.execute(statement)
-
-    def ensure_user_data_basket_tables(self) -> None:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        with closing(sqlite3.connect(user_uri, uri=True)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            for statement in USER_DATA_BASKET_TABLES:
-                connection.execute(statement)
-
-    def ensure_user_workspace_tables(self) -> None:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        with closing(sqlite3.connect(user_uri, uri=True)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            for statement in USER_WORKSPACE_TABLES:
-                connection.execute(statement)
-
-    def ensure_user_export_tables(self) -> None:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        with closing(sqlite3.connect(user_uri, uri=True)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            for statement in USER_EXPORT_TABLES:
-                connection.execute(statement)
+    def _check_user_identity(self) -> None:
+        if (self.user_db.resolve() != self.user_db or not os.path.lexists(self.user_db)
+                or not os.path.samestat(self._user_identity, check_user_file(self.user_db))):
+            raise ValueError("运行期间用户库已更换或丢失，请保留原件并重新启动。")
 
     @contextmanager
-    def open_connection(self) -> Iterator[sqlite3.Connection]:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        base_uri = self.base_db.resolve().as_uri() + "?mode=ro&immutable=1"
-        connection = sqlite3.connect(user_uri, uri=True)
-        try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys = ON")
+    def open_connection(self, *, create_tables: dict[str, str] | None = None) -> Iterator[sqlite3.Connection]:
+        with self.open_user_connection() as connection:
+            base_uri = self.base_db.resolve().as_uri() + "?mode=ro&immutable=1"
             connection.execute("ATTACH DATABASE ? AS base", (base_uri,))
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+            if create_tables:
+                connection.execute("BEGIN IMMEDIATE")
+            existing = inspect_desktop_tables(connection)
+            # Only a wholly absent optional feature can read as empty. The
+            # first explicit creation persists both tables in one transaction.
+            for group in (USER_WORKSPACE_TABLES, USER_DATA_BASKET_TABLES, USER_EXPORT_TABLES):
+                for name, statement in group.items():
+                    if name not in existing:
+                        connection.execute(statement if group is create_tables else
+                                           statement.replace("CREATE TABLE", "CREATE TEMP TABLE", 1))
+            yield connection
 
     @contextmanager
     def open_user_connection(self) -> Iterator[sqlite3.Connection]:
-        user_uri = self.user_db.resolve().as_uri() + "?mode=rwc"
-        connection = sqlite3.connect(user_uri, uri=True)
-        try:
+        self._check_user_identity()
+        with closing(sqlite3.connect(self.user_db.as_uri() + "?mode=rw", uri=True)) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
+            self._check_user_identity()
+            if inspect_connection(connection) != CURRENT:
+                raise ValueError("请先备份并确认用户库升级。")
             with connection:
                 yield connection
-        finally:
-            connection.close()
+                self._check_user_identity()
 
     def base_tables(self) -> list[str]:
         with self.open_connection() as connection:
@@ -844,7 +768,7 @@ class BundleRuntime:
     def write_text_atomically(output_path: Path, content: str) -> None:
         temporary = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            temporary.write_text(content, encoding="utf-8")
+            temporary.write_bytes(content.encode("utf-8"))
             temporary.replace(output_path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -1074,7 +998,7 @@ class BundleRuntime:
         workspace_id = str(uuid.uuid4())
         description = str(payload.get("description") or "").strip() or None
         status = self.normalize_workspace_status(payload.get("status"))
-        with self.open_connection() as connection:
+        with self.open_connection(create_tables=USER_WORKSPACE_TABLES) as connection:
             connection.execute(
                 """
                 INSERT INTO user_workspaces(id, name, description, status, created_at, updated_at)
@@ -1277,7 +1201,7 @@ class BundleRuntime:
         basket_id = str(uuid.uuid4())
         description = str(payload.get("description") or "").strip() or None
         status = self.normalize_data_basket_status(payload.get("status"))
-        with self.open_connection() as connection:
+        with self.open_connection(create_tables=USER_DATA_BASKET_TABLES) as connection:
             connection.execute(
                 """
                 INSERT INTO user_data_baskets(id, name, description, status, created_at, updated_at)
@@ -1548,7 +1472,7 @@ class BundleRuntime:
         export_type = self.normalize_export_type(payload.get("export_type"))
         config_json = self.normalize_export_config_json(payload.get("config"))
         profile_id = str(uuid.uuid4())
-        with self.open_connection() as connection:
+        with self.open_connection(create_tables=USER_EXPORT_TABLES) as connection:
             connection.execute(
                 """
                 INSERT INTO user_export_profiles(id, name, export_type, config_json, created_at, updated_at)
@@ -1622,7 +1546,7 @@ class BundleRuntime:
         config: dict[str, Any] = {}
         if payload.get("config") is not None:
             config = json.loads(self.normalize_export_config_json(payload.get("config")))
-        with self.open_connection() as connection:
+        with self.open_connection(create_tables=USER_EXPORT_TABLES) as connection:
             if profile_id:
                 profile = connection.execute(
                     f"""
@@ -1740,6 +1664,8 @@ class BundleRuntime:
         job_id = str(payload.get("job_id") or "").strip()
         if not job_id:
             raise ValueError("job_id is required")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
+            raise ValueError("invalid export job id")
         with self.open_connection() as connection:
             row = connection.execute(
                 f"""
@@ -1767,10 +1693,11 @@ class BundleRuntime:
             }
             file_name = f"user-export-{job_id}.json"
             output_path = self.export_dir / file_name
-            self.write_text_atomically(
-                output_path,
-                json.dumps(output, ensure_ascii=False, indent=2),
-            )
+            content = json.dumps(output, ensure_ascii=False, indent=2)
+            if self.export_dir.resolve() != self.export_dir or output_path.is_symlink():
+                raise ValueError("导出位置已更换。请重新核对下载目录。")
+            binding = self._export_binding(output_path, content.encode("utf-8"))
+            self.write_text_atomically(output_path, content)
             relative_output_path = f"data/exports/{file_name}"
             connection.execute(
                 """
@@ -1798,32 +1725,62 @@ class BundleRuntime:
                 (
                     str(uuid.uuid4()),
                     f"user:export_job:{job_id}",
-                    json.dumps({"id": job_id, "export_type": export_type, "output_path": relative_output_path}, ensure_ascii=False),
+                    json.dumps({"id": job_id, "export_type": export_type, "output_path": relative_output_path,
+                                "output_binding": binding}, ensure_ascii=False),
                 ),
             )
         self.logger.write("info", "user export job completed", job_id=job_id, export_type=export_type)
         return {"ok": True, "export_job": self.export_job_row_to_dict(updated)}
 
-    def export_job_download_path(self, job_id: str) -> Path | None:
-        normalized_id = str(job_id or "").strip()
-        if not normalized_id:
-            raise ValueError("job_id is required")
+    @staticmethod
+    def _export_binding(path: Path, body: bytes) -> str:
+        directory = path.parent.stat()
+        identity = [str(path), directory.st_dev, directory.st_ino, hashlib.sha256(body).hexdigest()]
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+    def read_export_job(self, job_id: str) -> tuple[Path, bytes] | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
+            return None
+        name = f"user-export-{job_id}.json"
+        logical = "data/exports/" + name
         with self.open_connection() as connection:
             row = connection.execute(
-                """
-                SELECT output_path
-                FROM user_export_jobs
-                WHERE id = ?
-                """,
-                (normalized_id,),
+                """SELECT j.status, j.output_path, (
+                       SELECT payload_json FROM user_change_logs
+                       WHERE action='execute_export_job' AND target_ref=? ORDER BY rowid DESC LIMIT 1
+                   ) AS receipt FROM user_export_jobs j WHERE j.id=?""",
+                (f"user:export_job:{job_id}", job_id),
             ).fetchone()
-        output_path = str(row["output_path"] or "").strip() if row else ""
-        if not output_path:
+        if not row or row["status"] != "completed" or row["output_path"] != logical:
             return None
-        path = safe_bundle_child(self.root, output_path, f"data/exports/user-export-{normalized_id}.json")
-        if not path.is_file():
+        # The public path is a logical name. Never join a stored path to the
+        # runtime or search other locations for a similarly named file.
+        path = self.export_dir / name
+        try:
+            receipt = json.loads(row["receipt"] or "{}")
+            if not isinstance(receipt, dict) or (receipt and (
+                    receipt.get("id") != job_id or receipt.get("output_path") != logical)):
+                return None
+            if "output_binding" not in receipt and self.export_dir != self.root / "data/exports":
+                return None  # Prior releases recorded only the default bundle location.
+            if path.resolve(strict=True) != path:
+                return None
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+            with path.open("rb") as stream:
+                if not os.path.samestat(info, os.fstat(stream.fileno())):
+                    return None
+                body = stream.read()
+            if "output_binding" in receipt and receipt["output_binding"] != self._export_binding(path, body):
+                return None
+            return path, body
+        except (OSError, ValueError, RuntimeError):
             return None
-        return path
+
+    def export_job_download_path(self, job_id: str) -> Path | None:
+        verified = self.read_export_job(job_id)
+        return verified[0] if verified else None
 
 
 def runtime_frontend_data_root(runtime: BundleRuntime) -> Path:
@@ -1930,6 +1887,7 @@ def configure_projection_api(runtime: BundleRuntime, *, maturity_store_dir: Path
                 else None
             ),
             user_db=runtime.user_db.resolve(),
+            user_db_identity=runtime._user_identity,
             data_root=frontend_data_root,
             export_dir=runtime.export_dir.resolve(),
             import_dir=runtime.import_dir.resolve(),
@@ -1943,6 +1901,7 @@ def configure_projection_api(runtime: BundleRuntime, *, maturity_store_dir: Path
         projection_api.DATA_PACKAGE_ROOT = frontend_data_root
         if hasattr(projection_api, "_DATA_PACKAGE_CACHE"):
             projection_api._DATA_PACKAGE_CACHE.clear()
+    runtime._check_user_identity()
     runtime.logger.write("info", "projection api configured", frontend_data_root=str(frontend_data_root))
 
 
@@ -2047,8 +2006,7 @@ def build_handler(
             self.end_headers()
             self.wfile.write(body)
 
-        def send_download(self, path: Path) -> None:
-            body = path.read_bytes()
+        def send_download(self, path: Path, body: bytes) -> None:
             content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
             self.send_response(200)
             self.send_header("Content-Type", content_type)
@@ -2427,11 +2385,11 @@ def build_handler(
                     return
                 export_parts = self.user_export_parts(parsed.path)
                 if len(export_parts) == 6 and export_parts[:4] == ["api", "v1", "user", "exports"] and export_parts[5] == "download":
-                    download_path = runtime.export_job_download_path(export_parts[4])
-                    if not download_path:
+                    download = runtime.read_export_job(export_parts[4])
+                    if not download:
                         self.send_json(404, {"ok": False, "error": "export output not found"})
                         return
-                    self.send_download(download_path)
+                    self.send_download(*download)
                     return
                 if len(export_parts) == 5 and export_parts[:4] == ["api", "v1", "user", "exports"]:
                     self.send_json(200, runtime.get_export_job(export_parts[4]))
@@ -2634,7 +2592,7 @@ def write_state(root: Path, state: dict[str, Any]) -> None:
 
 
 def perform_startup_check(bundle_root: Path, logger: RuntimeLogger) -> dict[str, Any]:
-    result = check_bundle(bundle_root, create_user=True)
+    result = check_bundle(bundle_root, read_only=True)
     startup_path = bundle_root / "logs" / "startup-check-result.json"
     try:
         startup_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -2707,24 +2665,47 @@ def windows_packaged_mcp_roots() -> tuple[Path, Path]:
     return owner_root / "Runtime" / "app", owner_root / "Certificates" / "app"
 
 
-def desktop_maturity_store(root: Path, explicit: Path | None = None) -> Path | None:
-    """An installed store is inert until selected. Never create it during startup."""
+def desktop_maturity_store(root: Path, explicit: Path | None = None, *,
+                           initialize: bool = False, compatibility: bool = False) -> Path | None:
+    """Select an existing store or plan the fixed first-launch directory without writing."""
+    if any(os.environ.get(key, "").strip() for key in
+           ("SAPD_MATURITY_CANDIDATE_DIR", "SAPD_MATURITY_WORKSPACE_DIR")):
+        raise ValueError("桌面入口不接受继承的演练工作区。请退出演练环境后重新启动。")
     config = root / "config" / "app-config.json"
     options = json.loads(config.read_text(encoding="utf-8-sig"), object_pairs_hook=_closed_json_pairs) if config.is_file() else {}
     if not isinstance(options, dict):
         raise ValueError("应用配置格式错误。")
+    if "maturity_persistence_enabled" in options and type(options["maturity_persistence_enabled"]) is not bool:
+        raise ValueError("maturity_persistence_enabled 必须为布尔值。")
+    if compatibility:
+        if explicit is not None:
+            raise ValueError("兼容模式不能同时挂载工作区。")
+        return None
+    automatic = False
     if "maturity_persistence_enabled" in options:
         enabled = options["maturity_persistence_enabled"]
-        if type(enabled) is not bool:
-            raise ValueError("maturity_persistence_enabled 必须为布尔值。")
         configured = root / "data" / "user" / "maturity" if enabled else None
         if explicit is not None and configured != explicit:
             raise ValueError("成熟度持久化参数与应用配置冲突。")
         explicit = configured
+    elif explicit is None:
+        manifest = load_json(root / "data/base/base-manifest.json")
+        if str(manifest.get("platform", "")).startswith("mac-"):
+            automatic = True
+            explicit = root / "data/user/maturity"
     if explicit is not None:
         owner = getattr(projection_api, "maturity_workspace", None)
         if not hasattr(owner, "validate_store") or not hasattr(projection_api, "configure_runtime_paths"):
             raise ValueError("桌面后端未包含成熟度持久化接口。")
+        if automatic:
+            if not hasattr(owner, "prepare_default_store"):
+                raise ValueError("桌面后端未包含默认工作区接口。")
+            if explicit.resolve() != explicit or explicit.is_symlink():
+                raise ValueError("成熟度工作区路径含有符号链接。请恢复原目录。")
+            if initialize:
+                return owner.prepare_default_store(explicit)
+            if not os.path.lexists(explicit):
+                return explicit
         owner.validate_store(explicit)
     return explicit
 
@@ -2735,15 +2716,13 @@ def run_server(
     *,
     native_confirmation_capability: str | None = None,
     maturity_store_dir: Path | None = None,
+    maturity_compatibility: bool = False,
 ) -> int:
     root = bundle_root.resolve()
     log_path = root / "logs" / "runtime.log"
     logger = RuntimeLogger(log_path)
-    if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
-        logger.write("error", "maturity upgrade candidates cannot be mounted by a desktop bundle")
-        return 2
     try:
-        maturity_store_dir = desktop_maturity_store(root, maturity_store_dir)
+        selected_store = desktop_maturity_store(root, maturity_store_dir, compatibility=maturity_compatibility)
     except Exception as error:  # Fail closed before user-state initialization.
         logger.write("error", "maturity store startup rejected", error=str(error))
         print(f"maturity_store_error={error}", file=sys.stderr)
@@ -2753,8 +2732,25 @@ def run_server(
     if not result["ok"]:
         return 2
 
+    try:
+        if selected_store is not None and not os.path.lexists(selected_store):
+            prepared = desktop_maturity_store(root, maturity_store_dir, initialize=True)
+            if prepared != selected_store:
+                raise ValueError("成熟度工作区配置在启动期间变化。请重新打开应用。")
+    except Exception as error:
+        logger.write("error", "maturity store preparation rejected", error=str(error))
+        print(f"maturity_store_error={error}", file=sys.stderr)
+        return 2
+    # A missing user DB may be initialized only after all startup checks.
+    # Existing databases are verified read-only. Migration is a separate operation.
+    if any(check["name"] == "user_db_pending_initialization" for check in result["checks"]):
+        result = check_bundle(root, create_user=True)
+        if not result["ok"]:
+            logger.write("error", "user database preparation rejected",
+                         failed_checks=[check for check in result["checks"] if not check["ok"]])
+            return 2
     runtime = BundleRuntime(root, logger)
-    configure_projection_api(runtime, maturity_store_dir=maturity_store_dir)
+    configure_projection_api(runtime, maturity_store_dir=selected_store)
     host = str(runtime.config.get("host", "127.0.0.1")).strip() or "127.0.0.1"
     if not is_loopback_host(host):
         logger.write("error", "refusing to bind non-loopback host", host=host)
@@ -2866,6 +2862,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Run SAPD Wiki ZIP alpha local backend.")
     parser.add_argument("--bundle-root", type=Path, default=Path.cwd())
+    parser.add_argument("--maturity-compatibility", action="store_true", help="Use legacy project storage for this process.")
     parser.add_argument("--maturity-store-dir", type=Path, help="Mount a prepared local maturity store.")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the default browser.")
     parser.add_argument("--check-only", action="store_true", help="Run runtime checks and exit.")
@@ -2886,29 +2883,32 @@ def main() -> int:
         if args.electron_bootstrap_stdin
         else None
     )
-    logger = RuntimeLogger(root / "logs" / "runtime.log")
     if args.export_diagnostics:
         output = export_diagnostics(root)
         print(f"diagnostics={output}")
         return 0
     if args.export_user_notes:
         try:
-            runtime = BundleRuntime(root, logger)
+            runtime = BundleRuntime(root, RuntimeLogger(root / "logs" / "runtime.log"))
             output = runtime.export_user_notes_file()
             print(f"user_notes_export={output}")
             return 0
         except Exception as error:  # noqa: BLE001 - command should explain local export failures.
-            logger.write("error", "user notes export failed", error=str(error))
-            print(f"user_notes_export_error={error}")
+            print(f"user_notes_export_error={error}", file=sys.stderr)
             return 2
     if args.check_only:
         try:
-            store = desktop_maturity_store(root, args.maturity_store_dir)
+            store = desktop_maturity_store(root, args.maturity_store_dir, compatibility=args.maturity_compatibility)
         except Exception as error:
             print(json.dumps({"ok": False, "maturity_store_error": str(error)}, ensure_ascii=False))
             return 2
-        result = perform_startup_check(root, logger)
-        result["maturity_persistence"] = "local_sqlite" if store else "disabled"
+        result = check_bundle(root, read_only=True)
+        result["maturity_persistence"] = (
+            "disabled" if store is None else "local_sqlite" if store.exists() else "pending_initialization"
+        )
+        if store is not None:
+            result["maturity_compatibility"] = "旧项目不会自动迁入。可在系统设置中选择使用兼容模式查看旧项目，重启后生效。"
+
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ok"] else 1
     return run_server(
@@ -2916,6 +2916,7 @@ def main() -> int:
         no_browser=args.no_browser,
         native_confirmation_capability=native_confirmation_capability,
         maturity_store_dir=args.maturity_store_dir,
+        maturity_compatibility=args.maturity_compatibility,
     )
 
 

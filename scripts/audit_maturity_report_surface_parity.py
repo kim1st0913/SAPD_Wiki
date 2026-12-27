@@ -275,7 +275,8 @@ def source_contract_checks() -> list[dict[str, Any]]:
         )) and bool(ready_report_branch)
             and "return;" in ready_report_branch.group(1)
             and "persistDetail" not in ready_report_branch.group(1)
-            and "persistDetail(detail)" in restore_source,
+            and "detail.report = report;" in restore_source
+            and "persistDetail(" not in restore_source and "writeStore(" not in restore_source,
         "项目 Tab 刷新保留": all(token in component for token in (
             "TAB_STORAGE_KEY",
             "rememberedProjectTab(nextRoute)",

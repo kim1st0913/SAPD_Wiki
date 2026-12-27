@@ -3160,9 +3160,13 @@ def import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     for key, expected in expected_by_key.items():
         row = received_by_key[key]
         raw_applicability = _business_cell(row.get("applicability")).upper()
-        if payload.get("partial") is True and not any(_text(v) for v in _workbook_row_values(row)[7:25]):
-            skipped += 1
-            continue
+        if payload.get("partial") is True:
+            # H is prefilled on export. A switch back from N/A still needs scores.
+            default_applicable = (raw_applicability == "适用"
+                                  and existing_entries.get(expected["itemId"], {}).get("isApplicable") is not False)
+            if (not raw_applicability or default_applicable) and not any(_text(v) for v in _workbook_row_values(row)[8:25]):
+                skipped += 1
+                continue
         if raw_applicability in {"", "适用", "是", "Y", "YES", "TRUE"}:
             is_applicable = True
         elif raw_applicability in {"不适用", "否", "N", "NO", "FALSE"}:

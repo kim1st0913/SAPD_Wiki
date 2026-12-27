@@ -435,9 +435,17 @@ class ContentOfflineBundleT5Tests(unittest.TestCase):
         argv = [str(BUILD), "--output-dir", str(self.output), "--platform", platform,
                 "--base-db", str(self.base), "--content-asset-db", str(self.asset),
                 "--frontend-dist", str(self.frontend), "--allow-placeholder", *extra]
+        if platform.startswith("mac-") and "--app-version" not in extra:
+            argv.extend(["--app-version", "t5-test", "--bundle-version", "t5-test"])
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(_BUILD_BUNDLE_MODULE.main(), 0)
         return Path(output.getvalue().strip().removeprefix("bundle="))
+
+    def test_mac_release_does_not_accept_self_consistent_fixture(self):
+        self._review_fixture()
+        with self.assertRaisesRegex(ValueError, "IMPORT_PUBLICATION_BLOCKED"):
+            self._assemble_review("mac-arm64", "--app-version", "0.5.0")
+        self.assertFalse(self.output.exists())
 
     def test_review_pair_round_trip_and_runtime_rejection(self):
         self._review_fixture()

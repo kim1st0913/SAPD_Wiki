@@ -1,4 +1,4 @@
-"""Opt-in maturity workspaces. No default production storage."""
+"""Independent maturity workspaces with explicit test and migration boundaries."""
 from __future__ import annotations
 
 import json
@@ -33,6 +33,17 @@ def _test_selection():
     return any(os.environ.get(key, "").strip() for key in ("SAPD_MATURITY_WORKSPACE_DIR", CANDIDATE_ENV))
 
 
+def prepare_default_store(directory: Path) -> Path:
+    """Prepare only the host-selected product location, never an import source."""
+    from . import maturity_store
+    require(not _test_selection(), "本地持久库与两个测试工作区开关不能同时启用。")
+    try:
+        maturity_store.prepare_default(directory)
+    except maturity_store.STORE_ERRORS as error:
+        raise ValueError(maturity_store.user_message(error)) from None
+    return directory
+
+
 def validate_store(directory):
     from . import maturity_store
     require(not _test_selection(), "本地持久库与两个测试工作区开关不能同时启用。")
@@ -45,7 +56,7 @@ def validate_store(directory):
 
 
 def configure_store(directory=None):
-    """Only an explicit launch option can mount a prepared persistent store."""
+    """Mount a verified store selected by the host. None preserves compatibility mode."""
     global _store_selection
     _store_selection = None
     if directory is not None:
@@ -675,17 +686,25 @@ def _complete(d):
 
 
 def _comparison(d, previous):
+    from .maturity_upgrade import _locked_result_matches
+
     p, pp = d["project"], previous["project"]
-    if (p.get("organization") != pp.get("organization") or not previous.get("result")
-            or pp.get("snapshotMissing") or pp.get("browserArchive") or not pp.get("semantics")):
-        return {"label": "不可比或待核", "reason": "评估对象不同或原评估结果、依据不足。", "rows": []}
+    unknown = {"label": "不可比或待核", "difference": None, "rows": []}
+    if not p.get("organization") or p["organization"] != pp.get("organization"):
+        return {**unknown, "reason": "两次评估的客户组织不同或无法核对。"}
     if p["status"] not in LOCKED or pp["status"] not in LOCKED:
         return {"label": "待核", "reason": "请在完成评估后比较。", "rows": []}
 
     def units(detail):
-        template = detail["template"]
-        basis = m._template_semantics(template)
+        project = detail["project"]
+        if (project.get("snapshotMissing") or project.get("browserArchive") or not project.get("binding")
+                or not detail.get("template") or not _locked_result_matches(detail)):
+            return None
+        basis = m._template_semantics(detail["template"])
         entries = {e["scoreItemId"]: e["isApplicable"] for e in detail["scoreEntries"]}
+        if (digest(basis) != project.get("semantics") or set(entries) != {item["id"] for item in basis["scoreItems"]}
+                or not all(type(value) is bool for value in entries.values())):
+            return None
         result = {}
         for c in basis["capabilities"]:
             cid = c["id"]
@@ -694,12 +713,20 @@ def _comparison(d, previous):
             items = [i for i in basis["scoreItems"] if i.get("focusId") in ids]
             mappings = [r for r in basis["focusServiceMappings"] if r.get("focusId") in ids]
             categories = [r for r in basis["categories"] if r["id"] in {c.get("categoryId"), c.get("topCategoryId")}]
-            result[cid] = digest([c, focuses, items, mappings, categories, basis["elementWeights"],
-                                  basis["criticalRules"], detail["project"]["algorithmVersion"],
-                                  [entries.get(i["id"]) for i in items]])
-        return result
+            service_ids = {row.get("serviceId") for row in items + mappings}
+            scope_codes = {row.get("scopeCode") for row in items + mappings}
+            services = [r for r in basis["services"] if r.get("id") in service_ids]
+            scopes = [r for r in basis["scopes"] if r.get("code") in scope_codes]
+            result[cid] = digest([c, focuses, items, mappings, categories, services, scopes, basis["elementWeights"],
+                                  basis["criticalRules"], basis["rubricVersion"], project["algorithmVersion"],
+                                  [entries[i["id"]] for i in items]])
+        return result, {"total": len(entries), "applicable": sum(entries.values()),
+                        "notApplicable": len(entries) - sum(entries.values())}
 
-    older, newer = units(previous), units(d)
+    prior, latest = units(previous), units(d)
+    if not prior or not latest:
+        return {**unknown, "reason": "原始评分、模板判据或锁定结果无法核实，请找回原始评估依据。"}
+    (older, previous_scope), (newer, current_scope) = prior, latest
     oldrows = {r["id"]: r for r in previous["result"]["capabilityResults"]}
     newrows = {r["id"]: r for r in d["result"]["capabilityResults"]}
     rows = []
@@ -714,6 +741,8 @@ def _comparison(d, previous):
                                "无适用项" if match else "范围、适用性、判据、权重或映射发生变化"})
     same = older == newer and p["semantics"] == pp["semantics"]
     return {"label": "同口径" if same else "部分可比" if any(r["eligible"] for r in rows) else "不可比或待核",
+            "previousScope": previous_scope, "currentScope": current_scope,
+            "reason": "两次评估口径一致。" if same else "评估范围、适用性或评分依据不同，仅列出可比能力的变化，不计算总体差值。",
             "rows": rows, "difference": round(d["result"]["summary"]["currentIndex"] -
                                               previous["result"]["summary"]["currentIndex"], 3) if same else None}
 

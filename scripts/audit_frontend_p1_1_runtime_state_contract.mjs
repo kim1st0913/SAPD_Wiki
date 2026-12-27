@@ -92,6 +92,24 @@ async function main() {
   assert(rendered.missing_file.includes("data-runtime-state-retry"), "missing_file 未提供重新检查入口", issues);
   assert(!rendered.no_selection.includes("data-runtime-state-retry"), "no_selection 不应伪装成加载失败", issues);
 
+  for (const [health, options, expected] of [
+    [{ runtime: { label: "bundle" } }, {}, true],
+    [{ runtime: { label: "stable" } }, {}, false],
+    [{ runtime: { label: "bundle" } }, { destination: "download" }, false],
+    [{ runtime: { label: "stable" } }, { destination: "configured" }, true],
+    [{ state: { bundle_root: "/example" } }, {}, true],
+    [{}, {}, false],
+  ]) {
+    let sent;
+    const client = await evaluateCapabilityPackage(dataClientSource, async (url, request) => {
+      if (url.endsWith("/health")) return Response.json({ data: health, state: { bundle_root: "/outer" } });
+      sent = JSON.parse(request.body);
+      return Response.json({ data: { ok: true } });
+    });
+    await client.exportMaturityScoreExchange(options);
+    assert(sent?.saveToConfiguredDirectory === expected, `评分导出目录错误 ${JSON.stringify({ health, options })}`, issues);
+  }
+
   const resolutionCases = [
     [{ loading: true }, "loading"],
     [{ error: "failed" }, "error"],

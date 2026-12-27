@@ -1376,11 +1376,12 @@ test("deferred search resumes the complete result after confirmation, preserving
   }
 });
 
-test("Issue and L2 guards share the same rollback without replacing the list or skipping it on the next Back", async () => {
-  for (const action of ["cancel", "discard", "save", "issue-only"]) {
+test("Issue guards preserve the list during Back and Forward, with or without a pending L2 edit", async () => {
+  for (const action of ["cancel", "discard", "save", "issue-only", "standard", "standard-save"]) {
     const { ctx, state, components, calls } = session();
-    const list = "/workbench/maturity";
-    const project = list + "/project-A";
+    const standard = action.startsWith("standard");
+    const list = standard ? "/workbench/annotations" : "/workbench/maturity";
+    const project = standard ? "/standards/crf" : list + "/project-A";
     const original = ["/knowledge/scopes", list, project];
     const history = [...original];
     let position = 2;
@@ -1409,7 +1410,7 @@ test("Issue and L2 guards share the same rollback without replacing the list or 
     ctx.activateRoute(project, { fromBrowser: true });
     state.userAnnotationDraft = "Issue on project A";
     ctx.captureNewIssueTarget(state.activeUserTarget);
-    let dirty = action !== "issue-only";
+    let dirty = !standard && action !== "issue-only";
     let proceed;
     components.MaturityAssessmentWorkbench = {
       deferNavigation(resume) {
@@ -1432,9 +1433,9 @@ test("Issue and L2 guards share the same rollback without replacing the list or 
     if (action === "cancel") ctx.clearNewIssueDraft();
     traverse(-1);
     complete(1);
-    if (action === "save") await ctx.handleAnnotationDraftSaveAndSwitch();
+    if (action.endsWith("save")) await ctx.handleAnnotationDraftSaveAndSwitch();
     else if (action !== "cancel") ctx.handleAnnotationDraftDiscardAndSwitch();
-    assert.equal(calls.filter(([kind]) => kind === "create").length, Number(action === "save"));
+    assert.equal(calls.filter(([kind]) => kind === "create").length, Number(action.endsWith("save")));
     assert.equal(state.userAnnotationDraft, "");
     if (dirty) {
       assert.equal(typeof proceed, "function");

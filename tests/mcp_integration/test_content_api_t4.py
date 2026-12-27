@@ -54,6 +54,7 @@ class ContentApiT4Tests(unittest.TestCase):
             content_asset_db=ASSET_DB,
             ephemeral_user_state=True,
         )
+        cls.addClassCleanup(api_server.close_ephemeral_user_state)
         handler = lambda *args, **kwargs: api_server.SapdWikiRequestHandler(
             *args,
             directory=str(ROOT / "frontend/capability-browser"),
@@ -91,6 +92,7 @@ class ContentApiT4Tests(unittest.TestCase):
             ephemeral_user_state=True,
             runtime_label="bundle-t4-test",
         )
+        cls.addClassCleanup(bundle_projection.close_ephemeral_user_state)
 
         class TestLogger:
             @staticmethod

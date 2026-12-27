@@ -1,4 +1,4 @@
-"""The six web operations and the two fixed, synthetic-only targets."""
+"""The web operations and the two fixed, synthetic-only targets."""
 
 from __future__ import annotations
 
@@ -68,6 +68,7 @@ def validate_request(action, data):
         "prepare": {"operation", "target_profile_id", "knowledge_version", "refs"},
         "approve": {"manifest_sha256"},
         "cancel": set(),
+        "reconcile": set(),
         "review": {"result_sha256", "decision"},
         "input": {"pending_id", "attempt_id", "pending_digest", "choice"},
     }[action] | {"request_id"}

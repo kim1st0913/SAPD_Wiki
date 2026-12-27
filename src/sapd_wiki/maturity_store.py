@@ -1,4 +1,4 @@
-"""Explicit, independent local maturity stores. No user database discovery or in-place conversion."""
+"""Independent local maturity stores. No user database discovery or in-place conversion."""
 from __future__ import annotations
 
 import errno
@@ -63,13 +63,13 @@ def _separate(source, dest):
             "来源与目标必须互相独立。")
 
 
-def _new_root(root):
+def _new_root(root, *, exclusive=False):
     require(not workspace.protected_upgrade_path(root.parent)
             and not root.name.startswith(".maturity-v2-")
             and not any(os.path.lexists(p / workspace.DATABASE) or os.path.lexists(p / upgrade.DATABASE)
                         or any(p.glob(".maturity-v2-*")) for p in root.parents if p.parent != p),
             "不能在已有工作区或备份内部新建存储。")
-    root.mkdir(mode=0o700, exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=not exclusive)
     _directory(root)
     if not any(root.iterdir()):
         with (root / LOCK).open("xb") as stream:
@@ -281,12 +281,12 @@ def _activate(root, receipt, original, seed):
     return counts
 
 
-def _ensure(target, expect, *, incoming=None, verify_only=False):
+def _ensure(target, expect, *, incoming=None, verify_only=False, exclusive=False):
     root = _path(target)
     if incoming:
         info, original, seed = incoming
         require(info["sourceHash"] == expect, "预检后原件已变化。")
-        _new_root(root)
+        _new_root(root, exclusive=exclusive)
     with _locked(root, offline=True):
         require(not (root / "archive").exists() and not (root / "rollback").exists(),
                 "不能挂载备份或已回退的存储，请选择已发布工作区或将备份恢复到新目录。")
@@ -317,12 +317,24 @@ def _ensure(target, expect, *, incoming=None, verify_only=False):
                 "workspaceId": receipt["workspaceId"], "sourceHash": receipt["sourceHash"], **counts}
 
 
-def init(target):
+def prepare_default(target):
+    """Only the product's fixed new directory can be initialized on launch."""
+    root = _path(target)
+    if os.path.lexists(root):
+        return verify(root)
+    require(not workspace.protected_upgrade_path(root.parent), "不能在已有工作区或备份内部新建存储。")
+    root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # A concurrent creator must not turn a previously absent directory into
+    # an implicit resume or an upgrade source between the check and mkdir.
+    return init(root, exclusive=True)
+
+
+def init(target, *, exclusive=False):
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript(workspace.WORKSPACE_SCHEMA)
         original = {workspace.DATABASE: db.serialize()}
     expect = upgrade._fingerprint(original)
-    return _ensure(target, expect, incoming=({"format": "new", "sourceHash": expect,
+    return _ensure(target, expect, exclusive=exclusive, incoming=({"format": "new", "sourceHash": expect,
                                               "originHash": expect}, original, None))
 
 

@@ -18,7 +18,7 @@ NATIVE_STYLES = [
     "native-catalog.css", "native-directory.css", "native-groups.css", "native-tables.css", "native-reference.css",
     "native-lifecycle.css", "native-environment.css", "native-objects.css", "native-network.css",
 ]
-NETWORK = ("components/CapabilityNetworkLayout.js", "components/CapabilityNetwork.js")
+NETWORK = ("components/CapabilityNetworkPlacement.js", "components/CapabilityNetworkLayout.js", "components/CapabilityNetwork.js")
 ORBIT = "native-orbit.js"
 DESIGN_ONLY = {"atelier.js", "network.js", "orbit.js", "review.html", "offline.js", "pages.js", "business.js", "SAPD-Wiki.html", "SAPD-Wiki-Review.html"}
 
@@ -98,8 +98,9 @@ class NativeUiEntryTests(unittest.TestCase):
                         entry.lazy.index("components/CapabilityLocalRelationMap.js"))
         self.assertLess(entry.lazy.index("models/environmentRelationGraphModel.js"),
                         entry.lazy.index("components/EnvironmentLocalRelationMap.js"))
-        self.assertLess(entry.lazy.index(NETWORK[0]), entry.lazy.index(NETWORK[1]))
-        self.assertLess(entry.lazy.index(NETWORK[1]), entry.lazy.index("components/CapabilityLocalRelationMap.js"))
+        for first, second in zip(NETWORK, NETWORK[1:]):
+            self.assertLess(entry.lazy.index(first), entry.lazy.index(second))
+        self.assertLess(entry.lazy.index(NETWORK[-1]), entry.lazy.index("components/CapabilityLocalRelationMap.js"))
         for file in FRONTEND.rglob("*"):
             if file.name in DESIGN_ONLY:
                 self.fail(f"design-only file would reach the offline runtime: {file}")

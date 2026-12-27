@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from .measure_registration import validate_registration
-from .import_review import decision_note, digest, edge, object_key, review_decisions
+from .import_review import decision_note, digest, edge, object_key, review_decisions, valid_preservation
 
 
 def _block(job_id: str, reason: str) -> None:
@@ -70,7 +70,8 @@ def validate_approved_job(conn: sqlite3.Connection, job_id: str) -> dict:
         _block(job_id, "unresolved approval warning")
     kept = approval.get("keep_manual", {})
     if preview or approval.get("review_digest"):
-        if (not preview or preview.get("job_id") != job_id
+        if (not preview or type(preview.get("version")) is not int or preview["version"] not in (1, 2)
+                or preview.get("job_id") != job_id
                 or preview.get("digest") != approval.get("review_digest")
                 or digest({k: v for k, v in preview.items() if k != "digest"}) != preview.get("digest")
                 or preview["source"]["file_hash"] != job["file_hash"]
@@ -78,14 +79,16 @@ def validate_approved_job(conn: sqlite3.Connection, job_id: str) -> dict:
             _block(job_id, "invalid approved preview")
         for issue in preview["issues"]:
             decision = kept.get(issue["staging_id"], {})
-            if (issue["code"] != "MANUAL_PROTECTED" or decision.get("preview_digest") != preview["digest"]
-                    or not decision.get("reviewer") or not decision.get("reason") or not decision.get("decided_at")):
+            if (issue["code"] != "MANUAL_PROTECTED" or not valid_preservation(decision, preview, issue)
+                    or not decision.get("decided_at")):
                 _block(job_id, "unresolved preview conflict")
 
     decisions = review_decisions(conn, job_id, preview)
     preserved = set()
     protected = {issue["staging_id"]: issue for issue in preview.get("issues", [])
                  if issue["code"] == "MANUAL_PROTECTED"}
+    if set(kept) != set(protected):
+        _block(job_id, "manual decisions outside approved preview")
     for row in decisions:
         sid = row["staging_id"]
         note = decision_note(row)
@@ -93,7 +96,8 @@ def validate_approved_job(conn: sqlite3.Connection, job_id: str) -> dict:
             if note != protected.get(sid) or sid not in kept or sid in preserved:
                 _block(job_id, f"needs_fix {sid}")
         elif row["decision"] == "keep_manual":
-            if sid not in kept or {**note, "decided_at": row["decided_at"]} != kept[sid]:
+            if (sid not in kept or sid in preserved or row["staging_type"] != protected[sid]["kind"]
+                    or {**note, "decided_at": row["decided_at"]} != kept[sid]):
                 _block(job_id, f"unverified keep_manual {sid}")
             preserved.add(sid)
         elif row["decision"] != "approve":

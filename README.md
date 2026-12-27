@@ -33,7 +33,9 @@ MCP 接口提供统一查询。
 
 0.4.2 已冻结。0.4.3 的现行 MCP、知识审批、用户工作区与跨模块回访已完成[首批开发和隔离验收](docs/06-implementation/four-group-acceptance-0.4.3.md)。第三批已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。第四批 [3ba131d](https://github.com/kim1st0913/SAPD_Wiki/commit/3ba131d45c58cec7173cf1cb452f0c9aecf433b4) 包含 R3.1 共享前端和 R4.2 字典、表格与跨页回访优化，覆盖工作概览、知识库、成熟度、工作台与设置。Web 用于本机测试。正式用户库迁移和桌面安装包单独验收。
 
-第五批 [e280fa8](https://github.com/kim1st0913/SAPD_Wiki/commit/e280fa8be2dc04e6cec18ff26d297d9c1423f2b9) 包含 R5.2 共享界面、成熟度本地工作区和第四批桌面、协议及数据演练工具。[数据发布预检](docs/06-implementation/data-publication-rehearsal-0.5.0.md)在副本中核对业务变化及恢复范围。正式数据、原来的用户项目和已安装应用保持不变。
+第五批 [e280fa8](https://github.com/kim1st0913/SAPD_Wiki/commit/e280fa8be2dc04e6cec18ff26d297d9c1423f2b9) 包含 R5.2 共享界面、成熟度本地工作区和第四批桌面、协议及数据演练工具。[数据发布预检](docs/06-implementation/data-publication-rehearsal-0.5.0.md)在副本中核对业务变化及恢复范围。后续经确认更新了本机知识库，原有用户项目和已安装应用保持不变。
+
+第六批 [78f914f](https://github.com/kim1st0913/SAPD_Wiki/commit/78f914ffa797e7cfb1e319ffc8b673f70e704009) 已推送第五批开发和配套检查。0.5.0 后续改动仍在本地验证，见[当前计划](task_plan.md)和[使用指南](docs/04-user-guide/user-guide.md)。
 
 详细状态见 [CURRENT_STATE.md](CURRENT_STATE.md) 和 [task_plan.md](task_plan.md)。
 

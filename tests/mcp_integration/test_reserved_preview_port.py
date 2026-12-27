@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -406,7 +407,7 @@ class ReservedPreviewPortTests(unittest.TestCase):
 
     def test_cli_serve_forwards_content_supplemental_overlay_to_mcp_supervisor(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sapd-cli-content-overlay-") as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             data_root = ROOT / "frontend" / "capability-browser" / "public" / "data"
             captured: dict[str, object] = {}
             supervisor = Mock()
@@ -453,6 +454,7 @@ class ReservedPreviewPortTests(unittest.TestCase):
                 side_effect=build_supervisor,
             ), patch.object(api_server, "build_dev_control_api", return_value=object()):
                 api_server.serve(args)
+                self.assertFalse(api_server.maturity_workspace.persistent())
 
             self.assertEqual(
                 captured["content_supplemental_path"],
@@ -507,7 +509,7 @@ class ReservedPreviewPortTests(unittest.TestCase):
                 self.assertEqual(len(backup_paths), 1)
                 backup_database = Path(backup_paths[0]) / "control/control.sqlite3"
                 self.assertTrue(backup_database.is_file())
-                with sqlite3.connect(backup_database) as connection:
+                with closing(sqlite3.connect(backup_database)) as connection:
                     self.assertEqual(
                         connection.execute("PRAGMA integrity_check").fetchone()[0],
                         "ok",
@@ -530,7 +532,7 @@ class ReservedPreviewPortTests(unittest.TestCase):
             backup = Path(backup_paths[0])
             self.assertTrue((backup / "control/control.sqlite3").is_file())
             self.assertTrue((backup / "identity/runtime-id.txt").is_file())
-            with sqlite3.connect(backup / "control/control.sqlite3") as connection:
+            with closing(sqlite3.connect(backup / "control/control.sqlite3")) as connection:
                 self.assertEqual(
                     connection.execute("PRAGMA integrity_check").fetchone()[0],
                     "ok",

@@ -38,19 +38,6 @@
     control: "控制项",
     scope: "作用域",
   };
-  const icons = {
-    root: "M12 2 3.5 5.6v6.2q0 6.3 8.5 10.2 8.5-3.9 8.5-10.2V5.6Z M8 12l3 3 5-6",
-    service: "M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4",
-    module: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-    measure: "M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 12l3 3 5-6",
-    duty: "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21a8 7 0 0 1 16 0Z",
-    process: "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h7M11 15l3 3-3 3",
-    work: "M3 7h18v13H3zM8 7V4h8v3M3 12h18M12 11v3",
-    standard: "M3 4h6q3 0 3 3 0-3 3-3h6v15h-6q-3 0-3 2 0-2-3-2H3zM12 7v14",
-    scope: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 3q-8 9 0 18 8-9 0-18M3 12h18",
-    focus: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
-    control: "M5 2h10l4 4v16H5zM9 10h6M9 14h6M9 18h3",
-  };
   const clamp = (x, a, b) => Math.max(a, Math.min(x, b));
   const palette = (code, fallback) => {
     // Values are restricted to the existing scope palette by serviceScopeCode.
@@ -503,6 +490,8 @@
       pins = new Map(),
       gesture = null,
       hot = null,
+      traced = null,
+      fitting = false,
       replacing = false;
     if (cap && groups.includes("技术")) disable = new Set(groups.filter((g) => g !== "技术"));
     if (restore) {
@@ -548,70 +537,37 @@
       tip = $(".net-hint", box),
       info = $(".net-float", box);
     const pool = [...nodes.values()];
-    const uid = box.dataset.netId;
     function transform() {
       world.setAttribute("transform", "translate(" + tx + " " + ty + ") scale(" + zoom + ")");
     }
     function glyph(n, i) {
-      const r = n.r,
-        other = n !== root,
-        id = "nd" + uid + "-" + i,
-        via = n.kind === "standard" ? n.count : 0,
-        size = r * (other ? 1.13 : 1.17);
+      const primary = n === root || root.neighbors.has(n);
+      const radius = n === root ? 19 : primary ? 9.5 : n.shared ? 7 : n.kind === "control" ? 5 : 6;
+      const fill = primary ? "var(--hue)" : `color-mix(in srgb, var(--hue) ${n.shared ? 36 : 20}%, white)`;
+      const shield = n === root
+        ? '<path d="M0 -10 L-8.5 -6.4 V0 Q-8.5 6 0 10 Q8.5 6 8.5 0 V-6.4 Z M-4 0l3 3 5-6" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+        : "";
+      const via = n.kind === "standard" ? n.count : 0;
       const selected = opened.has(n.key);
-      const icon = icons[n.kind] || icons.service;
-      return (
-        `<g class="net-node n-${n.kind}${n.shared ? " shared" : ""}" data-node="${i}" data-kind="${n.kind}"
+      const badge = via
+        ? `<g transform="translate(16 -11)"><rect x="-11" y="-8" width="22" height="16" rx="8" fill="#fff7e6" stroke="#dfbd83"/>
+            <text text-anchor="middle" y="3.5" class="net-number">${selected ? "−" : "+" + via}</text></g>`
+        : "";
+      return `<g class="net-node n-${n.kind}${n.shared ? " shared" : ""}" data-node="${i}" data-kind="${n.kind}"
           data-key="${esc(n.key)}" tabindex="0" role="button"
           aria-label="${esc((n.category || names[n.kind]) + " " + n.label + (via ? "，" + via + " 项控制" : ""))}"
           ${via ? 'aria-expanded="' + selected + '"' : ""}
-          style="--hue:${esc(n.color)}" transform="translate(${n.x} ${n.y})">` +
-        '<defs><linearGradient id="' +
-        id +
-        '" x1="0" x2=".2" y1="0" y2="1"><stop offset="0%" style="stop-color:color-mix(in srgb,var(--hue) 63%,white)"/><stop offset="60%" style="stop-color:var(--hue)"/><stop offset="100%" style="stop-color:color-mix(in srgb,var(--hue) 84%,#102a47)"/></linearGradient></defs>' +
-        '<circle class="net-glow" r="' +
-        (r + (other ? 5 : 10)) +
-        '"/><circle class="net-halo" r="' +
-        (r + 3) +
-        '"/><circle class="net-core" r="' +
-        r +
-        '" fill="url(#' +
-        id +
-        ')" stroke="white" stroke-width="1.55"/>' +
-        '<path d="' +
-        icon +
-        '" transform="translate(' +
-        -size / 2 +
-        " " +
-        -size / 2 +
-        ") scale(" +
-        size / 24 +
-        ')" stroke="white" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" fill="none"/>' +
-        (via
-          ? '<g transform="translate(17 -13)"><rect x="-11" y="-8" width="22" height="16" rx="8" fill="#fff7e6" stroke="#dfbd83"/><text text-anchor="middle" y="3.5" class="net-number">' +
-            (selected ? "−" : "+" + via) +
-            "</text></g>"
-          : "") +
-        '<circle class="pin52" cx="' +
-        0.78 * r +
-        '" cy="' +
-        0.78 * r +
-        '" r="3.4"/><g class="net-label" transform="translate(' +
-        n.lx +
-        " " +
-        n.ly +
-        ')"><rect x="' +
-        -n.w / 2 +
-        '" y="-1" width="' +
-        n.w +
-        '" height="' +
-        (n.lines.length * 15 + 4) +
-        '" rx="6"/>' +
-        n.lines.map((s, l) => '<text x="0" y="' + (12 + 15 * l) + '" text-anchor="middle">' + esc(s) + "</text>").join("") +
-        "</g></g>"
-      );
+          style="--hue:${esc(n.color)}" transform="translate(${n.x} ${n.y})">
+        <circle class="net-halo" r="${radius + 3.5}"/>
+        <circle class="net-dot${primary ? "" : " leaf"}" r="${radius}" fill="${fill}"/>${shield}
+        <circle class="net-core" r="${n.r}" stroke-width="${n === root ? 20 : 10}"/>
+        ${badge}<circle class="pin52" cx="${0.8 * radius}" cy="${0.8 * radius}" r="3.4"/>
+        <g class="net-label" transform="translate(${n.lx} ${n.ly})">
+          <rect x="${-n.w / 2}" y="-1" width="${n.w}" height="${n.lines.length * 15 + 4}" rx="6"/>
+          ${n.lines.map((s, l) => `<text x="0" y="${12 + 15 * l}" text-anchor="middle">${esc(s)}</text>`).join("")}
+        </g></g>`;
     }
-    function draw() {
+    function draw(view) {
       if (!area.clientWidth || !area.clientHeight) return;
       // Replacing a focused SVG subtree may synchronously fire focusout.
       // Ignore that transient event until the new nodes and links are bound.
@@ -645,9 +601,11 @@
           const n = visible.find((q) => q.key === key);
           if (n) Layout.moveClear(n, { x: v.x * plane.w, y: v.y * plane.h }, visible, links, plane.w, plane.h, 85, true);
         }
+      measured = [w, h];
+      fullscreen = box.classList.contains("net-full");
       svg.setAttribute("viewBox", "0 0 " + w + " " + h);
-      if (restore) {
-        ({ zoom, tx, ty } = restore);
+      if (restore || view) {
+        restoreView(restore || view);
       } else if (!keepZoom) {
         // The packing rectangle includes spare routing space. Standard branches
         // keep their 1:1 labels even when that margin extends outside the pane.
@@ -679,16 +637,8 @@
         .map((e, i) => {
           let d = wire(e),
             tone = e.a === root ? e.b.color : e.a.color;
-          return (
-            (routed.crossed.has(e) ? '<path class="bridge52" stroke="#fafcff" d="' + d + '" fill="none"/>' : "") +
-            '<path data-edge="' +
-            i +
-            '" d="' +
-            d +
-            '" stroke="' +
-            tone +
-            '" fill="none"/>'
-          );
+          const bridge = routed.crossed.has(e) ? `<path class="bridge52" stroke="#fafcff" d="${d}" fill="none"/>` : "";
+          return bridge + `<path data-edge="${i}" d="${d}" stroke="${tone}" fill="none"/>`;
         })
         .join("");
       all("[data-edge]", world).forEach((el, i) => {
@@ -705,7 +655,21 @@
       back.title = local ? "返回全图" : plane.branch ? "收起 " + plane.branch.owner.label : "";
       for (const v of visible) v.el?.classList.toggle("pinned52", !local && pins.has(v.key));
     }
+    function viewport() {
+      if (!plane) return null;
+      return { zoom, tx, ty, fitting, w: plane.w, h: plane.h, width: size[0], height: size[1] };
+    }
+    function restoreView(view) {
+      if (view.fitting) return centre(true);
+      if (!view.w || !view.h) return centre();
+      fitting = false;
+      zoom = view.zoom;
+      // Retain the pan relative to the graph centre when the pane changes size.
+      tx = view.tx + (area.clientWidth - view.width - (plane.w - view.w) * zoom) / 2;
+      ty = view.ty + (area.clientHeight - view.height - (plane.h - view.h) * zoom) / 2;
+    }
     function centre(fit = false) {
+      fitting = fit;
       const w = area.clientWidth,
         h = area.clientHeight;
       const b = plane.branch || { x: plane.w / 2, y: plane.h / 2, ww: plane.w, hh: plane.h };
@@ -729,7 +693,7 @@
       std.el?.focus({ preventScroll: true });
       highlight(null);
       if (beforeOpen) {
-        ({ zoom, tx, ty } = beforeOpen);
+        restoreView(beforeOpen);
         transform();
         beforeOpen = null;
       }
@@ -744,12 +708,17 @@
       highlight(active);
       bar();
     }
-    function highlight(n) {
+    const incident = (n) => links.filter((e) => e.a === n || e.b === n);
+    const peerOf = (n) => active?.neighbors.has(n) && incident(active).some((e) => e.a === n || e.b === n) ? n : null;
+    function highlight(n, peer = null) {
       hot = n;
+      traced = peer;
+      const bright = [];
       const relevant = new Set(n ? [n] : []);
-      for (let e of links) {
-        const match = n && (e.a === n || e.b === n);
+      for (const e of links) {
+        const match = n && (e.a === n || e.b === n) && (!peer || e.a === peer || e.b === peer);
         if (match) {
+          bright.push(e);
           relevant.add(e.a);
           relevant.add(e.b);
         }
@@ -763,23 +732,20 @@
           n ? !relevant.has(v) : !!plane.branch && v !== plane.branch.owner && v.kind !== "control",
         );
         v.el.classList.toggle("hot", v === n);
+        v.el.classList.toggle("traced", v === peer);
       }
       world.classList.toggle("tracing", !!n);
       $(".hot52", world)?.remove();
-      if (n)
-        world
-          .insertBefore(
-            Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "g"), {
-              innerHTML: links
-                .filter((e) => e.a === n || e.b === n)
-                .map(
-                  (e) => '<path fill="none" stroke="' + (e.a === root ? e.b.color : e.a.color) + '" d="' + wire(e) + '"/>',
-                )
-                .join(""),
-            }),
-            visible[0].el,
-          )
-          .setAttribute("class", "hot52");
+      if (!n) return;
+      const overlay = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      overlay.setAttribute("class", "hot52");
+      overlay.innerHTML = bright.map((e) =>
+        `<path fill="none" stroke="${e.a === root ? e.b.color : e.a.color}" d="${wire(e)}"/>`).join("");
+      world.insertBefore(overlay, visible[0].el);
+      const status = $(".net-trace", info);
+      if (status) status.textContent = peer
+        ? describeRelation(n, bright[0], peer) + "　" + peer.label
+        : "按 ← → 逐条查看关联";
     }
     function describeRelation(n, edge, other) {
       if (n.shared) return "关联服务";
@@ -799,7 +765,7 @@
         info.replaceChildren();
         return;
       }
-      const near = links.filter((e) => e.a === n || e.b === n);
+      const near = incident(n);
       const grouped = new Map();
       for (const e of near) {
         const other = e.a === n ? e.b : e.a;
@@ -810,30 +776,17 @@
       const rows = [...grouped.entries()]
         .map(([k, values]) => "<p>" + esc(k) + "　" + esc(values.join("、")) + "</p>")
         .join("");
-      info.innerHTML =
-        '<span class="net-type" style="color:' +
-        n.color +
-        '">' +
-        esc(n.category || names[n.kind]) +
-        "</span> " +
-        (n.code && n.kind !== "standard" ? "<small>" + esc(n.code) + "</small>" : "") +
-        command("close", "×", "关闭详情") +
-        "<strong>" +
-        esc(n.label) +
-        "</strong>" +
-        (!plane.branch && !local && near.length > 1 && near.length < links.length
-          ? '<button type="button" class="net-more local52" data-do="local">' +
-            (near.some((e) => e.via) ? "聚焦相邻节点" : "聚焦直接关联") +
-            " ›</button>"
-          : "") +
-        rows +
-        (n.kind === "service" && n.canOpen
-          ? '<button type="button" class="net-more" data-shell-service-id="' +
-            esc(n.id) +
-            '" data-capability-relation-focus-id="' +
-            esc(root.id) +
-            '">查看服务详情 ›</button>'
-          : "");
+      const focus = !plane.branch && !local && near.length > 1 && near.length < links.length
+        ? `<button type="button" class="net-more local52" data-do="local">${near.some((e) => e.via) ? "聚焦相邻节点" : "聚焦直接关联"} ›</button>`
+        : "";
+      const service = n.kind === "service" && n.canOpen
+        ? `<button type="button" class="net-more" data-shell-service-id="${esc(n.id)}"
+            data-capability-relation-focus-id="${esc(root.id)}">查看服务详情 ›</button>`
+        : "";
+      const trace = near.length > 1 ? '<output class="net-trace">按 ← → 逐条查看关联</output>' : "";
+      info.innerHTML = `<span class="net-type" style="color:${n.color}">${esc(n.category || names[n.kind])}</span>
+        ${n.code && n.kind !== "standard" ? "<small>" + esc(n.code) + "</small>" : ""}
+        ${command("close", "×", "关闭详情")}<strong>${esc(n.label)}</strong>${focus}${trace}${rows}${service}`;
       info.classList.toggle("left", n.x * zoom + tx > area.clientWidth * 0.5);
     }
     function select(n) {
@@ -849,7 +802,7 @@
           collapse();
           return;
         }
-        if (!plane.branch) beforeOpen = { zoom, tx, ty };
+        if (!plane.branch) beforeOpen = viewport();
         opened.clear();
         opened.add(n.key);
         active = null;
@@ -887,6 +840,7 @@
       };
     }
     function scaleTo(k, p = { x: area.clientWidth / 2, y: area.clientHeight / 2 }) {
+      fitting = false;
       const next = clamp(zoom * k, 0.22, 3.8);
       tx = p.x - ((p.x - tx) * next) / zoom;
       ty = p.y - ((p.y - ty) * next) / zoom;
@@ -903,8 +857,8 @@
       clearTimeout(pendingOpen);
       const target = at(e),
         p = point(e);
-      (target?.el || area).focus({ preventScroll: true });
       gesture = { id: e.pointerId, n: target, start: p, x: target?.x ?? tx, y: target?.y ?? ty, moved: false };
+      (target?.el || area).focus({ preventScroll: true });
       (target?.el || area).setPointerCapture(e.pointerId);
     };
     area.onpointermove = (e) => {
@@ -918,6 +872,7 @@
         gesture.moved = true;
         tip.hidden = true;
         if (!n || plane.branch || local || n === root) {
+          fitting = false;
           tx = (n ? (gesture.ox ??= tx) : x) + dx;
           ty = (n ? (gesture.oy ??= ty) : y) + dy;
           transform();
@@ -931,6 +886,8 @@
         return;
       }
       const n = at(e);
+      const peer = peerOf(n);
+      if (active && peer !== traced) highlight(active, peer);
       if (!active && hot !== n) highlight(n);
       if (!n || active) {
         tip.hidden = true;
@@ -990,10 +947,12 @@
       tip.hidden = true;
       if (!gesture) highlight(active);
     };
-    area.onfocusin = (e) => {
+    function focusNode(e) {
       const n = at(e);
       if (!n) return;
-      if (n.el.matches(":focus-visible")) {
+      // A pointer may inherit :focus-visible from the previous keyboard focus.
+      // Do not pan before select() captures the original viewport on pointerup.
+      if (!gesture && !fitting && n.el.matches(":focus-visible")) {
         const a = n.el.getBoundingClientRect(),
           b = area.getBoundingClientRect();
         if (!b.width || !b.height) return;
@@ -1001,16 +960,17 @@
         ty += ((Math.max(0, b.top + 8 - a.top) - Math.max(0, a.bottom + 8 - b.bottom)) * area.clientHeight) / b.height;
         transform();
       }
-      if (!active) highlight(n);
-    };
-    area.onfocusout = () => {
-      if (!active && !replacing) highlight(null);
-    };
+      highlight(active || n, peerOf(n));
+    }
+    function blurNode() {
+      if (!replacing) highlight(active);
+    }
+    area.addEventListener("focusin", focusNode);
+    area.addEventListener("focusout", blurNode);
     function closeDetails() {
-      const owner = active;
-      const returnFocus = info.contains(document.activeElement);
+      if (area.contains(document.activeElement) || info.contains(document.activeElement))
+        active?.el?.focus({ preventScroll: true });
       select(null);
-      if (returnFocus) owner?.el?.focus({ preventScroll: true });
     }
     box.onkeydown = (e) => {
       clearTimeout(pendingOpen);
@@ -1030,6 +990,14 @@
         else return;
         e.preventDefault();
         e.stopPropagation();
+      } else if (active && at(e) && !e.altKey && !e.metaKey && !e.ctrlKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        const near = incident(active).map((edge) => edge.a === active ? edge.b : edge.a);
+        if (!near.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const i = near.indexOf(at(e));
+        const next = e.key === "ArrowRight" ? (i + 1) % near.length : (i <= 0 ? near.length : i) - 1;
+        near[next].el.focus({ preventScroll: true });
       } else if (at(e) && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
         e.stopPropagation();
@@ -1067,7 +1035,7 @@
         transform();
       } else if (d.do === "back") collapse();
       else if (d.do === "local" && active && !local && !plane.branch) {
-        beforeOpen = { zoom, tx, ty };
+        beforeOpen = viewport();
         local = active;
         active = null;
         tip.hidden = true;
@@ -1085,8 +1053,8 @@
       else if (d.do === "out") scaleTo(1 / 1.2);
       else if (d.do === "close") closeDetails();
     };
-    let size = [area.clientWidth, area.clientHeight];
-    let timer;
+    let size = [area.clientWidth, area.clientHeight], measured = size;
+    let timer, fullscreen;
     const resize = new ResizeObserver(() => {
       if (!box.isConnected) {
         resize.disconnect();
@@ -1095,10 +1063,20 @@
       if (!area.clientWidth || !area.clientHeight) return;
       if (Math.abs(size[0] - area.clientWidth) < 2 && Math.abs(size[1] - area.clientHeight) < 2) return;
       clearTimeout(timer);
+      const switching = fullscreen !== box.classList.contains("net-full");
       timer = setTimeout(() => {
         if (!box.isConnected || !area.clientWidth || !area.clientHeight) return;
         if (size[0] === area.clientWidth && size[1] === area.clientHeight) return;
+        const view = viewport();
         size = [area.clientWidth, area.clientHeight];
+        // A small resize needs a new viewport, not another layout. Compare with
+        // the last planned size so incremental changes cannot drift indefinitely.
+        if (!switching && view && !plane.branch && size.every((v, i) => Math.abs(v - measured[i]) < 24)) {
+          svg.setAttribute("viewBox", "0 0 " + size.join(" "));
+          restoreView(view);
+          transform();
+          return;
+        }
         // A resize rebuilds both SVG nodes and the detail controls. Keep the actual
         // focus owner, which can differ from the node with an open detail panel.
         const focused = document.activeElement;
@@ -1106,12 +1084,12 @@
         const detailAction = info.contains(focused) ? focused.dataset.do : "";
         const service = info.contains(focused) && focused.dataset.shellServiceId;
         const scroll = info.scrollTop;
-        draw();
+        draw(view);
         if (active) info.scrollTop = scroll;
         const next = node?.el || all("button", info).find((button) =>
           (detailAction && button.dataset.do === detailAction) || (service && button.dataset.shellServiceId === service));
         next?.focus({ preventScroll: true });
-      }, 70);
+      }, switching ? 0 : links.length >= 30 ? 180 : 70);
     });
     resize.observe(area);
     draw();
@@ -1128,9 +1106,7 @@
           opened: plane?.branch?.owner?.key,
           pins: [...pins],
           beforeOpen,
-          zoom,
-          tx,
-          ty,
+          ...viewport(),
           scroll: info.scrollTop,
         };
       },
@@ -1139,14 +1115,14 @@
         clearTimeout(pendingOpen);
         clearTimeout(timer);
         box.onclick = box.onkeydown = null;
+        area.removeEventListener("focusin", focusNode);
+        area.removeEventListener("focusout", blurNode);
         area.onwheel =
           area.onpointerdown =
           area.onpointermove =
           area.onpointerup =
           area.onpointercancel =
           area.onpointerleave =
-          area.onfocusin =
-          area.onfocusout =
           area.ondblclick =
             null;
       },

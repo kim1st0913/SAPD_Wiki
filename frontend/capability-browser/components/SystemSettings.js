@@ -192,21 +192,23 @@
     const stale = !fresh && hasSnapshot && Boolean(loadedAt);
     const label = { error: "读取失败", loading: "正在读取", idle: "尚未读取" }[status] || "状态未知";
     const timestamp = loadedAt ? `${fresh ? "最近读取" : "上次成功读取"} ${loadedAt}${stale ? "，以下为上次快照" : ""}` : "";
+    const subject = { service: "服务状态", connections: "客户端连接记录", audit: "审计记录" }[key];
+    const unavailable = status === "error" ? subject + "读取失败。" : "";
     return {
-      fresh, stale, label, status,
+      fresh, stale, label, status, subject,
       notice: [
-        status === "error" ? error || "读取失败，请重试。" : "",
+        unavailable ? unavailable + error : "",
         timestamp,
       ].filter(Boolean).join(" · "),
     };
   }
 
   function readNotice(read) {
-    const retry = ["error", "unknown"].includes(read.status);
+    const retry = ["error", "unknown", "degraded"].includes(read.status);
     if (!read.notice && !retry) return "";
     return `<div class="system-settings-actions" role="status">
       <span>${escapeHtml(read.notice || "未取得有效状态。")}</span>
-      ${retry ? '<button type="button" data-settings-refresh>重新读取</button>' : ""}
+      ${retry ? `<button type="button" data-settings-refresh aria-label="重新读取${escapeHtml(read.subject)}">重新读取</button>` : ""}
     </div>`;
   }
 
@@ -220,9 +222,9 @@
           <div>
             <span>CLIENT CONNECTIONS</span>
             <h2 id="mcpConnectionsTitle">客户端连接记录</h2>
-            <p>初始化成功后记录客户端自报的名称、版本和连接时间。记录不能证明软件身份或当前在线状态。</p>
+            <p>每次初始化成功后记录客户端自报的名称、版本和时间。桥接程序可能先发起探测，同一次使用会留下多条记录。记录不能证明软件身份或当前在线状态。</p>
           </div>
-          <b class="system-settings-state">${!read.fresh ? read.label : connections.length ? `已记录 ${connections.length} 个` : "尚无记录"}</b>
+          <b class="system-settings-state">${!read.fresh ? read.label : connections.length ? `已记录 ${connections.length} 条` : "尚无记录"}</b>
         </header>
         ${readNotice(read)}
         ${connections.length
@@ -254,6 +256,10 @@
     if (!complete && audit.state === "unknown" && !model.mcpReadState?.audit) {
       read.status = "unknown";
       read.label = "状态未知";
+    }
+    if (read.fresh && audit.state === "degraded") {
+      read.status = "degraded";
+      read.notice = ["审计服务报告异常，记录可能不完整。", read.notice].filter(Boolean).join(" · ");
     }
     const available = read.fresh || read.stale;
     const meaningfulLimit = (n) => Number.isInteger(n) && n > 0;

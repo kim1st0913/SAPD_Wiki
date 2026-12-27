@@ -2,9 +2,9 @@
 
 ## 1. 文档状态
 
-- 契约版本：`1.2`
+- 契约版本为 `1.3`
 - 初始确认日期：`2026-07-19`
-- 当前状态：0.4.3 保护规则已实现，2026-12-13 隔离验收通过。真实批次和正式发布另验。
+- 0.5.0 候选已在合成批次验证逐项裁定与局部恢复。真实导入、生产清理和正式发布须分别授权与验收。
 - 适用范围：项目正式基础库的 Excel 导入、审批、来源追踪、导入摘要导出和 staging / review 生命周期。
 - 不适用范围：用户库导入、成熟度客户资料导入、前端页面导入向导和历史重复来源引用的存量去重。
 
@@ -21,7 +21,7 @@
 - `review_decisions` 因已有局部去重没有重复增长；
 - `export-second-batch-summary` 未指定 job 时选择了结束时间最新的 rejected job，而不是最新 approved job。
 
-上述 smoke 未写入正式主库。它证明新导入不依赖已清理的历史 staging，但当前实现缺少审批幂等、来源引用幂等、中间数据终结和默认导出状态过滤。
+上述 smoke 未写入正式主库。它证明新导入不依赖已清理的历史 staging，当时仍缺少审批幂等、来源引用幂等、中间数据终结和默认导出状态过滤。
 
 ## 3. 导入任务生命周期
 
@@ -63,6 +63,10 @@ stage
 `stage-excel` 将本次选择的工作表、来源、目标及依赖状态绑定到 `stage_summary.review_preview`。审批时重新计算。无预览、摘要或来源变化、阻断校验、未处置冲突、端点缺失时停止。即使来源文件相同，也不能借已批准的工作表放行其他表。
 
 人工对象、关系及其来源在更新和清理前均需检查。保留现值使用 `keep-manual <import_job_id> --staging-id <id> --preview-digest <digest> --reviewer <name> --reason <text>`，一条决定只适用于这一版预览中的一个受保护目标。姓名与理由用于追溯，不能代替授权。决定失效后需重新预览，不能强行覆盖或自动忽略可选关系。
+
+0.5.0 生成 v2 预览。每条人工保留记录须同时匹配预览摘要、暂存记录、目标类型、目标标识、目标摘要和拟执行操作。即使同批操作相同，也不能共用、互换或重复登记决定。重新预览会保留历史决定供查阅，旧决定不能放行新预览。
+
+已批准的 v1 批次按原预览摘要、操作、裁定人、理由和决定记录复核，不追补新字段。未批准的 v1 批次在审批时返回 `PREVIEW_DRIFT`，须重新执行原范围的 `stage-excel`，核对新预览并重新裁定。前一轮的原始决定不随预览升级而生效。
 
 基础库导出复核已批准范围、受保护决定和有向关系。内容发布另核父版本及查询、资产候选的指纹。验证失败时保留上一可用版本。验收见[四组验收记录](../06-implementation/four-group-acceptance-0.4.3.md)。
 
@@ -139,18 +143,16 @@ target_type
 
 ## 6. 按 job 的验收后清理命令
 
-### 6.1 计划命令
+### 6.1 单批清理
 
-以下是待实现的规范命令，当前尚不可用：
+以下命令中的 `DB` 代表已获准操作的独立副本，`JOB` 代表已验收的单个任务，`ARCHIVE` 代表受控恢复包目录。先检查任务状态、预计删除数、来源与正式表指纹。只有核准范围一致时才执行第二条。
 
 ```bash
-python3 scripts/sapd_wiki.py finalize-import <import-job-id>
-python3 scripts/sapd_wiki.py finalize-import <import-job-id> \
-  --apply \
-  --allow-project-db-write
+python3 scripts/sapd_wiki.py --db "$DB" finalize-import "$JOB"
+python3 scripts/sapd_wiki.py --db "$DB" finalize-import "$JOB" --apply --output-root "$ARCHIVE"
 ```
 
-第一条默认 dry-run，只打印 job 状态、预计删除数量、正式表基线和停止原因。第二条才允许写入真实主库。
+第一条只读。第二条在写事务内重新读取当前任务和正式表，并在删除前验证恢复包。涉及项目真实库时还需已有授权及 `--allow-project-db-write`。清理和批准是两个独立动作。
 
 ### 6.2 可清理状态
 
@@ -179,11 +181,29 @@ python3 scripts/sapd_wiki.py finalize-import <import-job-id> \
 ### 6.4 安全与回退
 
 - 默认 dry-run；真实主库 apply 必须显式确认。
-- 使用 `BEGIN IMMEDIATE`，删除计数与 dry-run 不一致时回滚。
+- 使用 `BEGIN IMMEDIATE`，实际删除数与该事务重算的计划不符时回滚。跨次预检与执行的差异由操作者复核。
 - 普通单 job 清理先导出该 job 的三张中间表为临时局部恢复包；批量清理或同时执行 `VACUUM` 时必须建立完整主库 checkpoint。
 - 清理后执行 `integrity_check`、`foreign_key_check` 和正式表逻辑指纹检查。
 - 已清理 job 再次 finalize 应返回 `already_finalized`，删除数为 `0`。
 - 不默认执行 `VACUUM`。删除页留给 SQLite 复用；只有达到维护阈值或批量清理时独立执行原地压缩。
+
+### 6.5 在新副本恢复单批审查明细
+
+清理结果中的 `recovery.manifest` 指向该批的 `manifest.json`。妥善保管清单和三份明细，里面含原始字段及人工裁定。v2 清单将批次快照、正式表指纹、删除数和按原顺序写出的三张表绑定到 `import_jobs` 的 `recovery_sha256`。归档文件使用 UTF-8 字节计算 SHA-256。该摘要只能检验现有清理记录与恢复包的一致性，无法替代审批授权。
+
+将 `MANIFEST` 设为上述清单路径，将 `NEW_DB` 设为独立目录中尚不存在的文件。输出目录应已存在且无链接，不能使用项目的 `data` 或 `frontend` 目录。
+
+```bash
+python3 scripts/restore_import_review.py "$JOB" --db "$DB" --manifest "$MANIFEST" --destination "$NEW_DB"
+```
+
+工具从只读连接复制源库，在临时副本按原顺序恢复三张表和清理前的任务摘要，校验审批、每表行数、正式数据指纹、外键与完整性。全部通过才以独占方式创建目标文件。返回 `restored_review_copy` 后，核对原任务状态、`restored` 计数及决定顺序。成功不会重开批准、调整正式数据、覆盖源库或替换默认库。
+
+- 若进程在正式提交后、清单状态更新前退出，已完成清理的数据库记录可与 `committing` 清单交叉核验。再次对同一批执行获准的清理会校正清单状态，删除数为零。
+- 若批次、正式表或来源文件登记在清理后已变化，停止恢复并寻找匹配时点的独立备份。不能为通过验证而改写摘要、补造回执或合并到当前库。
+- 清单已回滚、任一明细损坏、目标已有文件或残留事务文件均拒绝生成副本。早期清理记录没有 v2 摘要时，需结合原始备份人工复核。
+
+隔离复验使用 `tests/test_import_approval_lifecycle.py` 和 `tests/test_multi_source_reference_ownership.py`，涵盖旧版已批读回、旧版未批重新预览、同批裁定互换、命令行恢复及归档和来源变更。
 
 ## 7. 默认导出只选择 approved 任务
 

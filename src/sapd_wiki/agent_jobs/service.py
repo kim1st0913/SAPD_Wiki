@@ -20,11 +20,20 @@ class JobService:
     def _manifest(self, db, job):
         parent = (self.store.load(db, job["parent_job_id"], job["owner"])
                   if job["parent_job_id"] else None)
-        if parent and (parent["state"] != "pending_review"
+        if parent and (parent["state"] != "pending_review" or parent["operation"] != "draft"
+                       or parent["parent_job_id"] is not None
                        or digest(parent["result"]) != parent["result_sha256"]
                        or digest(parent["manifest"]) != parent["manifest_sha256"]
                        or not self._dispatch_matches(db, parent)):
             raise JobError("PARENT_CHANGED", 409)
+        if parent:
+            # A new destination needs its own approval. Do not let that bypass a
+            # changed or expired source task, even through a direct API request.
+            try:
+                self._check(db, parent)
+                check_result(parent, parent["result"])
+            except (JobError, ProtocolViolation) as exc:
+                raise JobError("PARENT_CHANGED", 409) from exc
         return manifest(job, self.profiles[job["target_profile_id"]], self.evidence, parent)
 
     def _check(self, db, job):
@@ -33,6 +42,13 @@ class JobService:
         if (digest(job["manifest"]) != job["manifest_sha256"]
                 or digest(self._manifest(db, job)) != job["manifest_sha256"]):
             raise JobError("MANIFEST_CHANGED", 409)
+
+    def _check_lookup(self, db, job):
+        if (job["state"] != "unknown" or not job.get("lookup_available")
+                or job["target_profile_id"] != A2A or not job["remote"]
+                or job["cancelled_by_user"] or not self._dispatch_matches(db, job)):
+            raise JobError("RECONCILIATION_UNAVAILABLE", 409)
+        self._check(db, job)
 
     def _view(self, db, job, after=0):
         data = {k: job[k] for k in (
@@ -45,6 +61,12 @@ class JobService:
             target=job["manifest"]["target"], allowed_actions=actions(job["state"]),
             events=self.store.events(db, job["job_id"], after),
         )
+        if job["state"] == "unknown" and job.get("lookup_available"):
+            try:
+                self._check_lookup(db, job)
+                data["allowed_actions"] = ["reconcile"]
+            except JobError as exc:
+                data["blocked_reason"] = exc.code
         if job["state"] == "waiting_auth" and not job["pending"]["options"]:
             data["allowed_actions"] = ["cancel"]
         if any(action in data["allowed_actions"] for action in ("approve", "review", "input")):
@@ -113,6 +135,11 @@ class JobService:
                     raise JobError("REVISION_CONFLICT", 409)
                 if action == "cancel" and job["state"] in TERMINAL | {"cancelling", "unknown"}:
                     status = 200
+                elif action == "reconcile":
+                    self._check_lookup(db, job)
+                    job["lookup_available"] = False
+                    self.store.transition(db, job, "reconcile_queued", "LOOKUP_REQUESTED")
+                    status = 202
                 elif action not in actions(job["state"]):
                     raise JobError("INVALID_STATE", 409)
                 elif action == "cancel":
@@ -170,13 +197,22 @@ class JobService:
     def claim(self, target):
         """Only a queued and still-approved job may create a new dispatch record."""
         with self.store.transaction() as db:
-            row = db.execute("SELECT doc FROM jobs WHERE target=? AND state='queued' "
-                             "ORDER BY rowid LIMIT 1", (target,)).fetchone()
+            row = db.execute("SELECT doc FROM jobs WHERE target=? AND state IN ('queued','reconcile_queued') "
+                             "ORDER BY state='reconcile_queued' DESC, rowid LIMIT 1", (target,)).fetchone()
             if not row or db.execute("SELECT 1 FROM jobs WHERE target=? AND state IN ("
-                                     "'dispatching','running','waiting_input','waiting_auth','cancelling')",
+                                     "'dispatching','running','waiting_input','waiting_auth','cancelling','reconciling')",
                                      (target,)).fetchone():
                 return None
             job = json.loads(row["doc"])
+            if job["state"] == "reconcile_queued":
+                # A read ticket never consumes an approval or reserves a delivery.
+                if target != A2A or not self._dispatch_matches(db, job):
+                    self.store.transition(db, job, "quarantined", "DISPATCH_CONFLICT")
+                    return None
+                job["epoch"] += 1
+                db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
+                self.store.transition(db, job, "reconciling", "LOOKUP_STARTED")
+                return {**job, "_reconcile_revision": job["revision"]}
             try:
                 self._check(db, job)
             except JobError as exc:
@@ -213,7 +249,7 @@ class JobService:
 
     def _active(self, db, attempt, *, allow_recovery=False):
         job = self.store.load(db, attempt["job_id"], attempt["owner"])
-        recovering = (allow_recovery and job["state"] == "unknown"
+        recovering = (allow_recovery and job["state"] in ("unknown", "reconciling")
                       and attempt.get("_reconcile_revision") == job["revision"])
         if (job["epoch"] != attempt["epoch"] or job["attempt_id"] != attempt["attempt_id"]
                 or ("_reconcile_revision" in attempt and not recovering)
@@ -229,7 +265,7 @@ class JobService:
         """Recheck queued read tickets before even contacting the original peer."""
         with self.store.transaction() as db:
             job = self._active(db, ticket, allow_recovery=True)
-            if (job["state"] != "unknown" or job["target_profile_id"] != A2A
+            if (job["state"] not in ("unknown", "reconciling") or job["target_profile_id"] != A2A
                     or not job["remote"] or not self._dispatch_matches(db, job)):
                 raise ProtocolViolation()
             self._check(db, job)
@@ -239,7 +275,7 @@ class JobService:
         """Resume observation of an existing task after the original peer confirmed its identity."""
         with self.store.transaction() as db:
             job = self._active(db, ticket, allow_recovery=True)
-            if (job["state"] != "unknown" or job["target_profile_id"] != A2A
+            if (job["state"] not in ("unknown", "reconciling") or job["target_profile_id"] != A2A
                     or not remote or job["remote"] != remote or not self._dispatch_matches(db, job)):
                 raise ProtocolViolation()
             if job["cancelled_by_user"] or (needs_input and job.get("supplement_id")):
@@ -321,6 +357,9 @@ class JobService:
                         state, reason = "quarantined", "UNVERIFIED_RESULT"
                     else:
                         job.update(result=result, result_sha256=digest(result))
+            job["lookup_available"] = bool(state == "unknown" and reason == "DELIVERY_UNCONFIRMED"
+                                           and job["target_profile_id"] == A2A and job["remote"]
+                                           and not job["cancelled_by_user"])
             job.update(answer=None, pending=None)
             self.store.transition(db, job, state, reason)
 
@@ -330,13 +369,13 @@ class JobService:
             tickets = []
             for row in db.execute("SELECT doc FROM jobs WHERE state IN "
                                   "('dispatching','running','waiting_input','waiting_auth',"
-                                  "'cancelling','unknown')").fetchall():
+                                  "'cancelling','unknown','reconcile_queued','reconciling')").fetchall():
                 job = json.loads(row["doc"])
                 if not self._dispatch_matches(db, job):
                     job.update(pending=None, answer=None)
                     self.store.transition(db, job, "quarantined", "DISPATCH_CONFLICT")
                     continue
-                job.update(epoch=job["epoch"] + 1, pending=None, answer=None)
+                job.update(epoch=job["epoch"] + 1, pending=None, answer=None, lookup_available=False)
                 db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
                 reason = "RECOVERY_READ_ONLY"
                 can_read = bool(job["remote"]) and job["target_profile_id"] == A2A

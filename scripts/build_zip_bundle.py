@@ -30,7 +30,9 @@ for import_root in (SCRIPT_DIR, SRC_ROOT):
         sys.path.remove(import_value)
     sys.path.insert(0, import_value)
 
-from check_bundle_runtime import PLACEHOLDER_BACKEND, check_database_projection, sha256_file
+from check_bundle_runtime import (
+    MAC_DEMO_FILES, PLACEHOLDER_BACKEND, QUERY_SHA, check_database_projection, sha256_file, verify_mac_projection,
+)
 from create_user_db import initialize_user_db
 from sapd_wiki.projection_contract import build_release_projection_identity, parent_source_db_sha256
 from sapd_wiki.reviewed_roles import REVIEW_FILE
@@ -101,7 +103,7 @@ def tree_sha256(
     return digest.hexdigest(), len(files)
 
 
-def exclude_frontend_source_artifacts(frontend_root: Path) -> list[str]:
+def exclude_frontend_source_artifacts(frontend_root: Path, *, extra: set[str] | None = None) -> list[str]:
     """Remove editable source artifacts that must be served from the asset DB."""
 
     excluded: list[str] = []
@@ -111,7 +113,7 @@ def exclude_frontend_source_artifacts(frontend_root: Path) -> list[str]:
             not path.is_file()
             or (
                 path.suffix.casefold() not in FRONTEND_SOURCE_ARTIFACT_SUFFIXES
-                and relative_path not in FRONTEND_SOURCE_ARTIFACT_PATHS
+                and relative_path not in FRONTEND_SOURCE_ARTIFACT_PATHS and relative_path not in (extra or ())
             )
         ):
             continue
@@ -708,6 +710,10 @@ def build_bundle(args: argparse.Namespace) -> Path:
         or parent_source_db_sha256(args.base_db) != review.parent_source_db_sha256
     ):
         raise ValueError("OI-038 review manifest does not match the input databases")
+    is_mac = args.platform.startswith("mac-")
+    confirmed_mac = is_mac and getattr(args, "app_version", None) == "0.5.0"
+    if confirmed_mac and (not review or review.artifact_db_sha256 != QUERY_SHA):
+        raise ValueError("IMPORT_PUBLICATION_BLOCKED: macOS requires the confirmed query and role review")
     _require_new_output(args, bundle_root)
     bundle_root.mkdir(parents=True, exist_ok=False)
     (bundle_root / "app" / "frontend-dist").mkdir(parents=True)
@@ -726,20 +732,24 @@ def build_bundle(args: argparse.Namespace) -> Path:
     if args.frontend_dist:
         frontend_input = args.frontend_dist.expanduser()
         frontend_source = frontend_input.resolve()
+        demo_files = ({p.relative_to(frontend_source).as_posix() for p in frontend_source.rglob("*")
+                       if p.name.casefold() in MAC_DEMO_FILES} if is_mac else set())
         frontend_source_sha256, frontend_source_file_count = tree_sha256(
             frontend_source,
             excluded_suffixes=FRONTEND_SOURCE_ARTIFACT_SUFFIXES,
-            excluded_paths=FRONTEND_SOURCE_ARTIFACT_PATHS,
+            excluded_paths=FRONTEND_SOURCE_ARTIFACT_PATHS | demo_files,
         )
         copy_tree(frontend_source, bundle_root / "app" / "frontend-dist")
         excluded_frontend_sources = exclude_frontend_source_artifacts(
-            bundle_root / "app" / "frontend-dist"
+            bundle_root / "app" / "frontend-dist", extra=demo_files,
         )
         if args.content_asset_db:
             removed_frontend_originals = prepare_frontend_asset_runtime(
                 bundle_root / "app" / "frontend-dist",
                 args.content_asset_db.resolve(),
             )
+        if confirmed_mac:
+            verify_mac_projection(review, bundle_root / "app/frontend-dist")
         frontend_runtime_sha256, frontend_runtime_file_count = tree_sha256(
             bundle_root / "app" / "frontend-dist"
         )
@@ -800,8 +810,8 @@ def build_bundle(args: argparse.Namespace) -> Path:
         **projection_identity,
         "base_database": {
             "file": "sapd_wiki_base.sqlite3",
-            "data_version": args.data_version,
-            "schema_version": args.base_schema_version,
+            "data_version": review.knowledge_version if confirmed_mac else args.data_version,
+            "schema_version": review.database_schema_version if confirmed_mac else args.base_schema_version,
             "sha256": artifact_db_sha256,
         },
         **(

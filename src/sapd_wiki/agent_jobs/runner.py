@@ -28,7 +28,8 @@ class Runner:
         while not self.stopping.wait(.05):
             job = self.service.claim(target)
             if job:
-                self._run(adapter.start, job)
+                execute = adapter.reconcile if "_reconcile_revision" in job else adapter.start
+                self._run(execute, job)
 
     def _run(self, execute, job):
         try:

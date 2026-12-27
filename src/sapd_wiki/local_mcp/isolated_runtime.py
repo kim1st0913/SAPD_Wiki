@@ -18,13 +18,18 @@ def checked_sdk(profile: str) -> str:
 
 
 @contextmanager
-def isolated_application(*, profile: str, port: int, base: Path, assets: Path | None = None):
+def isolated_application(*, profile: str, port: int, base: Path, assets: Path | None = None,
+                         observation_store=None):
     """Run one selected SDK in its own interpreter. No implicit downgrade or database discovery."""
     checked_sdk(profile)
     if type(port) is not int or not 1024 <= port <= 65535 or port in (5173, 28774, 28775, 28776):
         raise ValueError("ISOLATED_LOOPBACK_PORT_REQUIRED")
     host = f"127.0.0.1:{port}"
     settings = {"canonical_host": host, "canonical_origin": "http://" + host}
+    if observation_store is not None:
+        from .audit import AuditLogger
+        settings.update(connection_store=observation_store,
+                        audit=AuditLogger(observation_store, period_key=secrets.token_bytes(32)))
     if profile == "legacy":
         from .base_query_service import BaseKnowledgeQueryService
         from .core_adapter import CoreKnowledgeServiceAdapter

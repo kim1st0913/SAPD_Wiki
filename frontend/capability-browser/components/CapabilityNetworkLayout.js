@@ -14,30 +14,30 @@
   const rect = (l, t, r, b) => ({ l, t, r, b });
   const meet = (a, b, pad = 0) => a.l < b.r + pad && a.r + pad > b.l && a.t < b.b + pad && a.b + pad > b.t;
   function pierces(a, b, r, pad = 0) {
+    return segmentHitsBox(a.x, a.y, b.x, b.y, r, pad);
+  }
+  function segmentHitsBox(ax, ay, bx, by, r, pad) {
     const l = r.l - pad,
       t = r.t - pad,
       u = r.r + pad,
       v = r.b + pad;
-    if ((a.x < l && b.x < l) || (a.x > u && b.x > u) || (a.y < t && b.y < t) || (a.y > v && b.y > v)) return false;
-    const dx = b.x - a.x,
-      dy = b.y - a.y;
+    if ((ax < l && bx < l) || (ax > u && bx > u) || (ay < t && by < t) || (ay > v && by > v)) return false;
+    const dx = bx - ax,
+      dy = by - ay;
     if (!dx || !dy) return true;
-    const x0 = (l - a.x) / dx,
-      x1 = (u - a.x) / dx,
-      y0 = (t - a.y) / dy,
-      y1 = (v - a.y) / dy;
+    const x0 = (l - ax) / dx,
+      x1 = (u - ax) / dx,
+      y0 = (t - ay) / dy,
+      y1 = (v - ay) / dy;
     return Math.max(0, Math.min(x0, x1), Math.min(y0, y1)) <= Math.min(1, Math.max(x0, x1), Math.max(y0, y1));
   }
   function intersects(a, b, c, d) {
-    const x = b.x - a.x,
-      y = b.y - a.y,
-      u = d.x - c.x,
-      v = d.y - c.y,
-      z = x * v - y * u;
+    return crossing(b.x - a.x, b.y - a.y, d.x - c.x, d.y - c.y, c.x - a.x, c.y - a.y);
+  }
+  function crossing(x, y, u, v, p, q) {
+    const z = x * v - y * u;
     if (Math.abs(z) < 1e-7) return false;
-    const p = c.x - a.x,
-      q = c.y - a.y,
-      ta = (p * v - q * u) / z,
+    const ta = (p * v - q * u) / z,
       tb = (p * y - q * x) / z;
     return ta > 1e-6 && ta < 0.999999 && tb > 1e-6 && tb < 0.999999;
   }
@@ -444,9 +444,10 @@
   function solve(e, placed, segments, W, H, strict = false, large = false) {
     const a = e.a,
       b = e.b,
-      obs = placed.filter((n) => n !== a && n !== b);
+      obs = placed.filter((n) => n !== a && n !== b).map((n) => n.box);
     const clear = (p, q) => {
-      for (let o of obs) if (pierces(p, q, o.box, 1.8)) return false;
+      const x = p.x, y = p.y, u = q.x, v = q.y;
+      for (const o of obs) if (segmentHitsBox(x, y, u, v, o, 1.8)) return false;
       return true;
     };
     const charge = (p, q, budget = Infinity) => {
@@ -483,7 +484,7 @@
     // Visibility graph over padded corners; A* with deterministic tie-breaking.
     const candidates = [a, b],
       gap = 2.3 + ((placed.indexOf(a) * 223 + placed.indexOf(b) * 109) % 251) / 142;
-    for (let { box: o } of obs) {
+    for (const o of obs) {
       for (let x of [o.l - gap, o.r + gap])
         for (let y of [o.t - gap, o.b + gap]) {
           const p = point(x, y);
@@ -650,8 +651,9 @@
     nodes.forEach((n, i) => Object.assign(n, state.p[i]));
     edges.forEach((e, i) => (e.path = [e.a, ...state.links[i], e.b]));
   }
-  // Only for dense multi-owner components. Keep physically connected neighbours
-  // together, with a little extra clearance for the endpoints of many paths.
+  // The largest measured default graph is 60 nodes / 119 edges. For larger
+  // graphs use one placement pass, still checking every label and route.
+  const withinBudget = (nodes, edges) => nodes.length <= 60 && edges.length <= 120;
   function scatter(nodes, edges, root, W, H, graph, phase) {
     const body = nodes.filter((n) => n !== root);
     const cx = W * 0.5,
@@ -705,17 +707,22 @@
       }
     }
     const order = body.sort((a, b) => graph.get(b).length - graph.get(a).length);
+    const refinable = withinBudget(nodes, edges);
+    nodes.forEach((n, i) => Object.assign(n, point(x[i], y[i])));
+    const refine = (packed) => {
+      if (refinable) components.CapabilityNetworkPlacement.refine(order, nodes, edges, graph, W, H, api, packed);
+    };
+    refine(false);
     const placed = [root];
     Object.assign(root, pose(root, cx, cy, 0));
     for (let n of order) {
-      const i = index.get(n);
       let found = false;
       seek: for (let radius = 0; radius < Math.max(W, H); radius += 9) {
         const num = 1 + Math.ceil(radius * 0.47);
         for (let k = 0; k < num; k++) {
           const theta = (k * tau) / num + radius;
-          const a = x[i] + radius * Math.cos(theta),
-            b = y[i] + radius * 0.68 * Math.sin(theta);
+          const a = n.x + radius * Math.cos(theta),
+            b = n.y + radius * 0.68 * Math.sin(theta);
           for (let side of n.kind === "standard" ? [0, 1] : [b < cy ? 1 : 0, b < cy ? 0 : 1, 2, 3]) {
             const p = pose(n, a, b, side);
             if (!vacant(p, placed, W, H)) continue;
@@ -728,6 +735,7 @@
       }
       if (!found) return null;
     }
+    refine(true);
     return 0;
   }
 
@@ -737,20 +745,19 @@
     const scale = Math.max(1, Math.sqrt((area * 1.72) / (width * height)), 520 / width);
     let w = Math.round(width * scale),
       h = Math.round(height * scale);
-    const g = family(nodes, edges, root);
+    let g = family(nodes, edges, root);
     const density = edges.length - nodes.length + 1;
-    const feasible =
-      density < 14 &&
-      !g.groups.some((c) =>
-        c.joins.some((v, i) =>
-          c.joins.slice(i + 1).some((u) => g.graph.get(u).filter((p) => g.graph.get(v).includes(p)).length >= 3),
-        ),
-      );
+    const feasible = !components.CapabilityNetworkPlacement.dense(g, root, density);
     if (!feasible) {
+      // Sort copies only. Input order can vary across identical projections.
+      const compare = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+      nodes = [root, ...nodes.filter((n) => n !== root).sort(compare)];
+      edges = [...edges].sort((a, b) => compare(a.a, b.a) || compare(a.b, b.b));
+      g = family(nodes, edges, root);
       seed(g, root, w, h, 0);
       let score = Infinity,
         win = null;
-      for (let stage = 0; stage < 2; stage++) {
+      for (let stage = 0; stage < (withinBudget(nodes, edges) ? 2 : 1); stage++) {
         if (scatter(nodes, edges, root, w, h, g.graph, stage) == null) continue;
         const c = route(edges, nodes, w, h, false);
         if (c < score) {
@@ -876,22 +883,9 @@
   }
 
   Object.assign(api, {
-    plan,
-    solve,
-    moveClear,
-    layout,
-    route,
-    cut,
-    pose,
-    vacant,
-    save,
-    load,
-    intersects,
-    len,
-    fragments,
-    pack,
-    family,
-    pierces,
+    plan, layout, pack, family, moveClear, save, load,
+    pose, vacant, pierces, intersects, crossing, segmentHitsBox, len,
+    solve, route, cut, fragments,
   });
   components.CapabilityNetworkLayout = api;
 })();

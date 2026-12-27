@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clients_050 import stock_result, timings
 from list_isolated_mcp import (
-    Bridge, NAMES, bridge_session, checked_directory, endpoint, read_result,
+    Bridge, LEGACY, NAMES, bridge_session, checked_directory, checked_first_query, endpoint, read_result,
+    verify_observation,
 )
 
 DIRECTORY = {"tools": [{"name": name, "annotations": {"readOnlyHint": True},
@@ -50,6 +51,40 @@ class ListingTests(unittest.TestCase):
                       {"tools": [DIRECTORY["tools"][0]] * 5}):
             with self.assertRaises(ValueError):
                 checked_directory(wrong)
+
+    def test_first_success_needs_exact_structured_hit(self):
+        hit = {"canonical_ref": "fixture://objects/public-a", "display_name": "Synthetic common Alpha",
+               "code": "STD-A"}
+        identity = {"knowledge_version": "base-test", "correlation_id": "first"}
+        payload = dict(identity, contract_version="sapd-mcp-tools-v1", content_trust="untrusted_reference",
+                       data={"items": [hit]})
+        valid = {"structuredContent": payload}
+        self.assertEqual(checked_first_query(valid), {**hit, **identity})
+        for field in hit:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                checked_first_query({"structuredContent": dict(payload, data={"items": [{**hit, field: "wrong"}]})})
+        for change in ({"knowledge_version": ""}, {"correlation_id": False}, {"contract_version": "old"},
+                       {"content_trust": "trusted"}, {"data": {"items": []}}, {"data": {"items": [hit, hit]}}):
+            with self.assertRaises(ValueError):
+                checked_first_query({"structuredContent": {**payload, **change}})
+        for change in ({"isError": True}, {"isError": 0}, {"error": {}}, {"resultType": "input_required"}):
+            with self.assertRaises(ValueError):
+                checked_first_query({**valid, **change})
+
+    def test_first_success_needs_matching_connection_and_audit(self):
+        first = {"knowledge_version": "base-test", "correlation_id": "first"}
+        event = dict(first, duration_ms=0, tool_name=NAMES[0], returned_count=1)
+        for mode, n, probes in (("discover", 0, 0), ("initialize", 1, 0), ("bridge", 2, 1)):
+            record = dict(event, protocols=[LEGACY] * n, initializations=n, bridge_probes=probes)
+            verify_observation(first, record, mode=mode)
+            for delta in ({"duration_ms": False}, {"duration_ms": -1}, {"tool_name": NAMES[1]},
+                          {"returned_count": True}, {"returned_count": 0}, {"correlation_id": "another"},
+                          {"knowledge_version": "stale"}, {"initializations": False}, {"protocols": ["other"]},
+                          {"bridge_probes": True}, {"bridge_probes": 1 - probes}, {"extra": 0}):
+                with self.subTest(mode=mode, delta=delta), self.assertRaises(ValueError):
+                    verify_observation(first, {**record, **delta}, mode=mode)
+            with self.assertRaises(ValueError):
+                verify_observation(first, {}, mode=mode)
 
     def test_printed_log_and_exit_zero_are_insufficient(self):
         message = "[123] Received message: " + json.dumps({"result": DIRECTORY}) + "\n"

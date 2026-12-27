@@ -2,15 +2,19 @@
 
 > 状态：`active / current source of truth`
 >
-> 更新日期：2026-12-26
+> 更新日期：2026-12-27
 >
 > 适用产物：macOS ARM64 DMG、Windows x64 no-license ZIP
 
 ## 当前版本与冻结记录
 
+0.5.0 第六批的 Mac 候选用于本机隔离验收。每次装配都要核对后端、前端、查询库和内容资产的实际版本。备份旧运行目录并核实可恢复后再切换，升级中断须先恢复。不得带入个人工作区、用户报告或独立演示页面。程序目录的更新不能覆盖用户记录。
+
+新建用户库和已有库分开检查。匹配的 0.3 库直接打开，重启须保持原文件和版本记录。0.2 库须按[用户库升级流程](../06-implementation/user-database-governance-and-stable-key-design.md)先预检、备份并确认。遇未知版本、损坏或事务副文件残留且主文件缺失时保留现场。旧项目在原应用、原浏览器和原地址查看。临时应用通过后仍要另验安装、覆盖升级、卸载重装及恢复。
+
 0.4.3 [四组开发与隔离验收](../06-implementation/four-group-acceptance-0.4.3.md)已完成 Web 与临时运行时验证。本轮未构建、安装或发布。下一次交付按实际平台分别验证进程退出、MCP 分项状态、原对象回访、旧用户库兼容与导出路径。正式迁移须另有授权和可恢复备份。旧版批量按钮断言已按单维保存规则修正，桌面回归仍须验证保存、重开与失败恢复。
 
-第二批共享前端和隔离评估的 Web 结果见[测试矩阵](../07-governance/project-test-workflow-and-case-matrix.md)。构建时不启用 `SAPD_AGENT_JOB_LAB`、`SAPD_MATURITY_WORKSPACE_DIR` 或 `SAPD_MATURITY_CANDIDATE_DIR`，不带入试用库、报告、临时运行密钥或 SDK 2 候选环境。重新生成基础包前必须处理 [26 项措施的数据库引用缺口](../06-implementation/data-repair-rehearsal-0.5.0.md)，复核清单与实际基础库的版本。
+第二批共享前端和隔离评估的 Web 结果见[测试矩阵](../07-governance/project-test-workflow-and-case-matrix.md)。构建时不启用 `SAPD_AGENT_JOB_LAB`、`SAPD_MATURITY_WORKSPACE_DIR` 或 `SAPD_MATURITY_CANDIDATE_DIR`，不带入试用库、报告、临时运行密钥或 SDK 2 候选环境。26 项措施已按确认的原件补齐 534 条来源。本轮交付按[现行数据版本](../06-implementation/data-publication-rehearsal-0.5.0.md)核对查询库、资产、岗位和页面文件，旧演练副本不得装配。
 
 [成熟度候选目录](../08-maturity/050-storage-rehearsal.md)仅限临时本机服务和隔离用户态，禁止用于 5173 和桌面安装态。[岗位修复副本](../06-implementation/data-repair-rehearsal-0.5.0.md)中的确认映射与校验清单须成套验收。现有发布包保持原样。
 

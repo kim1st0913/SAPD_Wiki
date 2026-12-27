@@ -68,7 +68,7 @@ const requiredApiSnippets = [
   'parsed.path == "/api/v1/user/notes"',
   'parsed.path.startswith("/api/v1/user/notes/")',
   'request_path.startswith("/api/v1/user/workspaces")',
-  "def ensure_user_workspace_tables",
+  "self.open_connection(create_tables=USER_WORKSPACE_TABLES)",
   "def list_workspaces",
   "def create_workspace",
   "def add_workspace_item",
@@ -77,7 +77,7 @@ const requiredApiSnippets = [
   "create_workspace",
   "upsert_workspace_item",
   'request_path.startswith("/api/v1/user/data-baskets")',
-  "def ensure_user_data_basket_tables",
+  "self.open_connection(create_tables=USER_DATA_BASKET_TABLES)",
   "def list_data_baskets",
   "def create_data_basket",
   "def add_data_basket_item",
@@ -87,7 +87,7 @@ const requiredApiSnippets = [
   "upsert_data_basket_item",
   'request_path.startswith("/api/v1/user/export-profiles")',
   'request_path.startswith("/api/v1/user/exports")',
-  "def ensure_user_export_tables",
+  "self.open_connection(create_tables=USER_EXPORT_TABLES)",
   "def list_export_profiles",
   "def create_export_profile",
   "def delete_export_profile",
@@ -312,6 +312,14 @@ function main() {
   addCheck(checks, "user_write_api_security_present", requiredApiSnippets.every((snippet) => runLocalServer.includes(snippet)), {
     missing: requiredApiSnippets.filter((snippet) => !runLocalServer.includes(snippet)),
   });
+  const runtimeInit = runLocalServer.split("class BundleRuntime", 2)[1]?.split("def resolve_import_dir", 1)[0] ?? "";
+  addCheck(checks, "desktop_existing_user_db_checked_without_implicit_migration",
+    runtimeInit.includes("inspect_desktop_user(self.user_db") &&
+      !/ensure_user_|initialize_user_db|ALTER TABLE|CREATE TABLE/.test(runtimeInit) &&
+      runLocalServer.includes("result = check_bundle(bundle_root, read_only=True)") &&
+      runLocalServer.includes("inspect_desktop_tables(connection)") &&
+      runLocalServer.includes("os.path.samestat(self._user_identity") &&
+      runLocalServer.includes('statement.replace("CREATE TABLE", "CREATE TEMP TABLE", 1)'));
   addCheck(checks, "design_required_snippets_present", requiredDesignSnippets.every((snippet) => design.includes(snippet)), {
     missing: requiredDesignSnippets.filter((snippet) => !design.includes(snippet)),
   });

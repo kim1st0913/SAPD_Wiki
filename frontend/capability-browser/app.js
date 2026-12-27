@@ -10187,13 +10187,15 @@ function syncBrowserRoute(route, { replace = false, fromDirectory = false } = {}
   const query = routePreservesQuery(normalized) ? routeQueryString(route) : "";
   const nextHash = normalized === "/" ? "" : `#${normalized}${query}`;
   const nextPath = appRouteBasePath();
-  if (window.location.pathname === nextPath && window.location.hash === nextHash) return;
+  const same = window.location.pathname === nextPath && window.location.hash === nextHash;
+  if (same && Number.isInteger(window.history.state?.sapdDepth)) return;
   const nextUrl = `${nextPath}${window.location.search}${nextHash}`;
   const depth = Number(window.history.state?.sapdDepth || 0);
-  if (replace) window.history.replaceState({ route: normalized, sapdDepth: depth }, "", nextUrl);
+  if (replace || same) window.history.replaceState({ route: normalized, sapdDepth: depth }, "", nextUrl);
   else window.history.pushState({
     route: normalized, sapdDepth: depth + 1, r42FromDirectory: fromDirectory, sapdPreviousRoute: routeFromBrowserLocation(),
   }, "", nextUrl);
+  state.activeRouteDepth = window.history.state.sapdDepth;
   window.sapdComponents?.AppShell?.updateDirectoryBackLink?.(normalized);
 }
 
@@ -10212,10 +10214,10 @@ function activateRoute(route, options = {}) {
   const enterIssues = isWorkbenchIssueRoute && (routeChanged || options.workbenchIssueId || options.workbenchIssueStatus || options.resetIssueFilters);
   const origin = state.activeRoute;
   const leavingProject = routeChanged && state.activeView === "workbench" && workbenchRouteType() === "maturity-project";
-  // Undo one traversal for both prompts. Replacing the previous entry would erase the project list.
-  const offset = leavingProject && options.fromBrowser && window.history?.go
-    ? state.activeRouteDepth - (window.history.state?.sapdDepth || 0) : 0;
-  if (offset && state.restoringMaturityHistory) return false;
+  // Roll back app-owned entries for either draft without overwriting the previous list.
+  const depth = window.history?.state?.sapdDepth;
+  const offset = options.fromBrowser && window.history?.go && Number.isInteger(depth) ? state.activeRouteDepth - depth : 0;
+  if (offset && state.restoringRouteHistory) return false;
   const resume = () => {
     if (state.activeRoute !== origin) return;
     if (offset) window.history.go(-offset);
@@ -10231,7 +10233,7 @@ function activateRoute(route, options = {}) {
     && deferIssueNavigation(afterIssue, target.description || target.route || "新页面");
   if (pendingIssue || deferScore()) {
     if (offset) {
-      state.restoringMaturityHistory = true;
+      state.restoringRouteHistory = true;
       window.history.go(offset);
     } else if (keepDirectory) syncBrowserRoute(origin, { fromDirectory: true });
     else if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : origin, { replace: true });
@@ -10324,12 +10326,15 @@ function activateRoute(route, options = {}) {
 
 function restoreRouteFromLocation() {
   const route = routeFromBrowserLocation();
-  if (normalizeAppRoute(route) === state.activeRoute) state.restoringMaturityHistory = false;
   // A history traversal can emit both popstate and hashchange. Replaying the same
   // route would replace the row we just focused and reset the selected object.
   if (normalizeAppRoute(route) === state.activeRoute &&
     (state.activeRoute !== "/guides" || (state.activeView === "content") === (new URLSearchParams(routeQueryString(route)).get("collection") === "local")) &&
-    (state.activeRoute !== "/search" || globalSearchQueryFromRoute(route) === state.globalSearch)) return;
+    (state.activeRoute !== "/search" || globalSearchQueryFromRoute(route) === state.globalSearch)) {
+    state.restoringRouteHistory = false;
+    state.activeRouteDepth = window.history?.state?.sapdDepth || 0;
+    return;
+  }
   activateRoute(route, { fromBrowser: true });
 }
 
@@ -14059,8 +14064,9 @@ async function init() {
   if (!dataClient) throw new Error("SAPD Wiki dataClient 未加载");
   await loadScriptOnce("./models/relationGraphModel.js?v=capability-graph-focus-untangle-20260608-3", () => Boolean(window.sapdModels?.buildLocalRelationGraphModel));
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
-  await loadScriptOnce("./components/CapabilityNetworkLayout.js?v=native-r52-1", () => Boolean(window.sapdComponents?.CapabilityNetworkLayout));
-  await loadScriptOnce("./components/CapabilityNetwork.js?v=native-r52-1-b5", () => Boolean(window.sapdComponents?.CapabilityNetwork));
+  await loadScriptOnce("./components/CapabilityNetworkPlacement.js?v=native-r52-1-b6", () => Boolean(window.sapdComponents?.CapabilityNetworkPlacement));
+  await loadScriptOnce("./components/CapabilityNetworkLayout.js?v=native-r52-1-b6", () => Boolean(window.sapdComponents?.CapabilityNetworkLayout));
+  await loadScriptOnce("./components/CapabilityNetwork.js?v=native-r52-1-b6-dots", () => Boolean(window.sapdComponents?.CapabilityNetwork));
   await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1-native-r31-20261226-1-native-r52-20261227-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
   await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221-native-r52-20261227-1", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
@@ -14079,13 +14085,7 @@ async function init() {
   renderActiveView();
   loadMcpControlPanel();
   window.setInterval(() => {
-    if (
-      document.hidden
-      || state.mcpControlLoading
-      || state.mcpPendingAction
-    ) {
-      return;
-    }
+    if (document.hidden || state.mcpControlLoading || state.mcpPendingAction) return;
     loadMcpControlPanel({ force: true, silent: true });
   }, 2000);
   scheduleOverviewWarmup();

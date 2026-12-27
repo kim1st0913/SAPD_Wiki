@@ -7,10 +7,12 @@ import argparse
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import socket
 import sqlite3
 import sys
+import tempfile
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ def configure_import_roots() -> None:
             package_root / "reviewed_roles.py",
             package_root / "reconciled_sources.py",
             package_root / "confirmed_export_050.py",
+            package_root / "user_schema.py",
         ]
         if not runtime_source_root.is_dir() or not all(
             path.is_file() for path in required_package_files
@@ -68,6 +71,7 @@ from sapd_wiki.confirmed_export_050 import (
     ASSET_SHA, MANIFEST_SHA, PARENT_SHA, QUERY_SHA, confirmed_database, verify_bundle_frontend,
 )
 from sapd_wiki.reviewed_roles import REVIEW_FILE, project_roles, runtime_decisions
+from sapd_wiki.user_schema import has_unique_key, inspect_user_schema
 
 
 REQUIRED_MANIFEST_FIELDS = [
@@ -84,6 +88,7 @@ REQUIRED_MANIFEST_FIELDS = [
     "backend",
 ]
 
+MAC_DEMO_FILES = frozenset(f"dashboard-home-demo.{ext}" for ext in ("js", "html", "css"))
 SUPPORTED_PLATFORMS = {"win-x64", "mac-arm64", "mac-x64"}
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PLACEHOLDER_BACKEND = b"This is a placeholder backend marker for structure checks only.\n"
@@ -203,6 +208,14 @@ def check_database_projection(
     return identity
 
 
+def verify_mac_projection(identity: ProjectionIdentity | None, frontend: Path) -> None:
+    """macOS 0.5.0 must not silently fall back to an older unregistered release."""
+    if not identity or identity.artifact_db_sha256 != QUERY_SHA:
+        raise ValueError("IMPORT_PUBLICATION_BLOCKED: macOS requires the confirmed query and role review")
+    if any(path.name.casefold() in MAC_DEMO_FILES for path in frontend.rglob("*")):
+        raise ValueError("IMPORT_PUBLICATION_BLOCKED: macOS frontend contains a dashboard demo")
+
+
 def is_port_available(host: str, port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -212,18 +225,76 @@ def is_port_available(host: str, port: int) -> bool:
         return False
 
 
-def user_schema_version(db_path: Path) -> str | None:
-    if not db_path.exists():
-        return None
-    try:
-        with closing(sqlite3.connect(db_path)) as connection:
-            row = connection.execute("SELECT value FROM user_meta WHERE key = 'schema_version'").fetchone()
-            return row[0] if row else None
-    except sqlite3.Error:
-        return None
+# Old 0.3 databases can lack an entire feature. A partial schema must not
+# become an empty view or be repaired by startup against the live user file.
+DESKTOP_GROUPS = (
+    ("user_workspaces", "user_workspace_items", "workspace_id"),
+    ("user_data_baskets", "user_data_basket_items", "basket_id"),
+    ("user_export_profiles", "user_export_jobs", None),
+)
+DESKTOP_FIELDS = {
+    "user_workspaces": "id name description status created_at updated_at",
+    "user_workspace_items": "id workspace_id target_ref item_status sort_order payload_json created_at updated_at",
+    "user_data_baskets": "id name description status created_at updated_at",
+    "user_data_basket_items": "id basket_id target_ref object_type object_title payload_json created_at updated_at",
+    "user_export_profiles": "id name export_type config_json created_at updated_at",
+    "user_export_jobs": "id profile_id export_type source_ref status preview_json output_path created_at updated_at",
+}
 
 
-def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]:
+def inspect_desktop_tables(db: sqlite3.Connection) -> set[str]:
+    tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_schema WHERE type='table'")}
+    invalid = "用户库功能表、关联字段或唯一约束不完整。请保留原库并核对备份。"
+    for parent, child, foreign_key in DESKTOP_GROUPS:
+        if not tables.intersection((parent, child)):
+            continue
+        for table in (parent, child):
+            columns = db.execute(f"PRAGMA main.table_info({table})").fetchall()
+            if (table not in tables or not set(DESKTOP_FIELDS[table].split()) <= {col[1] for col in columns}
+                    or [col[1] for col in columns if col[5]] != ["id"]):
+                raise ValueError(invalid)
+        if foreign_key:
+            links = db.execute(f"PRAGMA main.foreign_key_list({child})")
+            if not any((row[2], row[3], row[4], row[6]) == (parent, foreign_key, "id", "CASCADE") for row in links):
+                raise ValueError(invalid)
+            if not has_unique_key(db, child, (foreign_key, "target_ref")):
+                raise ValueError(invalid)
+    return tables
+
+
+def inspect_desktop_user(path: Path, *, structure_only: bool = False) -> None:
+    if inspect_user_schema(path, structure_only=structure_only) != DEFAULT_SCHEMA_VERSION:
+        raise ValueError("旧版用户库须先预检并备份，确认升级后再启动。原库已保留。")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        inspect_desktop_tables(db)
+
+
+def prepare_user_database(path: Path, expected: str, *, create: bool, read_only: bool) -> tuple[str, str]:
+    if expected != DEFAULT_SCHEMA_VERSION:
+        raise ValueError("运行目录声明的用户库版本与本程序不匹配。")
+    if os.path.lexists(path):
+        inspect_desktop_user(path)
+        return "user_schema_matches", expected
+    if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError("用户库文件不完整。请恢复原库并重新启动。")
+    if read_only:
+        return "user_db_pending_initialization", "first launch will initialize the user database"
+    if not create:
+        raise ValueError("user database missing")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as stage:
+        candidate = Path(stage) / path.name
+        initialize_user_db(candidate, expected)
+        if inspect_user_schema(candidate) != expected:
+            raise ValueError("新用户库未通过检查。")
+        os.link(candidate, path)  # Exclusive, never replace a concurrently created database.
+    return "user_db_initialized", expected
+
+
+def check_bundle(bundle_root: Path, create_user: bool = False, *, read_only: bool = False) -> dict[str, Any]:
+    if read_only and create_user:
+        raise ValueError("read-only validation cannot initialize a user database")
     root = bundle_root.resolve()
     frontend = root / "app" / "frontend-dist"
     manifest_path = root / "data" / "base" / "base-manifest.json"
@@ -332,6 +403,9 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
         except ValueError as error:
             add("content_asset_db_path_safe", False, str(error))
     try:
+        user_path = root / "data" / "user" / str(user_file)
+        if user_path.resolve() != user_path or user_path.is_symlink():
+            raise ValueError("user database links are not allowed")
         user_db = safe_bundle_child(root / "data" / "user", user_file, "sapd_wiki_user.sqlite3")
         add("user_db_path_safe", True, str(user_db.relative_to(root)))
     except ValueError as error:
@@ -395,55 +469,38 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
         package = manifest.get("package")
         backend = root / expected_backend_name(platform_name)
         structure_only = (
-            not create_user and isinstance(package, dict) and package.get("placeholder_backend") is True
+            not create_user and not read_only and isinstance(package, dict) and package.get("placeholder_backend") is True
             and not backend.is_symlink() and backend.is_file()
             and backend.stat().st_size == len(PLACEHOLDER_BACKEND) and backend.read_bytes() == PLACEHOLDER_BACKEND
         )
         identity = check_database_projection(
             base_db, content_asset_db, structure_only=structure_only, frontend=frontend, packaged=True,
         )
+        if (platform_name.startswith("mac-") and manifest.get("bundle_type") == "zip-portable"
+                and manifest.get("app_version") == "0.5.0"):
+            verify_mac_projection(identity, frontend)
         if identity and identity.artifact_db_sha256 == QUERY_SHA:
             settings = load_json(config_path)
             if (not isinstance(settings, dict) or settings.get("frontend_dist") != "app/frontend-dist"
                     or settings.get("base_database") != base_db.relative_to(root).as_posix()
+                    or user_file != "sapd_wiki_user.sqlite3"
+                    or settings.get("user_database") != "data/user/sapd_wiki_user.sqlite3"
                     or settings.get("content_asset_database") != content_asset_db.relative_to(root).as_posix()):
                 raise ValueError("IMPORT_PUBLICATION_BLOCKED: confirmed runtime paths changed")
         add("database_projection_valid", True, identity.role_review_sha256 if identity else "legacy")
     except (OSError, sqlite3.Error, ValueError, ProjectionManifestError) as error:
         add("database_projection_valid", False, str(error))
 
-    if user_db and create_user and all(check["ok"] for check in checks):
-        user_db_existed = user_db.exists()
-        previous_user_schema = user_schema_version(user_db) if user_db_existed else None
-        initialize_user_db(user_db, expected_user_schema, record_change_log=not user_db_existed)
-        actual_user_schema_after_init = user_schema_version(user_db)
-        if not user_db_existed:
-            add("user_db_initialized", actual_user_schema_after_init == expected_user_schema, f"created={user_db}")
-        elif previous_user_schema != actual_user_schema_after_init:
-            add(
-                "user_db_schema_upgraded",
-                actual_user_schema_after_init == expected_user_schema,
-                f"{previous_user_schema}->{actual_user_schema_after_init}",
-            )
-    add("user_db_exists", bool(user_db and user_db.exists()), str(user_db) if user_db else "unsafe user database path")
-    actual_user_schema = user_schema_version(user_db) if user_db else None
-    add(
-        "user_schema_matches",
-        bool(user_db and actual_user_schema == expected_user_schema),
-        f"actual={actual_user_schema}; expected={expected_user_schema}",
-    )
-
-    logs_writable = False
-    try:
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        probe = logs_dir / ".write-check"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
-        logs_writable = True
-    except OSError as error:
-        add("logs_writable", False, str(error))
-    if logs_writable:
-        add("logs_writable", True)
+    if read_only:
+        add("logs_access", os.access(logs_dir, os.W_OK), str(logs_dir))
+    else:
+        try:
+            from tempfile import TemporaryFile
+            with TemporaryFile(dir=logs_dir) as probe:
+                probe.write(b"ok")
+            add("logs_writable", True)
+        except OSError as error:
+            add("logs_writable", False, str(error))
 
     config: dict[str, Any] = {}
     if config_path.exists():
@@ -489,6 +546,14 @@ def check_bundle(bundle_root: Path, create_user: bool = False) -> dict[str, Any]
                 break
     add("available_port_found", selected_port is not None, f"{host}:{selected_port}" if selected_port else "none")
 
+    if user_db:
+        try:
+            name, detail = prepare_user_database(
+                user_db, expected_user_schema, create=create_user and all(c["ok"] for c in checks), read_only=read_only,
+            )
+            add(name, True, detail)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            add("user_schema_matches", False, str(error))
     ok = all(check["ok"] for check in checks)
     return {"bundle_root": str(root), "ok": ok, "selected_port": selected_port, "checks": checks}
 

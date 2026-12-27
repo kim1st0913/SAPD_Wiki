@@ -38,6 +38,7 @@ FRONTEND_SOURCE_ARTIFACT_SUFFIXES = {".drawio", ".pptx"}
 FRONTEND_SOURCE_ARTIFACT_PATHS = {
     "generated/branchOfficeBasemap.drawio",
     "generated/branchOfficeBasemap.svg",
+    *(f"dashboard-home-demo.{ext}" for ext in ("html", "css", "js")),
 }
 LC_CODE_SIGNATURE = 0x1D
 EMBEDDED_SIGNATURE_MAGIC = b"\xfa\xde\x0c\xc0"
@@ -522,6 +523,18 @@ def _verify_mounted_app(
             f"version={manifest.get('app_version')}; platform={manifest.get('platform')}"
         )
     content_asset_sha256 = _verify_required_content_asset_database(runtime, manifest)
+    if version == "0.5.0":
+        try:
+            from check_bundle_runtime import check_database_projection, verify_mac_projection
+        except ModuleNotFoundError:
+            from scripts.check_bundle_runtime import check_database_projection, verify_mac_projection
+        base = runtime / "data/base"
+        frontend = runtime / "app/frontend-dist"
+        review = check_database_projection(
+            base / "sapd_wiki_base.sqlite3", base / "sapd_content_assets.sqlite3",
+            structure_only=False, frontend=frontend, packaged=True,
+        )
+        verify_mac_projection(review, frontend)
     source_frontend = ROOT / "frontend" / "capability-browser"
     source_sha256, source_file_count = tree_sha256(
         source_frontend,

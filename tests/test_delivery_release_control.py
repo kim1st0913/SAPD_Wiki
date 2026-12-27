@@ -998,7 +998,8 @@ class ResourceProbe(unittest.TestCase):
             lock_dir.touch()
             image_temp_root = temporary_root / "image-temp"
             staging_path_file = temporary_root / "staging-path.txt"
-            probe_script = temporary_root / "package-lock-probe.sh"
+            probe_script = temporary_root / "repo/apps/macos/SAPDWiki/script/package-lock-probe.sh"
+            probe_script.parent.mkdir(parents=True)
             probe_script.write_text(
                 prefix
                 + "\nprepare_dmg_image_staging license\n"

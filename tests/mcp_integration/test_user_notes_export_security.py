@@ -41,7 +41,8 @@ class UserNotesExportSecurityTests(unittest.TestCase):
         for method_name in ("open_connection", "open_user_connection"):
             with self.subTest(method_name=method_name):
                 connection = FailingConnection()
-                with patch.object(run_local_server.sqlite3, "connect", return_value=connection):
+                with patch.object(runtime, "_check_user_identity"), \
+                        patch.object(run_local_server.sqlite3, "connect", return_value=connection):
                     with self.assertRaisesRegex(run_local_server.sqlite3.OperationalError, "injected setup failure"):
                         with getattr(runtime, method_name)():
                             self.fail("connection setup failure must not yield")

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
@@ -83,6 +84,150 @@ class LocalStore(unittest.TestCase):
                                        **ctx, **kwargs})
         self.assertIs(result.get("ok"), ok, (action, result.get("message")))
         return result.get("detail", result)
+
+    def test_default_web_store_and_compatibility_preserve_user_profiles(self):
+        user = self.root / "profiles" / "sapd_wiki_user.sqlite3"
+        default = user.parent / "maturity"
+        args = Namespace(port=0, user_db=user)
+        self.assertEqual(api.web_maturity_store(args), default)
+        self.assertFalse(user.exists())
+        self.mount(default)
+        initial_id = self.wid
+        self.req("draft", id="A", project={"name": "独立记录"})
+        before = snapshot(default)
+        with patch.object(store, "init", side_effect=AssertionError("must not recreate")):
+            self.assertEqual(api.web_maturity_store(args), default)
+        args.maturity_mode = "compat"
+        self.assertIsNone(api.web_maturity_store(args))
+        self.assertEqual(snapshot(default), before)
+        w.configure_store()
+        self.assertEqual(api.maturity_workspace_response()["persistence"], "browser_local_only")
+        args.maturity_mode = None
+        args.user_db = user.with_name("temporary.sqlite3")
+        args.user_db.write_bytes(b"unrelated profile")
+        sibling = api.web_maturity_store(args)
+        self.assertNotEqual(sibling, default)
+        self.assertEqual(sibling.parent, user.parent)
+        self.assertNotIn("A", self.mount(sibling))
+        self.assertNotEqual(self.wid, initial_id)
+        self.assertEqual(api.web_maturity_store(args), sibling)
+        self.assertEqual(args.user_db.read_bytes(), b"unrelated profile")
+        self.assertEqual(snapshot(default), before)
+        args.maturity_store_dir = default
+        self.assertEqual(self.mount(api.web_maturity_store(args))["A"]["project"]["name"], "独立记录")
+        self.assertEqual(self.wid, initial_id)
+        args.maturity_mode = "compat"
+        with self.assertRaisesRegex(ValueError, "兼容"):
+            api.web_maturity_store(args)
+
+    def test_default_store_blocks_recreation_and_implicit_test_writes(self):
+        user = self.root / "profiles" / "sapd_wiki_user.sqlite3"
+        args = Namespace(port=5173)
+        self.assertIsNone(api.web_maturity_store(args))
+        args.maturity_mode = "local"
+        with self.assertRaisesRegex(ValueError, "5173"):
+            api.web_maturity_store(args)
+        args.port, args.ephemeral_user_state, args.user_db = 0, True, user
+        with self.assertRaisesRegex(ValueError, "临时"):
+            api.web_maturity_store(args)
+        args.maturity_mode = None
+        self.assertIsNone(api.web_maturity_store(args))
+        args.ephemeral_user_state = False
+        for variable in (OLD, CANDIDATE):
+            with patch.dict(os.environ, {variable: str(self.root / "unmounted")}):
+                self.assertIsNone(api.web_maturity_store(args))
+                self.assertTrue(api.reserved_preview_port_blockers(Namespace(port=5173)))
+        self.assertFalse(user.parent.exists())
+        default = user.parent / "maturity"
+        default.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "工作区标识"):
+            api.web_maturity_store(args)
+        self.assertFalse(any(default.iterdir()))
+        default.rmdir()
+        default.symlink_to(self.root / "elsewhere", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            api.web_maturity_store(args)
+        self.assertFalse((self.root / "elsewhere").exists())
+        default.unlink()
+        state = store.init(default)
+        marker = default / "published"
+        marker.rename(self.root / "saved")
+        with self.assertRaisesRegex(ValueError, "发布标记"):
+            api.web_maturity_store(args)
+        self.assertFalse(marker.exists())
+        (self.root / "saved").rename(marker)
+        store.rollback(default, state["sourceHash"])
+        rolled = snapshot(default)
+        with self.assertRaisesRegex(ValueError, "回退"):
+            api.web_maturity_store(args)
+        self.assertEqual(snapshot(default), rolled)
+        args.maturity_mode = "compat"
+        self.assertIsNone(api.web_maturity_store(args))
+        self.assertFalse(user.exists())
+
+    def test_product_scopes_templates_and_cross_customer_reassessment(self):
+        directory = api.web_maturity_store(Namespace(port=0, user_db=self.root / "sapd_wiki_user.sqlite3"))
+        self.mount(directory)
+        first = dict(self.project, name="初评", organization="甲企业")
+        second = dict(self.project, name="直接评估", organization="乙企业")
+        standard = self.req("create", project=first, source=self.source)
+        self.assertEqual(len(standard["scoreEntries"]), 185)
+        candidate = self.req("create", project=first, source=self.source, intent="adjust")
+        template = deepcopy(candidate["template"])
+        removed = next(c for c in template["capabilities"] if c["code"] == "T-AS.AD")
+        template["capabilities"].remove(removed)
+        template["focuses"] = [f for f in template["focuses"] if f["capabilityId"] != removed["id"]]
+        for key in ("focusServiceMappings", "scoreItems"):
+            template[key] = [r for r in template[key] if r["focusId"] not in removed["focusIds"]]
+        trimmed = self.req("activate", candidate, template=template)
+
+        def finish(detail, *, skip=None):
+            rows = deepcopy(detail["scoreEntries"])
+            excluded = {item["id"] for item in detail["template"]["scoreItems"] if item["capabilityId"] == skip}
+            for row in rows:
+                if row["scoreItemId"] in excluded:
+                    row["isApplicable"] = False
+                else:
+                    row.update(elements=dict.fromkeys(m.ELEMENT_KEYS, "L3"), targetElements=dict.fromkeys(m.ELEMENT_KEYS, "L4"),
+                               evidenceSummary="仅甲企业证据", note="仅甲企业说明", status="scored")
+            return self.req("complete", self.req("save", detail, scoreEntries=rows))
+
+        prior = finish(trimmed)
+        self.assertEqual(len(prior["scoreEntries"]), 171)
+        industry = self.req("workspace", project={"name": "行业模板"}, source=prior["source"])
+        industry = self.req("activate", industry, template=industry["template"])
+        for source in (prior["source"], industry["source"]):
+            direct = self.req("create", project=second, source=source, intent="direct")
+            self.assertEqual(direct["project"]["organization"], "乙企业")
+            self.assertEqual(len(direct["scoreEntries"]), 171)
+            self.assertEqual(direct["result"]["summary"]["scoredItemCount"], 0)
+            self.assertNotEqual(direct["project"]["binding"], prior["project"]["binding"])
+            self.assertFalse(any(e["elements"] or e["targetElements"] or e["note"] or e["evidenceSummary"]
+                                 for e in direct["scoreEntries"]))
+            adjusted = self.req("create", project=second, source=source, intent="adjust")
+            self.assertEqual(adjusted["project"]["status"], "template_configuring")
+            self.assertNotEqual(adjusted["template"]["id"], source["id"])
+            self.assertFalse(adjusted["scoreEntries"])
+        reopened = self.mount(directory)[prior["project"]["id"]]
+        self.assertEqual(reopened["scoreEntries"], prior["scoreEntries"])
+        self.assertEqual(reopened["template"], prior["template"])
+        follow = self.req("create", project={**first, "name": "复评"}, previousProjectId=prior["project"]["id"],
+                          previousRevision=prior["project"]["revision"], source=self.source)
+        current = finish(follow, skip=removed["id"])
+        comparison = current["comparison"]
+        self.assertEqual(comparison["label"], "部分可比")
+        self.assertEqual(comparison["previousScope"], {"total": 171, "applicable": 171, "notApplicable": 0})
+        self.assertEqual(comparison["currentScope"], {"total": 185, "applicable": 171, "notApplicable": 14})
+        self.assertIsNone(comparison["difference"])
+        self.assertTrue(any(row["eligible"] for row in comparison["rows"]))
+        self.assertTrue(any(not row["eligible"] and row["reason"] for row in comparison["rows"]))
+        for change in ({"result": None}, {"resultStale": True}, {"template": {}},
+                       {"project": {**prior["project"], "snapshotMissing": True}},
+                       {"project": {**prior["project"], "organization": "乙企业"}}):
+            unavailable = w._comparison(current, {**prior, **change})
+            self.assertFalse(unavailable["rows"])
+            self.assertIsNone(unavailable["difference"])
+        self.assertEqual(self.mount(directory)[current["project"]["id"]]["comparison"], comparison)
 
     def test_local_project_reopen_report_restore(self):
         first = self.script("init", "--target", self.live)
@@ -344,6 +489,81 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn("shared", refreshed["projectDetails"])
         self.assertEqual(refreshed["deletedProjectRevisions"], {"shared": 3})
 
+    def test_score_partial_import_ignores_only_blank_default_applicable_rows(self):
+        store.init(self.live)
+        self.mount(self.live)
+        d = self.req("create", id="partial", project=self.project, source=self.source)
+        exported = self.req("score_export", d, path="score/export", saveToConfiguredDirectory=True)
+        book = load_workbook(BytesIO(Path(exported["outputPath"]).read_bytes()))
+        sheet = book["评估模板"]
+        self.assertEqual([sheet[f"H{i}"].value for i in range(3, 188)], ["适用"] * 185)
+
+        def exchange():
+            data = BytesIO()
+            book.save(data)
+            return {"workbookBase64": base64.b64encode(data.getvalue()).decode("ascii")}
+
+        def counts(receipt):
+            return tuple(receipt["batch"][field] for field in
+                         ("successCount", "changedCount", "skippedCount", "failureCount", "written"))
+
+        blank = self.req("score_import", d, exchange=exported["package"], ok=False)
+        self.assertEqual(counts(blank), (0, 0, 0, 185, 0))
+        for column in "IJKL":
+            sheet[column + "3"] = "L3"
+        for column in "QRST":
+            sheet[column + "3"] = "L4"
+        incoming = exchange()
+        full = self.req("score_import", d, exchange=incoming)
+        self.assertEqual(counts(full), (1, 1, 0, 184, 0))
+        opts = {"exchange": incoming, "partial": True, "notePolicy": "keep"}
+        preview = self.req("score_import", d, **opts)
+        self.assertEqual(counts(preview), (1, 1, 184, 0, 0))
+        self.assertFalse(preview["rowErrors"])
+        self.assertEqual(self.mount(self.live)["partial"]["scoreEntries"], d["scoreEntries"])
+        confirmed = self.req("score_import", d, **opts, confirm=True, confirmSource=True, preview=preview["preview"])
+        self.assertEqual(confirmed["exchangeBatches"][-1]["written"], 1)
+        restored = self.mount(self.live)["partial"]
+        self.assertFalse(restored["scoreImportIssues"])
+        self.assertEqual(restored["scoreEntries"][0]["elements"], dict.fromkeys(m.ELEMENT_KEYS, "L3"))
+        self.assertEqual(restored["scoreEntries"][1:], d["scoreEntries"][1:])
+
+        rows = deepcopy(restored["scoreEntries"])
+        rows[1].update(isApplicable=False, naReason="原来不适用")
+        rows[2].update(note="原备注", evidenceSummary="保留证据")
+        updated = self.req("save", restored, scoreEntries=rows)
+        # H4 now reactivates an excluded item. H5 explicitly excludes another.
+        sheet["H5"] = "不适用"
+        sheet["H6"] = "非法值"
+        sheet["I7"] = "L2"
+        sheet["Y8"] = "仅备注"
+        sheet["M9"] = "仅现状说明"
+        sheet["X10"] = "仅目标说明"
+        sheet["Q11"] = "L4"
+        sheet["H12"] = None
+        partial = self.req("score_import", updated, exchange=exchange(), partial=True)
+        self.assertEqual(counts(partial), (2, 1, 176, 7, 0))
+        self.assertEqual({e["row"]: e["code"] for e in partial["rowErrors"]},
+                         {6: "applicability_invalid", **{i: "dimension_level_invalid" for i in (4, 7, 8, 9, 10, 11)}})
+        self.assertEqual(partial["changes"][0]["row"], 5)
+        self.assertFalse(partial["changes"][0]["after"]["isApplicable"])
+        self.assertEqual(self.mount(self.live)["partial"]["scoreEntries"], updated["scoreEntries"])
+
+        book = load_workbook(BytesIO(base64.b64decode(incoming["workbookBase64"])))
+        sheet = book["评估模板"]
+        for column in "IJKLQRST":
+            sheet[column + "4"] = "L3"
+        sheet["H5"] = "不适用"
+        opts["exchange"] = exchange()
+        preview = self.req("score_import", updated, **opts)
+        self.assertEqual(counts(preview), (3, 2, 182, 0, 0))
+        saved = self.req("score_import", updated, **opts, confirm=True, confirmSource=True, preview=preview["preview"])
+        included, excluded = saved["scoreEntries"][1:3]
+        self.assertTrue(included["isApplicable"])
+        self.assertEqual(included["elements"], dict.fromkeys(m.ELEMENT_KEYS, "L3"))
+        self.assertFalse(excluded["isApplicable"])
+        self.assertEqual((excluded["note"], excluded["evidenceSummary"]), ("原备注", "保留证据"))
+
     def test_score_exchange_preserves_literal_notes_and_rejects_stale_preview(self):
         store.init(self.live)
         self.mount(self.live)
@@ -548,9 +768,9 @@ runpy.run_path("scripts/maturity_store.py", run_name="__main__")
         self.assertNotIn(str(root), error)
         self.assertFalse((root / "data/user/test.sqlite3").exists())
         self.assertFalse(path.exists())
-        self.assertEqual(check()["maturity_persistence"], "disabled")
+        self.assertEqual(check()["maturity_persistence"], "pending_initialization")
         store.init(path)
-        self.assertEqual(check()["maturity_persistence"], "disabled")
+        self.assertEqual(check()["maturity_persistence"], "local_sqlite")
         self.assertEqual(check(True)["maturity_persistence"], "local_sqlite")
         self.assertEqual(check(None, "--maturity-store-dir", path)["maturity_persistence"], "local_sqlite")
         check(False, "--maturity-store-dir", path, ok=False)

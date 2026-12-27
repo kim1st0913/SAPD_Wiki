@@ -628,7 +628,7 @@
     if (options?.download === true || destination === "download") return false;
     if (options?.save === true || destination === "configured") return true;
     const health = await fetchRuntimeHealth();
-    return Boolean(text(health?.state?.bundle_root).trim());
+    return health?.runtime?.label === "bundle" || Boolean(text(health?.state?.bundle_root).trim());
   }
 
   async function userWriteHeaders() {

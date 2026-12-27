@@ -10,6 +10,12 @@
 - 首次启动要求用户选择父级保存位置，并在 `<所选父级保存位置>/SAPDWiki` 下分开创建用户导入区 `import`、用户导出区 `export` 和系统运行区 `Runtime`。
 - `.app` 包内携带干净的 `sapd_wiki_user.sqlite3` 空库模板；仅当所选保存位置下缺少用户库时，wrapper 才从包内模板创建新用户库。已有用户库默认复用，不因 Runtime 指纹变化被覆盖。
 
+## 窗口和键盘
+
+主窗口按屏幕可见范围安放，初始内容区为 1440 × 920 点，通常最小为 960 × 700 点。可见空间不足时优先保留标题栏和工具栏。关闭或退出前记录普通窗口位置，重开时优先恢复原屏幕，外接显示器断开后回到可见屏幕。关闭主窗口会隐藏应用，⌘0 可再次显示。⌘M 最小化，⌃⌘F 切换全屏。
+
+页面使用系统字体和前端共享的自适应布局。WKWebView 保持 100% 页面缩放，Web 和桌面按同一可用宽度切换紧凑、普通和宽屏布局。⌘K、Tab、回车和 Esc 由当前页面处理。编辑菜单把撤销、重做、剪切、拷贝、粘贴和全选交给当前焦点所在的原生控件或 WebKit。原生网页对话框只接收当前本地服务同源主框架的请求，取消、Esc、关窗都不会自动确认。
+
 ## 构建
 
 ```bash
@@ -98,6 +104,7 @@ SAPDWiki/
 └── Runtime/
     └── data/user/
         ├── sapd_wiki_user.sqlite3
+        ├── maturity/  （仅在单独初始化后启用）
         └── maturity-reports/<projectId>/artifacts/<artifactId>/
 ```
 
@@ -107,7 +114,7 @@ SAPDWiki/
 - “系统设置”可分别查看或更改本地工作目录、默认导入文件夹和导出文件夹，并可在 Finder 中打开对应位置。
 - “系统设置 > AI功能集成”管理本机 MCP Sidecar、固定连接地址和只读工具状态。MCP 控制状态保存在 `Runtime/data/mcp`，不写入用户 SQLite。
 
-为避免内置后端 `SAPD-Wiki-Backend` 在该目录下被 Gatekeeper 再次单独拦截，wrapper 会在启动后端前递归清理复制后 Runtime 的 `com.apple.quarantine` 属性。打包脚本也会显式签名 Runtime 内的 Mach-O 文件，再签外层 `.app`。
+为避免内置后端 `SAPD-Wiki-Backend` 在该目录下被 Gatekeeper 再次单独拦截，wrapper 会在启动后端前清理复制后 Runtime 的 `com.apple.quarantine` 属性，跳过 `data/user`，也不跟随符号链接。打包脚本也会显式签名 Runtime 内的 Mach-O 文件，再签外层 `.app`。
 
 如需分发给无需手动放行的测试用户，需要配置 Developer ID 证书并完成 notarization。构建时可先指定签名身份：
 
@@ -115,6 +122,34 @@ SAPDWiki/
 SAPD_WIKI_CODESIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
 apps/macos/SAPDWiki/script/package_dmg.sh
 ```
+
+## 成熟度本地保存
+
+桌面启动读取 `Runtime/config/app-config.json` 的 `maturity_persistence_enabled`，字段缺失时默认关闭。开启前须在当前选定的保存位置单独初始化或升级 `Runtime/data/user/maturity`。只有 JSON 布尔值 `true` 会启用该目录。安装器不会自动创建、导入、替换或回退成熟度库。
+
+更新时使用新包的配置，仅继承原有持久化选择。旧配置或新包中任何一方明确为 `false` 时维持关闭。两方都没指定时继续省略这个字段。同一包重启使用原指纹和已安装配置。若路径异常、缺失、已回退或后端拒绝挂载，应先退出，核对原保存位置和 `Runtime/logs/runtime.log`，保留原库，完成恢复后再启动。
+
+## 隔离桌面验收
+
+在仓库根目录执行以下命令。第一条在合成目录运行无界面安装器和窗口规则测试。第二条仅编译临时宿主，每次生成独立的 bundle ID 和二进制路径，不启动应用或服务。
+
+```bash
+python3 -B -m unittest tests.test_macos_desktop_workspace tests.test_macos_runtime_integrity
+python3 -B apps/macos/SAPDWiki/script/desktop_acceptance.py --prepare
+```
+
+获准运行本地验收后，使用上一步返回的 `binary` 和单独启动的隔离服务地址。`D` 必须是 `/private/tmp/` 下本人持有、权限为 0700 的物理临时目录，`URL` 限定在 `http://127.0.0.1` 的专用高位端口，排除 5173。服务端的用户库、工作区、导出和 MCP 目录也应各自隔离。
+
+```bash
+mkdir -p "$D/home" "$D/tmp"
+HOME="$D/home" CFFIXED_USER_HOME="$D/home" TMPDIR="$D/tmp" "$binary" --url "$URL" --session "$D"
+```
+
+读取 `ready.json` 校验进程和 bundle ID。逐条原子写入 `command.json`，每条都使用新的整数 `id` 和 `action`，等待同一 `id` 的 `response.json`。`state` 可查窗口、缩放和焦点，`resize` 接受 `width`、`height`，`position` 接受 `x`、`y`，`key` 接受 `key` 与 `modifiers` 数组。`snapshot` 保存 WebKit 页面截图。窗口动作包括 `minimize`、`close`、`show`。
+
+`eval` 的 `script` 仅供隔离页测试。触发原生对话框时先用 `setTimeout` 延迟动作并让脚本返回。弹窗期间使用 `sheet` 查看状态，`respond` 读取布尔值 `accept` 和可选的 `value`，也可用 `key` 发送原生 Enter 或 Escape。验完发送 `quit`，确认进程退出并停止独立后端。跨次验证窗口恢复要复用同一宿主和会话目录，启动前移走上一轮控制文件。
+
+宿主复用正式窗口、菜单和 WebKit 桥，使用非持久化网页数据和独立的应用偏好。控制接口仅编入临时宿主。测试不覆盖 DMG 安装、授权或正式打包后端启动。
 
 ## 当前边界
 

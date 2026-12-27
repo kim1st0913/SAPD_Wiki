@@ -22,6 +22,7 @@ from .excel_reader import _load_openpyxl
 from .import_publication import validate_approved_job, validate_base_export
 from .paths import PROJECT_ROOT, resolve_project_path
 from .source_files import sha256_file
+from .reconciled_sources import candidate_input
 from .reviewed_roles import project_roles, read_decisions
 from .standard_control_mapping import extract_focus_codes
 from .queries import item_counts_by_type, relation_counts_by_type, table_counts
@@ -257,11 +258,12 @@ def export_candidate(conn: sqlite3.Connection, output: Path, **scope):
     conn.execute("SAVEPOINT base_export")
     try:
         validate_base_export(conn, **scope)
+        candidate_input(conn, output=output)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".sapd-export-", dir=output.parent) as raw:
             candidate = Path(raw) / "candidate"
             candidate.mkdir()
-            token = _candidate_dirs.set((candidate, output))
+            token = _candidate_dirs.set((candidate, output, conn))
             try:
                 yield candidate
             finally:
@@ -275,7 +277,11 @@ def _published_export(*, item_types=None, relation_types=None, directory=None):
     def decorate(function):
         @wraps(function)
         def publish(conn, **kwargs):
-            if _candidate_dirs.get() is not None:
+            if roots := _candidate_dirs.get():
+                destination = kwargs.get("output_dir" if directory else "output_path")
+                if (conn is not roots[2] or destination is None
+                        or not resolve_project_path(destination).resolve().is_relative_to(roots[0].resolve())):
+                    raise ValueError("IMPORT_PUBLICATION_BLOCKED: nested export outside candidate")
                 return function(conn, **kwargs)
             scope = dict(item_types=item_types, relation_types=relation_types)
             if directory == "items":
@@ -948,6 +954,7 @@ def export_import_summary(
     *,
     output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
+    candidate_input(conn, output=resolve_project_path(output_dir or DEFAULT_EXPORT_DIR))
     export_dir = _ensure_dir(output_dir)
     detail = import_job_detail(conn, import_job_id)
     payload = {
@@ -968,6 +975,7 @@ def write_warning_review(
     *,
     output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
+    candidate_input(conn, output=resolve_project_path(output_dir or DEFAULT_EXPORT_DIR))
     export_dir = _ensure_dir(output_dir)
     rows = []
     for index, message in enumerate(validation_messages(conn, import_job_id), start=1):
@@ -994,6 +1002,7 @@ def write_import_result_report(
     output_dir: str | Path | None = None,
     sample_limit: int = 20,
 ) -> dict[str, Any]:
+    candidate_input(conn, output=resolve_project_path(output_dir or DEFAULT_EXPORT_DIR))
     export_dir = _ensure_dir(output_dir)
     detail = import_job_detail(conn, import_job_id)
     tables = table_counts(conn)
@@ -1781,6 +1790,8 @@ def _source_payload(row: int, column: str, cell: str | None, raw_value: object) 
 
 
 def _latest_xlsx_source_paths(conn: sqlite3.Connection, sheet: str) -> list[Path]:
+    if path := candidate_input(conn, sheet=sheet):
+        return [path]
     rows = conn.execute(
         """
         SELECT DISTINCT source_file.file_path, source_file.file_hash, import_job.id,
@@ -2415,7 +2426,15 @@ def _build_security_technical_measures(
         )
         entry["statuses"].add("normal")
         entry["confirmed_measure_ids"].add(measure_id)
-        entry["sources"] = _combine_sources(entry["sources"], refs.get(measure_id, []), limit=50)
+        # Enrich existing live coordinates in place, avoiding duplicate rows when
+        # the database now carries the source file and hash for the same workbook.
+        registered = refs.get(measure_id, [])
+        if registered and metadata.get("sync_task") == "security-measures-sync-and-env-containment":
+            def coordinate(v):
+                return tuple(v.get(k) for k in ("sheet", "row", "column", "cell", "raw_value"))
+            by_cell = {coordinate(v): v for v in registered}
+            entry["sources"] = [by_cell.get(coordinate(v), v) for v in entry["sources"]]
+        entry["sources"] = _combine_sources(entry["sources"], registered, limit=50)
         label, kind = measure_source_label(refs.get(measure_id, []))
         entry["source_labels"].add(label)
         entry["source_kinds"].add(kind)
@@ -2772,7 +2791,7 @@ def export_management_knowledge(
             gartner_roles.values(),
             key=lambda item: (*_source_position_key(refs.get(item.get("id") or ""), ("gartner工作岗位参考",)), item.get("title") or ""),
         )],
-        list(functions.values()), review=GARTNER_WORK_FUNCTION_CANDIDATES_PATH,
+        list(functions.values()), review=candidate_input(conn, review=True) or GARTNER_WORK_FUNCTION_CANDIDATES_PATH,
     )
     domain_by_title = {item["title"]: item_id for item_id, item in process_domains.items()}
     group_by_title = {item["title"]: item_id for item_id, item in process_groups.items()}
@@ -3223,7 +3242,7 @@ def export_maintenance_knowledge(
 
     output = resolve_project_path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with tempfile.TemporaryDirectory(dir=_candidate_dirs.get()[0]) as tmp_dir:
         temp_output = Path(tmp_dir) / "management-knowledge.json"
         export_management_knowledge(conn, output_path=temp_output)
         management_payload = json.loads(temp_output.read_text(encoding="utf-8"))
@@ -3571,6 +3590,7 @@ def export_content_views(
     """Export the first content-view stub for HTML, Draw.io and PPT pages."""
 
     output = resolve_project_path(output_path)
+    candidate_input(conn, output=output.parent)
     output.parent.mkdir(parents=True, exist_ok=True)
 
     def file_entry(path: Path) -> dict[str, Any]:
@@ -3730,7 +3750,7 @@ WORKBENCH_TOP_LEVEL_KEYS = (
 
 def _frontend_data_path(file_name: str) -> Path:
     if roots := _candidate_dirs.get():
-        for directory in roots:
+        for directory in roots[:2]:
             if (directory / file_name).is_file():
                 return directory / file_name
     return FRONTEND_DATA_DIR / file_name
@@ -3981,12 +4001,20 @@ def _normalize_mapping_control_id(framework_code: str, control_id: str) -> str:
 
 
 def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    if not STANDARD_MAPPING_WORKBOOK.exists():
+    candidate = candidate_input(conn, sheet=STANDARD_MAPPING_SHEET)
+    workbook_path = candidate or STANDARD_MAPPING_WORKBOOK
+    if not workbook_path.exists():
         return []
     # Check the same bytes that will be parsed. A matching file only identifies
     # a candidate; its mapping pairs must still match the approved controls.
-    workbook_bytes = STANDARD_MAPPING_WORKBOOK.read_bytes()
-    if not conn.execute(
+    workbook_bytes = workbook_path.read_bytes()
+    if candidate:
+        # This is a byte-pinned comparison input. The two-way check below still
+        # requires every mapping pair to exist in the approved control projection.
+        from .measure_registration import BOOK_SHA
+        if hashlib.sha256(workbook_bytes).hexdigest() != BOOK_SHA:
+            raise ValueError("IMPORT_PUBLICATION_BLOCKED: comparison workbook changed")
+    elif not conn.execute(
         """SELECT 1 FROM source_files f JOIN knowledge_items i ON i.source_file_id=f.id
            WHERE f.status='active' AND f.file_hash=? AND i.source_hash=f.file_hash
              AND i.status='active' AND i.type IN ('capability_focus','standard_control','standard_framework')
@@ -4001,12 +4029,12 @@ def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str
         return []
     worksheet = workbook[STANDARD_MAPPING_SHEET]
     rows: list[dict[str, Any]] = []
-    for row_idx in range(5, worksheet.max_row + 1):
-        focus_code = _wb_text(worksheet.cell(row_idx, 5).value).strip()
+    for row_idx, row in enumerate(worksheet.iter_rows(min_row=5, max_col=14), 5):
+        focus_code = _wb_text(row[4].value).strip()
         if not focus_code:
             continue
         for framework_code, col_idx, framework_label in STANDARD_MAPPING_COLUMNS:
-            raw_value = _wb_text(worksheet.cell(row_idx, col_idx).value).strip()
+            raw_value = _wb_text(row[col_idx - 1].value).strip()
             for control_id in _extract_standard_mapping_ids(framework_code, raw_value):
                 rows.append(
                     {
@@ -4019,7 +4047,7 @@ def _capability_standard_mapping_rows(conn: sqlite3.Connection) -> list[dict[str
                             "sheet": STANDARD_MAPPING_SHEET,
                             "row": row_idx,
                             "column": framework_label,
-                            "cell": worksheet.cell(row_idx, col_idx).coordinate,
+                            "cell": row[col_idx - 1].coordinate,
                             "raw_value": raw_value,
                         },
                     }
@@ -4389,7 +4417,7 @@ def export_environment_workbench(
     *,
     output_path: str | Path,
 ) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with tempfile.TemporaryDirectory(dir=_candidate_dirs.get()[0]) as tmp_dir:
         temp_output = Path(tmp_dir) / "management-knowledge.json"
         export_management_knowledge(conn, output_path=temp_output)
         management = json.loads(temp_output.read_text(encoding="utf-8"))
@@ -5522,6 +5550,7 @@ def export_second_batch_summary(
     """Write a machine-readable second-batch export/verification summary."""
 
     output = resolve_project_path(output_path)
+    candidate_input(conn, output=output.parent)
     resolved_import_job_id = import_job_id or latest_approved_import_job_id(conn)
     job = import_job_detail(conn, resolved_import_job_id)
     cleanup = (

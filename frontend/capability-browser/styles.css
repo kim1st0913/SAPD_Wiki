@@ -15,7 +15,7 @@
   --sapd-scope-os: #687789;
   --sapd-scope-hd: #2f9d75;
   --sapd-scope-pe: #c9822f;
-  --sapd-scope-default: var(--sapd-scope-ap);
+  --sapd-scope-default: #748091;
   --shadow: 0 14px 34px oklch(0.32 0.035 248 / 0.08);
   --radius: 6px;
 }

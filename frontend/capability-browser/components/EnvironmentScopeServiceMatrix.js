@@ -13,6 +13,7 @@
   const CLUSTER_INSET = 8;
   const scrollTimers = new WeakMap();
   const funnelDrawFrames = new WeakMap();
+  const funnelRailGroups = new WeakMap();
   const funnelDragState = new WeakMap();
 
   function serviceKey(item) {
@@ -119,11 +120,19 @@
     items.push(item);
   }
 
-  function scopeCodeFromService(service) {
-    const explicit = utils.list(service?.scopes)[0]?.code || utils.list(service?.scopes)[0]?.id || "";
-    if (explicit) return explicit;
-    const code = service?.code || "";
-    return String(code).split("&")[0] || "";
+  function serviceScopes(service) {
+    return uniqueBy(utils.list(service?.scopes), (scope) => scope?.code || scope?.id || scope?.title || scope?.name);
+  }
+
+  function scopeCodeFromService(service, scopes = serviceScopes(service)) {
+    if (scopes.length > 1) return "";
+    return service?.scopeCode || service?.serviceScopeCode || scopes[0]?.code || scopes[0]?.id || "";
+  }
+
+  // Keep the graph's grouping key when no shared service colour is defined.
+  function serviceScopeAttrs(service) {
+    const scopeCode = scopeCodeFromService(service);
+    return display.serviceScopeAttrs?.(utils, { scopeCode }) || ` data-scope="${utils.escapeHtml(scopeCode)}"`;
   }
 
   function scopeTitle(scope) {
@@ -391,7 +400,6 @@
     const isService = node.kind === "service";
     const active = isService ? node.key === activeServiceKey : activeTargetKeys.has(node.key);
     const muted = activeServiceKey && !active;
-    const scopeCode = isService ? scopeCodeFromService(node.item) : "";
     const classNames = [
       "environment-object-graph-node",
       isService ? "environment-object-service-node" : "environment-object-target-node",
@@ -405,7 +413,7 @@
       .filter(Boolean)
       .join(" ");
     const attrs = isService
-      ? `data-graph-node-kind="service" data-graph-service-key="${utils.escapeHtml(node.key)}" data-scope="${utils.escapeHtml(scopeCode)}"`
+      ? `data-graph-node-kind="service" data-graph-service-key="${utils.escapeHtml(node.key)}"${serviceScopeAttrs(node.item)}`
       : `data-graph-node-kind="target" data-graph-module-key="${utils.escapeHtml(node.key)}"`;
     return `
       <button
@@ -477,9 +485,19 @@
   }
 
   function scopeRowForService(service, scopesByCode) {
-    const code = scopeCodeFromService(service);
-    const explicitScope = utils.list(service?.scopes)[0];
-    const scope = scopesByCode.get(code) || explicitScope || { code, title: code || "未定义作用域" };
+    const scopes = serviceScopes(service);
+    if (scopes.length > 1) {
+      // One group per distinct set. Keep the supplied order in the label and
+      // a neutral colour, without duplicating the service or any of its edges.
+      const keys = scopes.map((scope) => scope.code || scope.id || scope.title || scope.name);
+      const labels = scopes.map((scope, index) => {
+        const detail = scopesByCode.get(keys[index]) || scope;
+        return [detail.code, detail.title || detail.name].filter(Boolean).join(" ") || "未命名作用域";
+      });
+      return { key: `combined:${JSON.stringify(keys.sort())}`, code: "", title: `多作用域 · ${labels.join("、")}` };
+    }
+    const code = scopeCodeFromService(service, scopes);
+    const scope = scopesByCode.get(code) || scopes[0] || { code, title: code || "未定义作用域" };
     return {
       key: code || scope?.id || scope?.title || "scope:unknown",
       code: code || scope?.code || scope?.id || "",
@@ -585,14 +603,13 @@
   }
 
   function renderFunnelService(row) {
-    const scopeCode = scopeCodeFromService(row.service);
     return `
       <button
         class="environment-object-funnel-node environment-object-funnel-service"
         type="button"
         data-environment-funnel-node="${utils.escapeHtml(row.key)}"
         data-environment-funnel-targets="${utils.escapeHtml(commaKeys(row.targetKeys))}"
-        data-scope="${utils.escapeHtml(scopeCode)}"
+        ${serviceScopeAttrs(row.service)}
         data-copy-text="${utils.escapeHtml(utils.codeTitleOf(row.service))}"
         data-annotation-prefer-target="true"
         ${annotationObjectAttrs(row.service, { objectType: "security_technical_service", objectLabel: "安全技术服务", title: utils.codeTitleOf(row.service) })}
@@ -766,10 +783,11 @@
   function bindGraphFocus() {
     if (window.__sapdEnvironmentObjectGraphBound || typeof document === "undefined" || !document?.addEventListener) return;
     window.__sapdEnvironmentObjectGraphBound = true;
+    const legacyGraphSelector = ".environment-object-graph:not(.is-funnel-layout)";
     document.addEventListener(
       "scroll",
       (event) => {
-        const graph = event.target?.closest?.(".environment-object-graph");
+        const graph = event.target?.closest?.(legacyGraphSelector);
         if (!graph) return;
         graph.classList.add("is-scrolling");
         if (!graph.classList.contains("is-locked-focus")) resetFocus(graph);
@@ -786,19 +804,19 @@
     );
     document.addEventListener("mouseover", (event) => {
       const node = event.target.closest?.("[data-graph-node-key]");
-      const graph = node?.closest?.(".environment-object-graph");
+      const graph = node?.closest?.(legacyGraphSelector);
       if (!node || !graph) return;
       if (graph.classList.contains("is-scrolling")) return;
       const kind = node.getAttribute("data-graph-node-kind") === "service" ? "service" : "target";
       applyFocus(graph, kind, node.getAttribute("data-graph-node-key") || "", false);
     });
     document.addEventListener("mouseout", (event) => {
-      const graph = event.target.closest?.(".environment-object-graph");
+      const graph = event.target.closest?.(legacyGraphSelector);
       if (!graph || graph.contains(event.relatedTarget)) return;
       restoreLockedFocus(graph);
     });
     document.addEventListener("click", (event) => {
-      const graph = event.target.closest?.(".environment-object-graph");
+      const graph = event.target.closest?.(legacyGraphSelector);
       if (!graph) return;
       const node = event.target.closest?.("[data-graph-node-key]");
       if (!node) {
@@ -882,7 +900,8 @@
       const top = rect.top - base.top + 40;
       const bottom = rect.bottom - base.top - 12;
       if (bottom <= top) return;
-      drawFunnelRail(edgeLayer, `M ${x} ${top} L ${x} ${bottom}`, "service-target", "", group.dataset.scope || "");
+      const rail = drawFunnelRail(edgeLayer, `M ${x} ${top} L ${x} ${bottom}`, "service-target", "", group.dataset.scope || "");
+      funnelRailGroups.set(rail, group);
     });
   }
 
@@ -948,7 +967,10 @@
       path.dataset.phase = edge.phase;
       edgeLayer.appendChild(path);
     }
-    restoreFunnelFocus(graph);
+    // Repainting the SVG should preserve a temporary hover over a locked selection.
+    const activeKey = graph.dataset.activeFunnelKey;
+    if (activeKey) applyFunnelFocus(graph, activeKey, graph.classList.contains("is-funnel-locked"));
+    else restoreFunnelFocus(graph);
   }
 
   function scheduleFunnelDraw(graph) {
@@ -1013,9 +1035,11 @@
       path.classList.toggle("is-active", active);
       path.classList.toggle("is-muted", !active);
     });
-    graph.querySelectorAll(".environment-object-funnel-rail[data-scope]").forEach((rail) => {
-      const scope = rail.dataset.scope;
-      const active = Array.from(graph.querySelectorAll(".environment-object-funnel-service")).some((service) => service.dataset.scope === scope && activeSet.has(service.dataset.environmentFunnelNode));
+    graph.querySelectorAll('.environment-object-funnel-rail[data-phase="service-target"]').forEach((rail) => {
+      const group = funnelRailGroups.get(rail);
+      if (!group) return;
+      const active = Array.from(group.querySelectorAll(".environment-object-funnel-service"))
+        .some((service) => activeSet.has(service.dataset.environmentFunnelNode));
       rail.classList.toggle("is-active", active);
       rail.classList.toggle("is-muted", !active);
     });

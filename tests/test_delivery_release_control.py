@@ -151,6 +151,112 @@ class DeliveryReleaseControlTests(unittest.TestCase):
         self.assertIn("executed=0", result.stdout)
         self.assertNotIn("result=pass", result.stdout)
 
+    def test_dry_run_suite_selectors_keep_the_same_plan_and_runtime_identity(self) -> None:
+        target = "http://127.0.0.1:24681"
+
+        def plan(*args: str) -> str:
+            result = self.run_runner("--dry-run", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("executed=0", result.stdout)
+            return result.stdout
+
+        self.assertEqual(plan(), plan("--suite=quick"))
+        separate = ("--url", target, "--runtime-label", "test-b4", "--ephemeral-user-state")
+        joined = (f"--url={target}", "--runtime-label=test-b4", "--ephemeral-user-state")
+        full = plan("--full", *separate)
+        self.assertEqual(full, plan("--suite", "full", *separate))
+        self.assertEqual(full, plan("--suite=full", *joined))
+        self.assertIn("command=runtime:server\n", full)
+        self.assertIn(f"scripts/audit_user_notes_integrity.mjs --url {target}\n", full)
+        runtime = plan("--suite=runtime", *joined)
+        self.assertTrue(runtime.startswith("selected_suites=runtime\n"))
+        self.assertIn("--status --port 24681 --runtime-label test-b4 --ephemeral-user-state\n", runtime)
+        self.assertEqual(runtime, plan("--suite", "runtime", *separate))
+        self.assertEqual(plan("--suite=runtime,user", *joined),
+                         plan("--suite", "runtime", "--suite=user", *separate))
+
+    def test_dry_run_rejects_empty_and_ambiguous_suite_selections_before_planning(self) -> None:
+        for args in (
+            ("--suite",), ("--suite", ""), ("--suite=",), ("--suite=  ",),
+            ("--suite", ","), ("--suite=runtime,,user",), ("--suite", "runtime, "),
+            ("--suite=runtime", "--suite"), ("--suite", "--url", "http://127.0.0.1:24681"),
+            ("--suite=unknown",), ("--full", "--suite"), ("--full", "--suite=runtime"),
+            ("--full=true",), ("--suite=runtime", "--runtime-label="),
+        ):
+            with self.subTest(args=args):
+                result = self.run_runner("--dry-run", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("result=fail", result.stderr)
+                self.assertNotIn("selected_suites=", result.stdout)
+                self.assertNotIn("command=", result.stdout)
+
+    def test_dry_run_targets_one_service_for_guard_smoke_and_notes(self) -> None:
+        stable = "http://127.0.0.1:5173"
+        isolated = "http://127.0.0.1:24681"
+        cases = (
+            ((), stable, ""),
+            (("--url", stable + "/"), stable + "/", ""),
+            (("--url", isolated), isolated, " --port 24681"),
+            (
+                ("--url", isolated, "--runtime-label", "test-b4", "--ephemeral-user-state"),
+                isolated,
+                " --port 24681 --runtime-label test-b4 --ephemeral-user-state",
+            ),
+        )
+        for flags, target, guard_options in cases:
+            with self.subTest(flags=flags):
+                result = self.run_runner("--full", "--dry-run", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("executed=0", result.stdout)
+                commands = [line for line in result.stdout.splitlines() if line.startswith("run=")]
+                guard = "run=python3 scripts/dev_server_guard.py --status" + guard_options
+                notes = f"run=node scripts/audit_user_notes_integrity.mjs --url {target}"
+                self.assertEqual([line for line in commands if "dev_server_guard.py" in line], [guard])
+                self.assertEqual([line for line in commands if "audit_user_notes_integrity.mjs" in line], [notes])
+                self.assertLess(commands.index(guard), commands.index(notes))
+                self.assertIn(f"run=node scripts/frontend_content_smoke_check.mjs --url {target}", commands)
+                if target == isolated:
+                    self.assertNotIn(stable, result.stdout)
+
+    def test_dry_run_preserves_standalone_localhost_url(self) -> None:
+        target = "http://localhost:24681"
+        result = self.run_runner("--suite", "frontend,user", "--dry-run", f"--url={target}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("dev_server_guard.py", result.stdout)
+        self.assertIn(f"scripts/audit_frontend_p0_2_apple_shell_layout_contract.mjs --url {target}", result.stdout)
+        self.assertIn(f"scripts/audit_user_notes_integrity.mjs --url {target}", result.stdout)
+
+    def test_dry_run_rejects_invalid_or_unguarded_runtime_targets_before_planning(self) -> None:
+        isolated = "http://127.0.0.1:24681"
+        cases = (
+            ("--url",),
+            ("--url=",),
+            ("--url", isolated, "--url", isolated),
+            ("--url", "http://127.0.0.1"),
+            ("--url", "http://127.0.0.1:0"),
+            ("--url", "http://127.0.0.1:65536"),
+            ("--url", "http://127.0.0.1:24681/other"),
+            ("--url", "https://127.0.0.1:24681"),
+            ("--url", "http://other.invalid:24681"),
+            ("--url", "http://127.0.0.1:24681@other.invalid:5173"),
+            ("--runtime-label", "test-b4"),
+            ("--url", "http://127.0.0.1:5173/", "--ephemeral-user-state"),
+            ("--url", isolated, "--runtime-label", "--start"),
+            ("--url", isolated, "--ephemeral-user-state=false"),
+        )
+        for flags in cases:
+            with self.subTest(flags=flags):
+                result = self.run_runner("--full", "--dry-run", *flags)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("result=fail", result.stderr)
+                self.assertNotIn("command=", result.stdout)
+        for suites in ("user", "user,runtime"):
+            with self.subTest(suites=suites):
+                result = self.run_runner("--suite", suites, "--dry-run", "--url", isolated, "--ephemeral-user-state")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--suite runtime", result.stderr)
+                self.assertNotIn("command=", result.stdout)
+
     def test_full_groups_include_the_mcp_regression_suite(self) -> None:
         for selector in (("--full",), ("--suite", "release-full", "--include-dmg-build")):
             with self.subTest(selector=selector):

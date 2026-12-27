@@ -96,10 +96,14 @@ function hasFlag(name) {
 function argValues(name) {
   const values = [];
   for (let index = 2; index < process.argv.length; index += 1) {
-    if (process.argv[index] === name && process.argv[index + 1]) {
-      values.push(...process.argv[index + 1].split(",").map((item) => item.trim()).filter(Boolean));
-      index += 1;
+    const option = process.argv[index];
+    if (option !== name && !option.startsWith(name + "=")) continue;
+    const value = option === name ? process.argv[++index] : option.slice(name.length + 1);
+    const items = (value || "").split(",").map((item) => item.trim());
+    if (items.some((item) => !item || item.startsWith("-"))) {
+      throw new Error(name + " requires a non-empty value for each entry");
     }
+    values.push(...items);
   }
   return values;
 }
@@ -115,6 +119,56 @@ function command(id, description, bin, args = [], options = {}) {
 
 function withUrl(args, ctx) {
   return [...args, "--url", ctx.url];
+}
+
+// A target is never a comma-separated suite list. Reject missing and
+// repeated values before a child command could fall back to the preview.
+function runtimeValue(name, fallback) {
+  const argv = process.argv.slice(2);
+  const options = argv.filter((arg) => arg === name || arg.startsWith(name + "="));
+  if (!options.length) return fallback;
+  const [option] = options;
+  const value = option === name ? argv[argv.indexOf(option) + 1] : option.slice(name.length + 1);
+  if (options.length !== 1 || !value || value.startsWith("-") || value.trim() !== value) {
+    throw new Error(name + " requires one explicit value");
+  }
+  return value;
+}
+
+function runtimeTarget(selectedSuites) {
+  const url = runtimeValue("--url", DEFAULT_URL);
+  const label = runtimeValue("--runtime-label", "");
+  const ephemeral = hasFlag("--ephemeral-user-state");
+  if (process.argv.some((arg) => arg.startsWith("--ephemeral-user-state="))) {
+    throw new Error("--ephemeral-user-state takes no value");
+  }
+  const runtimeIndex = selectedSuites.indexOf("runtime");
+  const userIndex = selectedSuites.indexOf("user");
+  if ((label || ephemeral) && (runtimeIndex < 0 || (userIndex >= 0 && userIndex < runtimeIndex))) {
+    throw new Error("--runtime-label and --ephemeral-user-state require --suite runtime before user checks");
+  }
+  if (runtimeIndex < 0) {
+    // Standalone checks can use localhost or IPv6 without the IPv4 guard.
+    if (userIndex >= 0 && !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[1-9]\d{0,4})?\/?$/i.test(url)) {
+      throw new Error("--url for user checks must be a local HTTP(S) origin");
+    }
+    return { url };
+  }
+  // dev_server_guard.py probes this exact IPv4 origin and accepts only a port.
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/?$/.exec(url);
+  if (!match || Number(match[1]) > 65535) {
+    throw new Error("--url for runtime checks must be http://127.0.0.1:<port> with port 1-65535");
+  }
+  const port = match[1];
+  const stable = port === "5173";
+  if (stable && (label || ephemeral)) {
+    throw new Error("--runtime-label and --ephemeral-user-state require a non-5173 --url");
+  }
+  const guardArgs = ["scripts/dev_server_guard.py", "--status"];
+  if (!stable) guardArgs.push("--port", port);
+  if (label) guardArgs.push("--runtime-label", label);
+  if (ephemeral) guardArgs.push("--ephemeral-user-state");
+  return { url, guardArgs };
 }
 
 function withOptionalChrome(args, ctx) {
@@ -247,10 +301,10 @@ const suites = {
     ],
   },
   runtime: {
-    description: "5173 本地运行态 smoke",
+    description: "本地运行态 smoke",
     commands: [
-      command("runtime:server", "固定 5173 项目服务状态检查", "python3", ["scripts/dev_server_guard.py", "--status"]),
-      command("runtime:content", "5173 内容和 API smoke", "node", (ctx) => withUrl(["scripts/frontend_content_smoke_check.mjs"], ctx)),
+      command("runtime:server", "本地项目服务状态和身份检查", "python3", (ctx) => ctx.guardArgs),
+      command("runtime:content", "本地内容和 API smoke", "node", (ctx) => withUrl(["scripts/frontend_content_smoke_check.mjs"], ctx)),
       command("runtime:search", "全局搜索页 HTTP/API smoke", "node", (ctx) =>
         withOptionalChrome(withUrl(["scripts/frontend_smoke_check.mjs", "--page", "search", "--route", "/search?q=M-PM.PR-00"], ctx), ctx),
       ),
@@ -318,7 +372,7 @@ const suites = {
       command("user:note-context", "旧批注副本与两入口回访上下文演练", ".venv-local-mcp-web/bin/python", ["scripts/verify_note_context_rehearsal.py"], {
         env: { PYTHONPATH: "src" },
       }),
-      command("user:notes-integrity", "用户批注完整性审计", "node", ["scripts/audit_user_notes_integrity.mjs"]),
+      command("user:notes-integrity", "用户批注完整性审计", "node", (ctx) => withUrl(["scripts/audit_user_notes_integrity.mjs"], ctx)),
       command("user:db-migration-smoke", "用户库 / stable key 迁移临时库 smoke", "node", ["scripts/smoke_db_migration_contracts.mjs"]),
       command("user:data-basket-smoke", "用户数据篮和导出 API 临时 Runtime smoke", "node", ["scripts/smoke_user_data_basket_api.mjs"]),
       command("user:local-directory-contract", "用户本地目录与分类导出契约审计", ".venv-local-mcp-web/bin/python", ["-m", "scripts.audit_local_file_directory_contract"], {
@@ -440,9 +494,11 @@ Usage:
   node scripts/run_project_test_suite.mjs --suite release-full --include-dmg-build
 
 Flags:
-  --suite <name[,name]>       Suite or group to run. Default: quick.
+  --suite <name[,name]>       Suite or group to run. Also accepts --suite=name. Default: quick.
   --full                      Alias for --suite full.
-  --url <url>                 Runtime smoke base URL. Default: ${DEFAULT_URL}
+  --url <url>                 Local base URL. Runtime requires http://127.0.0.1:<port>. Default: ${DEFAULT_URL}
+  --runtime-label <label>     Check the expected runtime label on a non-5173 port.
+  --ephemeral-user-state      Verify isolated in-memory user state on a non-5173 port.
   --allow-system-chrome       Pass through to frontend_smoke_check. Default is disabled.
   --include-dmg-build         Allow selected real DMG build or artifact validation commands.
   --variant <variant>        Select license or no-license when verifying without a DMG build suite.
@@ -592,10 +648,17 @@ async function main() {
     return;
   }
 
-  const requested = hasFlag("--full") ? ["full"] : argValues("--suite");
+  const requested = argValues("--suite");
+  if (process.argv.some((arg) => arg.startsWith("--full="))) {
+    throw new Error("--full takes no value");
+  }
+  if (hasFlag("--full")) {
+    if (requested.length) throw new Error("Use either --full or --suite");
+    requested.push("full");
+  }
   const selectedSuites = expandSelection(requested.length ? requested : ["quick"]);
   const ctx = {
-    url: argValue("--url", DEFAULT_URL),
+    ...runtimeTarget(selectedSuites),
     allowSystemChrome: hasFlag("--allow-system-chrome"),
     includeDmgBuild: hasFlag("--include-dmg-build"),
     artifactVariant: artifactVariantFor(selectedSuites),

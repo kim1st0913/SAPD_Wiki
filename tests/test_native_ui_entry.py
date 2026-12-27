@@ -16,9 +16,11 @@ FRONTEND = Path(__file__).resolve().parents[1] / "frontend/capability-browser"
 NATIVE_STYLES = [
     "native-shell.css", "native-workspace.css", "native-inspection.css", "native-assessment.css",
     "native-catalog.css", "native-directory.css", "native-groups.css", "native-tables.css", "native-reference.css",
+    "native-lifecycle.css", "native-environment.css", "native-objects.css", "native-network.css",
 ]
+NETWORK = ("components/CapabilityNetworkLayout.js", "components/CapabilityNetwork.js")
 ORBIT = "native-orbit.js"
-DESIGN_ONLY = {"offline.js", "pages.js", "business.js", "SAPD-Wiki.html", "SAPD-Wiki-Review.html"}
+DESIGN_ONLY = {"atelier.js", "network.js", "orbit.js", "review.html", "offline.js", "pages.js", "business.js", "SAPD-Wiki.html", "SAPD-Wiki-Review.html"}
 
 
 class Entry(HTMLParser):
@@ -96,6 +98,8 @@ class NativeUiEntryTests(unittest.TestCase):
                         entry.lazy.index("components/CapabilityLocalRelationMap.js"))
         self.assertLess(entry.lazy.index("models/environmentRelationGraphModel.js"),
                         entry.lazy.index("components/EnvironmentLocalRelationMap.js"))
+        self.assertLess(entry.lazy.index(NETWORK[0]), entry.lazy.index(NETWORK[1]))
+        self.assertLess(entry.lazy.index(NETWORK[1]), entry.lazy.index("components/CapabilityLocalRelationMap.js"))
         for file in FRONTEND.rglob("*"):
             if file.name in DESIGN_ONLY:
                 self.fail(f"design-only file would reach the offline runtime: {file}")
@@ -124,7 +128,7 @@ class NativeUiEntryTests(unittest.TestCase):
             staged = windows.stage_frontend_dist(source, root / "data", root / "staged")
             bundle.exclude_frontend_source_artifacts(staged)
             self.assertEqual(entry.assets, Entry(staged).assets)
-            for missing in (ORBIT, NATIVE_STYLES[-1], "components/CapabilityLocalRelationMap.js"):
+            for missing in (ORBIT, "native-reference.css", *NATIVE_STYLES[-4:], *NETWORK, "components/CapabilityLocalRelationMap.js"):
                 with self.subTest(missing=missing):
                     (staged / missing).unlink()
                     with self.assertRaisesRegex(FileNotFoundError, re.escape(missing)):

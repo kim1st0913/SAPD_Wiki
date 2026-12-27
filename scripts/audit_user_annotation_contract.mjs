@@ -370,8 +370,8 @@ if (
     "const userTarget = capabilityUserTarget(viewModel)",
     "setCurrentAnnotationTarget(userTarget)",
     "setCurrentAnnotationTarget(environmentUserTarget(viewModel)",
-    'setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "dev")',
-    'setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "data")',
+    'setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, "dev")',
+    'setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, "data")',
     "hydrateMaintenanceAnnotationTargets(viewModel)",
     "contentSlideUserTarget(selected, activeSlide, activeSlideIndex)",
   ])
@@ -757,8 +757,10 @@ if (
     "rows.filter((row) => text(row.id).trim() === preferred).length === 1",
     "function lifecycleSearchIncludesProcess",
     "function lifecycleUserTarget",
-    "setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, \"dev\")",
-    "setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, \"data\")",
+    "const noStageMatch = Boolean(stageQuery && !matchedStages.length)",
+    'noStageMatch ? emptyState("未找到匹配的阶段"',
+    "setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, \"dev\")",
+    "setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, \"data\")",
   ])
 ) {
   issues.push({
@@ -851,7 +853,9 @@ const uncheckedRelationChipLines = [
   ...listFiles("frontend/capability-browser/components"),
 ].flatMap((relativePath) =>
   lineFindings(relativePath, ({ line }) => {
-    if (!line.includes("relation-chip")) return false;
+    // Exclude only the existing-chip lookup, keeping any markup on the same line in scope.
+    const withoutLookup = line.replace(/\ball\(\s*\w+\s*,\s*(["'])\.relation-chip\1\s*\)/g, "");
+    if (!withoutLookup.includes("relation-chip")) return false;
     if (line.includes('return "relation-chip')) return false;
     if (line.includes("return 'relation-chip")) return false;
     if (line.includes("ANNOTATION_VALUE_SELECTOR")) return false;

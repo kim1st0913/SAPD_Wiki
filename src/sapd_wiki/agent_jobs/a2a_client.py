@@ -130,6 +130,18 @@ class A2AClient:
             if self._identity(task) != remote:
                 raise ProtocolViolation()
             state = task["status"]["state"]
+            needs_input = state in ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED")
+            if recovery and (needs_input or state in ("TASK_STATE_WORKING", "TASK_STATE_SUBMITTED")):
+                if stopping.is_set():
+                    raise UnknownDelivery()
+                resumed = service.reattach(job, remote, needs_input=needs_input)
+                if resumed is None:
+                    return "unknown", "RECOVERY_UNCONFIRMED", None
+                # This is the original attempt, with the same task and context.
+                # Fence the read ticket before allowing a fresh user decision.
+                job.clear()
+                job.update(resumed)
+                recovery = False
             if state == "TASK_STATE_COMPLETED":
                 if len(task["artifacts"]) != 1 or set(task["artifacts"][0]) != {"artifactId", "parts"}:
                     raise ProtocolViolation()
@@ -137,8 +149,8 @@ class A2AClient:
             if state in ("TASK_STATE_FAILED", "TASK_STATE_REJECTED", "TASK_STATE_CANCELED"):
                 return ({"TASK_STATE_FAILED": "failed", "TASK_STATE_REJECTED": "rejected",
                          "TASK_STATE_CANCELED": "cancelled"}[state], state, None)
-            if state in ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"):
-                if recovery or cancelled:
+            if needs_input:
+                if cancelled or job.get("supplement_id"):
                     raise UnknownDelivery()
                 proof = job["manifest"]["preview"]["evidence"][0]
                 need_auth = state == "TASK_STATE_AUTH_REQUIRED"
@@ -152,6 +164,7 @@ class A2AClient:
                         self._verify_card()
                         mid = service.reserve_supplement(job)
                         if mid and not stopping.is_set():
+                            job["supplement_id"] = mid
                             reply = self._send(mid, proof, remote)
                             if set(reply) != {"task"}:
                                 raise ProtocolViolation()

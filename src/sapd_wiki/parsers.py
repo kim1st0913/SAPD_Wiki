@@ -917,6 +917,24 @@ def _split_lines(value: object) -> list[str]:
     return split_multivalue_text(value, split_on_ideographic_comma=False)
 
 
+def _application_main_activities(value: object) -> list[str]:
+    """LC-AP/D: a numbered line starts an activity; semicolons separate its references."""
+    lines = [normalize_text(line) for line in str(value or "").splitlines()]
+    lines = [line for line in lines if not is_blank_or_placeholder(line)]
+    start = re.compile(r"^\d+['’′]?[）)]")
+    activities: list[str] = []
+    numbered = False
+    for line in lines:
+        if start.match(line):
+            numbered = True
+            activities.append(line)
+        elif numbered:
+            activities[-1] += " " + line
+        else:
+            activities.append(line)
+    return activities
+
+
 def _split_numbered_items(value: object) -> list[tuple[str, str]]:
     text = str(value or "").replace("\xa0", " ").strip()
     if is_blank_or_placeholder(text):
@@ -1719,7 +1737,7 @@ def parse_application_security_lifecycle_sheet(
         if not process_title:
             continue
         goal = _cell_text(row, 2)
-        main_activities = _split_lines(_cell_raw(row, 3))
+        main_activities = _application_main_activities(_cell_raw(row, 3))
         lifecycle_ref = _cell_text(row, 4)
         activity_definition = _cell_text(row, 5)
         policy_raw = _cell_raw(row, 6)

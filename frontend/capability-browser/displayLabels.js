@@ -58,7 +58,10 @@
 
   function kindKey(kind) {
     const value = text(kind).trim();
-    if (value === "安全技术服务" || value === "开发技术服务" || value.includes("技术服务")) return "security_technical_service";
+    if (value === "service" || value === "服务" || value === "security_technical_service" || value.includes("技术服务")) return "security_technical_service";
+    if (value === "module" || value === "security_technology_module") return "security_technology_module";
+    if (value === "measure" || value === "security_technical_measure") return "security_technical_measure";
+    if (value.includes("模块") && value.includes("措施")) return "";
     if (value === "安全技术模块" || value.includes("模块")) return "security_technology_module";
     if (value === "安全技术措施" || value.includes("措施")) return "security_technical_measure";
     if (value === "能力关注点" || value.includes("关注点")) return "capability_focus";
@@ -71,29 +74,19 @@
   const SERVICE_SCOPE_CODES = new Set(["I-AP", "I-DI", "I-NT", "I-US", "I-OS", "I-HD", "I-PE"]);
 
   function serviceScopeCode(item) {
-    const values = [];
-    if (item && typeof item === "object") {
-      values.push(
-        item.scopeCode,
-        item.serviceScopeCode,
-        item.category,
-        item.code,
-        item.serviceCode,
-        item.objectCode,
-        item.id,
-        item.serviceId,
-        item.title,
-        item.name,
-        item.objectName,
-      );
-    } else {
-      values.push(item);
-    }
+    // Only a declared scope or a leading code can colour a service. A name
+    // mentioning another scope (or a parent row's domain) is not a mapping.
+    const object = item && typeof item === "object";
+    const explicit = object && (item.scopeCode || item.serviceScopeCode);
+    const values = explicit ? [explicit] : object
+      ? [item.serviceCode, item.code, item.objectCode, item.category, item.serviceId, item.id]
+      : [item];
     for (const value of values) {
       const raw = text(value).trim();
       if (!raw) continue;
-      const direct = raw.match(/\bI-[A-Z]{2}\b/)?.[0] || "";
-      if (SERVICE_SCOPE_CODES.has(direct)) return direct;
+      const code = raw.match(/^(I-[A-Z]{2})(?=$|&|\s)/)?.[1];
+      if (code) return SERVICE_SCOPE_CODES.has(code) ? code : "";
+      if (/^(?:ALL&|[MG]-)/.test(raw)) return "";
     }
     return "";
   }
@@ -118,7 +111,7 @@
   }
 
   function inferredKindKey(item, fallbackKind = "") {
-    const explicitKind = kindKey(fallbackKind);
+    const explicitKind = kindKey(fallbackKind || item?.objectKind || item?.kind);
     if (explicitKind) return explicitKind;
     if (item && typeof item === "object") {
       const type = text(item.objectType || item.type).trim();
@@ -155,17 +148,36 @@
     return ` data-annotation-value="true" data-copy-text="${escaped(raw)}" data-annotation-tooltip="${escaped(raw)}"`;
   }
 
+  function serviceText(item, empty = state("missing")) {
+    if (!item || typeof item !== "object") return text(item).trim() || empty;
+    const code = text(item.serviceCode || item.code || item.objectCode).trim();
+    const name = text(item.serviceName || item.title || item.name || item.objectName).trim();
+    if (!code || name === code || name.startsWith(`${code} `)) return name || empty;
+    return name ? `${code} ${name}` : code;
+  }
+
+  function technicalChipContent(utils, item, { kind = "", value, prefix = "" } = {}) {
+    const key = inferredKindKey(item, kind);
+    const type = key === "security_technology_module" ? "模块"
+      : key === "security_technical_measure" ? "措施" : prefix;
+    const raw = text(value ?? (key === "security_technical_service" ? serviceText(item) : itemText(utils, item)));
+    const code = key === "security_technical_service"
+      ? raw.match(/^(?:(?:I-[A-Z]{2}|ALL)&T-|[MG]-)[^\s]+/)?.[0] : "";
+    const label = code ? `<code>${utils.escapeHtml(code)}</code>${utils.escapeHtml(raw.slice(code.length))}` : utils.escapeHtml(raw);
+    return `${type ? `<em>${utils.escapeHtml(type)}</em>` : ""}<span class="relation-chip-text">${label}</span>`;
+  }
+
   function relationChip(utils, item, { empty = state("missing"), kind = "", showKind = false, preferCodeTitle = true } = {}) {
-    const escaped = utils.escapeHtml;
     const itemKind = text((item && typeof item === "object" && (item.objectKind || item.kind)) || kind).trim();
     const itemKindKey = inferredKindKey(item, itemKind);
     const visibleKind = showKind && itemKindKey !== "security_technical_service" ? itemKind : "";
-    const kindPrefix = visibleKind ? `<em>${escaped(visibleKind)}</em>` : "";
-    const visibleText = itemText(utils, item, empty, preferCodeTitle);
+    const service = itemKindKey === "security_technical_service";
+    const visibleText = service ? serviceText(item, empty) : itemText(utils, item, empty, preferCodeTitle);
     const copyText = [visibleKind, visibleText].filter(Boolean).join(" | ");
     const resolvedKind = itemKindKey ? label(itemKindKey, itemKind) : itemKind;
-    const scopeAttrs = itemKindKey === "security_technical_service" ? serviceScopeAttrs(utils, item) : "";
-    return `<span class="relation-chip ${chipClass(resolvedKind)}"${annotationValueAttrs(utils, copyText && copyText !== empty ? copyText : "")}${scopeAttrs}>${kindPrefix}<span class="relation-chip-text">${escaped(visibleText)}</span></span>`;
+    const scopeAttrs = service ? serviceScopeAttrs(utils, item) : "";
+    const content = technicalChipContent(utils, item, { kind: resolvedKind, value: visibleText, prefix: visibleKind });
+    return `<span class="relation-chip ${chipClass(resolvedKind)}"${annotationValueAttrs(utils, copyText && copyText !== empty ? copyText : "")}${scopeAttrs}>${content}</span>`;
   }
 
   function relationChipList(utils, items, options = {}) {
@@ -187,10 +199,12 @@
   display.emptyMark = emptyMark;
   display.chipClass = chipClass;
   display.inferredKindKey = inferredKindKey;
+  display.serviceText = serviceText;
   display.serviceScopeCode = serviceScopeCode;
   display.serviceScopeAttrs = serviceScopeAttrs;
   display.itemText = itemText;
   display.annotationValueAttrs = annotationValueAttrs;
+  display.technicalChipContent = technicalChipContent;
   display.relationChip = relationChip;
   display.relationChipList = relationChipList;
 })();

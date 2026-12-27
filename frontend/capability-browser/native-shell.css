@@ -2,6 +2,11 @@
    Preserve the live status controls and the compact navigation drawer. */
 #app.app-shell-integrated {
   --app-sidebar-expanded-width: clamp(238px, 16.9vw, 266px);
+  --shell-table-head: linear-gradient(#f8fafd, #eff4f9);
+  --shell-pressable: linear-gradient(#fff, #f6f9fc);
+  --shell-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --shell-object-shadow: inset 0 1px #ffffffc2, 0 1px 2px #112c4308;
+  --shell-line-soft: #e2e9f0;
   --shell-gutter: clamp(16px, 1.93vw, 32px);
   --topbar-height: 52px;
   --page-header-height: 72px;
@@ -40,6 +45,27 @@
 
 #app .topbar { background: linear-gradient(#fff, #fbfdffcc); border-bottom: 1px solid #8093ac36; }
 #app .topbar .global-search { border-radius: 10px; max-width: 490px; height: 34px; font-size: 14px; }
+/* A named return target replaces the history affordance in the same slot. */
+#app .topbar :is(#shellHistoryBack, #shellReturn)[hidden] { display: none; }
+#app .topbar #shellReturn { flex: none; min-width: 0; }
+#app .topbar #shellReturn button, #app .topbar #shellHistoryBack:not([hidden]) {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  min-width: 32px; width: auto; max-width: 184px; height: 31px; min-height: 0; margin: 0; padding: 0 10px 0 7px;
+  font: 540 12px/1 var(--r3font); white-space: nowrap; text-decoration: none;
+  color: #395473; background: var(--shell-pressable); border: 1px solid #57749233;
+  border-radius: 10px; box-shadow: inset 0 1px #fffffff5, 0 1px 2px #102c4a0b, 0 3px 8px #16365007;
+}
+#app .topbar #shellHistoryBack:not(.r42-return-directory) { padding: 0; }
+#app .topbar #shellReturn button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#app .topbar :is(#shellReturn, #shellHistoryBack) svg { flex: none; color: #2878bb; }
+#app .topbar :is(#shellReturn button, #shellHistoryBack:not([hidden])):hover {
+  color: #0061bd; border-color: #92bbdc; text-decoration: none;
+}
+#app :is(#shellReturn button, #shellHistoryBack):focus-visible { outline: 2px solid #0878e8; outline-offset: 2px; }
+@media (max-width: 1240px) {
+  #app .topbar #shellReturn button span { display: none; }
+  #app .topbar #shellReturn button, #app .topbar #shellHistoryBack:not([hidden]) { padding: 0; }
+}
 #app .app-page-header { padding-block: 10px; }
 #app .page-header-copy { gap: 3px; }
 #app .page-title-row { min-height: 0; }
@@ -80,7 +106,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  #app :is(.shell-nav-link, .shell-nav-child, .shell-glyph, .shell-tool, .dashboard-domain, .r3-actions button, .r3-more) {
+  #app :is(.shell-nav-link, .shell-nav-child, .shell-glyph, .shell-tool, .shell-back-button, .dashboard-domain, .r3-actions button, .r3-more) {
     transition: box-shadow .19s ease, background-color .16s ease, transform .24s cubic-bezier(.23, .93, .29, 1.18);
   }
   #app .shell-nav-link:hover .shell-glyph { transform: scale(1.04); }

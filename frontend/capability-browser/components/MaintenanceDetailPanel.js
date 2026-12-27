@@ -7,12 +7,22 @@
     return display.annotationValueAttrs?.(utils, value) || "";
   }
 
-  function chipList(items, empty = "暂无") {
+  function chipList({ items, title, tone }, empty = "暂无") {
     const rows = utils.list(items).filter(Boolean);
     if (!rows.length) return `<span class="empty-inline">${utils.escapeHtml(empty)}</span>`;
     return rows
       .map((item) => {
         const label = utils.titleOf(item);
+        // Preserve the prior annotation key, even when the visible label gains a code or type.
+        const kind = title === display.relationLabel?.("security_technical_service") ? "安全技术服务"
+          : tone === "modules" ? item.objectKind || item.kind : "";
+        const key = display.inferredKindKey?.(item, kind);
+        if (["security_technical_service", "security_technology_module", "security_technical_measure"].includes(key)) {
+          const service = key === "security_technical_service";
+          const attrs = service ? display.serviceScopeAttrs(utils, item) : "";
+          const content = display.technicalChipContent(utils, item, { kind, value: service ? display.serviceText(item) : label });
+          return `<span class="relation-chip ${display.chipClass(display.label(key))}"${annotationAttrs(label)}${attrs}>${content}</span>`;
+        }
         return `<span class="relation-chip"${annotationAttrs(label)}><span class="relation-chip-text">${utils.escapeHtml(label)}</span></span>`;
       })
       .join("");
@@ -72,7 +82,7 @@
       ${sections.map((section) => `
         <section class="r3-refs"${section.tone ? ` data-tone="${utils.escapeHtml(section.tone)}"` : ""}>
           <h3 class="section-title">${utils.escapeHtml(section.title)}</h3>
-          <div class="source-chip-row">${chipList(section.items)}</div>
+          <div class="source-chip-row">${chipList(section)}</div>
         </section>
       `).join("")}
     `;

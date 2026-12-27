@@ -106,6 +106,12 @@
     const full = display.itemText?.(utils, item) || displayValue(item);
     const copy = [showKind && kind, full].filter(Boolean).join(" | ");
     const attrs = collapsed ? ' hidden data-annotation-collapsed="true"' : "";
+    if (showKind && display.technicalChipContent) {
+      const type = display.inferredKindKey(item, kind);
+      const chip = display.chipClass(display.label(type, kind));
+      const content = display.technicalChipContent(utils, item, { kind, value: utils.titleOf(item) });
+      return `<span class="relation-chip ${chip}"${attrs} title="${utils.escapeHtml(copy)}"${annotationAttrs(copy)}>${content}</span>`;
+    }
     return `<span${attrs} title="${utils.escapeHtml(copy)}"${annotationAttrs(copy)}>${utils.escapeHtml(collapsed ? copy : utils.titleOf(item))}</span>`;
   }
 
@@ -141,12 +147,14 @@
     const id = utils.escapeHtml(row.id);
     const title = utils.escapeHtml(row.title);
     const identity = row.id ? ` data-annotation-row-label="${utils.escapeHtml(label)}" data-maintenance-id="${id}"` : "";
+    const scope = display.serviceScopeAttrs?.(utils, row) || "";
+    const code = utils.escapeHtml(row.code);
     const labelCell = row.id
-      ? `<button type="button" class="r3-service" data-maintenance-detail="${id}" data-service-code="${utils.escapeHtml(row.code)}" aria-label="${utils.escapeHtml(label)}的详情">
+      ? `<button type="button" class="r3-service" data-maintenance-detail="${id}" data-service-code="${code}"${scope} aria-label="${utils.escapeHtml(label)}的详情">
            <strong${annotationAttrs(label)}>${title}</strong>
-           <small>${utils.escapeHtml(row.code)}</small>
+           <small>${code}</small>
          </button>`
-      : `<strong>${title}</strong>`;
+      : `<span class="r3-service"${scope}><strong>${title}</strong><small>${code}</small></span>`;
     return `
       <tr class="maintenance-data-row standard-group-detail ${row.id && row.id === selectedId ? "active" : ""}" data-standard-parent="${utils.escapeHtml(parentId)}" data-standard-lineage="${utils.escapeHtml(parentId)}"${identity}${hiddenAttr}>
         <td data-annotation-column="1">${labelCell}</td>

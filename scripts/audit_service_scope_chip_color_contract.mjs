@@ -131,6 +131,19 @@ const applicationFrontendDetail = environmentBasemapDetails().find((detail) =>
 );
 const applicationFrontendServices = scopeGroupServices(applicationFrontendDetail);
 
+const lifecycleContext = vm.createContext({ window: { sapdComponents: { utils }, sapdDisplay: display } });
+vm.runInContext(applicationSecurityLifecycleJs, lifecycleContext, { filename: "ApplicationSecurityLifecycle.js" });
+function lifecycleService(technicalServices, searchQuery) {
+  const row = { id: "stage:original", stageId: "stage", stageCode: "AP-02", technicalServices };
+  return lifecycleContext.window.sapdComponents.ApplicationSecurityLifecycle.renderRelationTable({
+    mode: "dev", selectedStageId: row.stageId, rows: [row], policyRows: [row], searchQuery,
+  });
+}
+const lifecycleScope = ["", "服务"].every((query) =>
+  lifecycleService("I-AP&T-AS.AD-02 服务", query).includes('data-service-scope="I-AP"') &&
+  lifecycleService([{ code: "I-AP&T-AS.AD-02", title: "服务", objectKind: "安全技术服务" }], query).includes('data-service-scope="I-AP"') &&
+  !lifecycleService("服务说明中引用 I-AP&T-AS.AD-02 服务", query).includes("data-service-scope="));
+
 const checks = [
   check(
     "display_helper_exports_service_scope_contract",
@@ -240,7 +253,7 @@ const checks = [
   check(
     "manual_relation_chip_renderers_append_scope_attrs",
     focusScopeServiceMatrixJs.includes("serviceScopeAttrs(item, kind)") &&
-      applicationSecurityLifecycleJs.includes("serviceScopeAttrs({ ...item, code, title }, objectKind)") &&
+      lifecycleScope &&
       environmentBasemapViewerJs.includes("chipScopeAttrs(item, kind)") &&
       environmentBasemapViewerJs.includes("data-scope-palette"),
     "Components that still render service chips manually must append shared service scope attributes.",

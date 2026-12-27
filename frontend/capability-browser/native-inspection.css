@@ -42,13 +42,11 @@
 }
 #app #sourceList .technical-service-maintenance-table .r3-links { gap:4px }
 #app #sourceList .technical-service-maintenance-table :is([data-annotation-collapsed], .r3-more)[hidden] { display:none }
-#app #sourceList .technical-service-maintenance-table [data-annotation-collapsed]:not([hidden]) {
+#app #sourceList .technical-service-maintenance-table [data-annotation-collapsed]:not([hidden],.technical-chip) {
   display:block; margin-block-start:4px; overflow-wrap:anywhere; white-space:normal;
 }
 #app #sourceList .standard-group-caret { display:inline-block; transform:rotate(0); }
 #app #sourceList [aria-expanded="true"] .standard-group-caret { transform:rotate(90deg); }
-#app #shellReturn button { max-width:100%; text-align:left; line-height:1.4; white-space:normal }
-#app #shellReturn { max-width:100%; min-width:0 }
 #app .shell-nav-link:is([data-app-route="/development-security"],[data-app-route="/data-security"]) { gap:7px }
 #app:not(.sidebar-collapsed) .shell-nav-link em { flex:none }
 #app:not(.sidebar-collapsed) .shell-nav-link span { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.35 }
@@ -174,25 +172,9 @@
 /* Keep sequence labels equal-width and separate from search. */
 #app #devLifecycleNav { --stages:8; --selected:var(--shell-accent) }
 #app #dataLifecycleNav { --stages:7; --selected:linear-gradient(175deg,#149e9c,#087773) }
-#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row { border-radius:10px }
-/* Match the protected lifecycle selection colors and text in styles.css. */
-#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active {
-  background:var(--selected)!important; border:1px solid #133f6326; border-color:#133f6326!important; color:white!important;
-  box-shadow:inset 0 1px #ffffff4d,0 2px 5px #183b611c!important;
-}
-#app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active :is(strong,.stage-tab-code) {
-  color:white!important; border:0; text-decoration:none; background:none;
-}
 #app :is(#devLifecycleNav,#dataLifecycleNav) .lifecycle-nav-row.active::after { content:none }
 #app :is(#devLifecycleWorkspace,#dataLifecycleWorkspace) .lifecycle-workbench-table th {
   background:#f0f4f9; color:#465b73; font-weight:620!important;
-}
-#app #dataLifecycleWorkspace .data-lifecycle-technical-table .relation-chip {
-  background:#eaf2fb!important; color:#284d78!important; border:1px solid #36587c10; border-color:#36587c10!important;
-  border-radius:8px; box-shadow:none; font:540 13px/1.5 var(--r3font);
-}
-#app #dataLifecycleWorkspace .data-lifecycle-technical-table .relation-chip-text {
-  color:inherit; background:none; border:none; box-shadow:none;
 }
 @media(max-width:1360px) {
   #app :is(#devLifecycleNav,#dataLifecycleNav) { display:grid; width:100%; grid-template-columns:repeat(var(--stages),minmax(0,1fr)) }

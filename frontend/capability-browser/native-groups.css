@@ -152,18 +152,18 @@
 #app #maintenanceWorkspace #sourceList .r4g-table .environment-master-context-toggle {margin:2px 0 0;font-size:12px}
 #app #maintenanceWorkspace #sourceList .r4g-table .environment-master-context-band {grid-template-columns:auto minmax(0,1fr) auto}
 #app #maintenanceWorkspace #sourceList .r4g-table .environment-combo-chip-list {display:block;min-width:0}
-#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td .relation-chip:not(.r4g-more-hidden) {
+#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td .relation-chip:not(.r4g-more-hidden,.technical-chip) {
   display:inline; border:0;
   font-size:12.5px !important; font-weight:460; line-height:1.45;
   padding:0; margin:0; white-space:normal; overflow-wrap:anywhere;
 }
-#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td .relation-chip:not([data-user-note-anchor-active=true],[data-user-note-anchor-marked=true]) {
+#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td .relation-chip:not(.technical-chip,[data-user-note-anchor-active=true],[data-user-note-anchor-marked=true]) {
   background:none !important; color:#3a576f !important; box-shadow:none;
 }
 #app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td .relation-chip-text {
   display:inline; white-space:normal; overflow-wrap:anywhere; color:inherit;
 }
-#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td.r4g-list-open .relation-chip:not(.r4g-more-hidden) {display:block;margin-bottom:5px}
+#app #maintenanceWorkspace #sourceList .r4g-body table.r4g-table td.r4g-list-open .relation-chip:not(.r4g-more-hidden,.technical-chip) {display:block;margin-bottom:5px}
 #app #maintenanceWorkspace #sourceList .r4g-table .r4g-desc:is([data-user-note-anchor-active=true],.page-search-current),
 #app #maintenanceWorkspace #sourceList .r4g-table tr[data-page-search-context=true] .r4g-desc,
 #app #maintenanceWorkspace #sourceList .r4g-table td[data-user-note-anchor-active=true] .r4g-desc {

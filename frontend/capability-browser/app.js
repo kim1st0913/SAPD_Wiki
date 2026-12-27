@@ -177,6 +177,7 @@ const state = {
   pendingPageSearchReveal: null,
   pageSearchNavigation: { scope: "", query: "", index: 0, count: 0 },
   pageSearchMatchSets: {},
+  maintenanceSearchPositions: {},
   composingSearchInputId: "",
   pageHeaderSummary: [],
   pageHeaderNote: "",
@@ -435,6 +436,7 @@ function clearScopedSearchForCurrentDestination() {
     state.pageSearches = pageSearches;
   }
   state.search = "";
+  if (state.pendingPageSearchReveal?.scope === scope) state.pendingPageSearchReveal = null;
 }
 
 function clearDestinationSearchForGlobalActivation(route = "") {
@@ -2046,6 +2048,23 @@ function pageSearchTargetElements(query = "", root = activeSearchRootElement()) 
   return dedupeNestedSearchTargets(matches);
 }
 
+function localSearchTargets(query) {
+  return pageSearchTargetElements(query, state.activeView === "maintenance" ? $("sourceList") : activeSearchRootElement());
+}
+
+// Recount the newly rendered list without opening a row or scrolling the
+// inspector. An unrelated page's last match index is never a fallback.
+function restoreMaintenanceSearchPosition() {
+  const query = text(state.search).trim(), scope = searchScopeForCurrentState();
+  if (!query || state.pendingPageSearchReveal?.scope === scope || state.activeView !== "maintenance") return;
+  const saved = state.maintenanceSearchPositions[scope];
+  const targets = localSearchTargets(query);
+  const count = targets.length;
+  const index = count && saved?.query === query ? Math.min(count - 1, saved.index) : 0;
+  state.pageSearchNavigation = { scope, query, index, count };
+  if (targets[index]) markPageSearchTarget(targets[index]);
+}
+
 function pageSearchTextTargetElement(query = "") {
   return pageSearchTargetElements(query)[0] || null;
 }
@@ -2157,7 +2176,7 @@ function revealPageSearchTarget(pending = state.pendingPageSearchReveal, attempt
   if (pending.scope && pending.scope !== searchScopeForCurrentState()) return false;
   if (state.activeRoute === "/knowledge/capabilities" && !pending.targetAttribute && !pending.maintenanceResult &&
       window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.revealHit?.(pending.query, pending.index)) return true;
-  const targets = pageSearchTargetElements(pending.query);
+  const targets = pending.maintenanceResult ? pageSearchTargetElements(pending.query) : localSearchTargets(pending.query);
   const count = targets.length;
   const requestedIndex = Number.isFinite(Number(pending.index)) ? Number(pending.index) : Number(state.pageSearchNavigation?.index) || 0;
   const activeIndex = count ? ((requestedIndex % count) + count) % count : 0;
@@ -2169,6 +2188,9 @@ function revealPageSearchTarget(pending = state.pendingPageSearchReveal, attempt
     index: displayIndex,
     count: displayCount,
   };
+  if (state.activeView === "maintenance" && !pending.maintenanceResult && pending.query === state.search) {
+    state.maintenanceSearchPositions[state.pageSearchNavigation.scope] = { query: pending.query, index: displayIndex };
+  }
   updatePageSearchControls();
   let target = null;
   if (pending.targetAttribute === "data-lifecycle-id" && pending.targetId) {
@@ -2226,7 +2248,7 @@ function movePageSearchMatch(delta = 1, scope = searchScopeForCurrentState()) {
   if (scope === "environment-mapping" && moveEnvironmentPageSearchMatch(delta, query)) return;
   if (state.activeRoute === "/knowledge/capabilities" &&
       window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.revealHit?.(query, (state.pageSearchNavigation?.index || 0) + delta)) return;
-  const targets = pageSearchTargetElements(query);
+  const targets = localSearchTargets(query);
   const count = targets.length;
   const nav = state.pageSearchNavigation || {};
   const currentIndex = nav.scope === scope && nav.query === query ? Number(nav.index) || 0 : 0;
@@ -2261,13 +2283,16 @@ function searchQueryOccurrenceCount(value = "", query = "") {
 
 function lifecycleSearchOccurrenceSources(row = {}) {
   const values = [row.code, row.title, row.description, row.goal, row.order];
-  const originalFields = row.originalBusinessFields && typeof row.originalBusinessFields === "object" ? Object.values(row.originalBusinessFields) : [];
-  values.push(...originalFields);
+  const fields = row.originalBusinessFields || {};
+  for (const [name, value] of Object.entries(fields)) {
+    if (name !== "软件开发模式" || !row.developmentModeText) values.push(value);
+  }
+  if (row.developmentModeText) values.push(row.developmentModeText);
   [
     "mainActivities",
     "securityActivities",
     "policyRequirements",
-    "developmentTypes",
+    ...(row.developmentModeText ? [] : ["developmentTypes"]),
     "developmentServices",
     "developmentModules",
     "technicalServices",
@@ -5434,6 +5459,7 @@ function annotationContextLoadPromiseForNote(note) {
 function expandAnnotationHiddenLineage(anchor) {
   if (window.sapdComponents?.DirectoryGroups?.reveal?.(anchor)) return true;
   if (window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.reveal?.(anchor)) return true;
+  window.sapdComponents?.ReferenceTables?.revealField?.(anchor);
   const table = anchor?.closest?.("table");
   const row = anchor?.closest?.("tr");
   if (!table || !row) return false;
@@ -7149,7 +7175,11 @@ function capabilityFocusByCode(capabilityTree) {
 
 function setHtml(id, html) {
   const element = $(id);
-  if (element) element.innerHTML = html;
+  if (!element) return;
+  const network = id === "detail" ? window.sapdComponents?.CapabilityNetwork : null;
+  network?.dispose?.(element);
+  element.innerHTML = html;
+  network?.mount?.(element, shellDashboard.focusRestore?.network);
 }
 
 function setText(id, value) {
@@ -8870,8 +8900,9 @@ function rememberShellVisit() {
 function resumeShellVisit(visit) {
   if (!visit || deferIssueNavigation(() => resumeShellVisit(visit), visit.title)) return;
   const alias = { measures: "/knowledge/technical-measures", processes: "/knowledge/processes" }[visit.section];
-  activateRoute(alias || visit.route, { fromDirectory: visit.fromDirectory });
-  if (state.activeRoute !== visit.route) return;
+  const capabilityTarget = visit.route === "/capability-mapping" && visit.selectedCapabilityId ? visit : null;
+  activateRoute(alias || visit.route, { fromDirectory: visit.fromDirectory, capabilityTarget });
+  if (state.activeRoute !== visit.route || capabilityTarget) return;
   if (visit.selectedMaintenanceId) {
     state.selectedMaintenanceId = visit.selectedMaintenanceId;
     if (visit.section === "services") shellDashboard.pendingServiceId = visit.selectedMaintenanceId;
@@ -8879,12 +8910,6 @@ function resumeShellVisit(visit) {
       state.activeStandardFramework = visit.standardFramework;
       state.activeStandardTableId = visit.standardTableId;
     }
-  } else if (visit.selectedCapabilityId) {
-    if (visit.fromDirectory) clearDestinationSearchForGlobalActivation(visit.route);
-    state.selectedCapabilityId = visit.selectedCapabilityId;
-    state.activeCapabilityRelationTab = visit.tab;
-    state.lastCapabilityRelationSelectionId = visit.selectedCapabilityId;
-    expandCapabilityAncestors(visit.selectedCapabilityId);
   } else if (visit.selectedEnvironmentId) {
     state.activeEnvironmentTab = "mapping";
     state.selectedEnvironmentId = visit.selectedEnvironmentId;
@@ -8908,14 +8933,16 @@ function resumeShellVisit(visit) {
 // The return context belongs to this service visit, never to a catalogue default.
 function captureFocusReturn(service) {
   const target = state.activeUserTarget;
+  const selected = capabilityItemById(target?.id);
   if (state.activeRoute !== "/capability-mapping" || !service.dataset.shellServiceId || !service.closest("#detail")
-      || !target?.id || target.id !== state.selectedCapabilityId || !target.title || !capabilityItemById(target.id)
+      || !target?.id || target.id !== state.selectedCapabilityId || !target.title || !selected
       || (service.dataset.capabilityRelationFocusId && service.dataset.capabilityRelationFocusId !== target.id)) return null;
   return {
     route: state.activeRoute, selectedCapabilityId: target.id,
-    title: target.title, tab: state.activeCapabilityRelationTab,
+    title: target.title, code: text(selected.code).trim(), tab: state.activeCapabilityRelationTab,
     serviceId: service.dataset.shellServiceId, scopeId: service.dataset.shellScopeId,
     scroll: window.sapdComponents.AppShell.captureCapabilityScroll(),
+    network: window.sapdComponents?.CapabilityNetwork?.capture?.(service),
   };
 }
 
@@ -8929,22 +8956,32 @@ function syncShellShortcuts() {
   const first = shellDashboard.visits[0];
   const resume = $("shellResume");
   if (resume && first) resume.innerHTML = `<button class="shell-resume" type="button" data-shell-visit="0">${window.sapdComponents.shellIcon?.("target", 16) || ""}<span>继续核对 · ${escapeHtml(first.title)}</span></button>`;
-  const back = $("shellReturn");
-  if (!back || state.activeView === "overview" || state.activeView === "settings") return;
-  const parent = window.sapdComponents.AppShell?.getRouteInfo?.(state.activeRoute)?.parent;
+  window.sapdComponents.AppShell?.setShellReturn?.(shellReturnContext());
+}
+
+function shellReturnContext() {
+  if (state.activeView === "overview" || state.activeView === "settings") return null;
   const origin = state.activeRoute === "/knowledge/technical-services" && shellDashboard.serviceOrigin;
   if (origin) {
-    back.hidden = false;
-    back.innerHTML = `<button type="button" data-return-to-focus>${window.sapdComponents.shellIcon?.("left", 13) || ""}返回安全能力映射 · ${escapeHtml(origin.title)}</button>`;
-    return;
+    const name = origin.code && !origin.title.startsWith(origin.code) ? `${origin.code} ${origin.title}` : origin.title;
+    return {
+      focus: true, label: origin.code ? `能力映射 · ${origin.code}` : "能力映射",
+      title: `返回安全能力映射 · ${name}`,
+    };
   }
-  const link = state.workbenchIssueReturn?.noteId ? ["/workbench/annotations", "ISSUE清单"]
-    : shellDashboard.returnQuery && state.activeView !== "search" ? [shellDashboard.returnQuery, "搜索结果"]
-    : ["/guides", "/knowledge", "/standards"].includes(parent?.route) ? [parent.route, parent.label] : null;
-  if (link) {
-    back.hidden = false;
-    back.innerHTML = `<button type="button" data-app-route="${escapeHtml(link[0])}">${window.sapdComponents.shellIcon?.("left", 13) || ""}返回${escapeHtml(link[1])}</button>`;
+  if (state.workbenchIssueReturn?.noteId && state.activeRoute !== "/workbench/annotations") {
+    return { route: "/workbench/annotations", label: "ISSUE清单", title: "返回ISSUE清单" };
   }
+  if (shellDashboard.returnQuery && state.activeView !== "search") {
+    const query = globalSearchQueryFromRoute(shellDashboard.returnQuery);
+    return { route: shellDashboard.returnQuery, label: "搜索结果", title: query ? `返回搜索结果 · ${query}` : "返回搜索结果" };
+  }
+  if (state.activeRoute.startsWith("/workbench/maturity/")) {
+    const copy = window.sapdComponents.MaturityAssessmentWorkbench?.shellReturnLabel?.();
+    return { route: "/workbench/maturity", maturity: true, label: copy?.label || "成熟度评估", title: copy?.title || "返回项目列表" };
+  }
+  const parent = shellDashboard.catalogueOrigin;
+  return parent ? { route: parent.route, label: parent.label, title: `返回${parent.label}` } : null;
 }
 
 function renderOverview() {
@@ -10173,7 +10210,9 @@ function syncBrowserRoute(route, { replace = false, fromDirectory = false } = {}
   const nextUrl = `${nextPath}${window.location.search}${nextHash}`;
   const depth = Number(window.history.state?.sapdDepth || 0);
   if (replace) window.history.replaceState({ route: normalized, sapdDepth: depth }, "", nextUrl);
-  else window.history.pushState({ route: normalized, sapdDepth: depth + 1, r42FromDirectory: fromDirectory }, "", nextUrl);
+  else window.history.pushState({
+    route: normalized, sapdDepth: depth + 1, r42FromDirectory: fromDirectory, sapdPreviousRoute: routeFromBrowserLocation(),
+  }, "", nextUrl);
   window.sapdComponents?.AppShell?.updateDirectoryBackLink?.(normalized);
 }
 
@@ -10201,8 +10240,20 @@ function activateRoute(route, options = {}) {
     else if (options.fromBrowser) syncBrowserRoute(state.activeView === "search" ? globalSearchRoute() : state.activeRoute, { replace: true });
     return;
   }
-  if (routeChanged && state.activeView === "search" && target.route && !options.topLevel) {
-    shellDashboard.returnQuery = globalSearchRoute(state.globalSearch);
+  const shell = window.sapdComponents.AppShell;
+  if (routeChanged && !options.fromBrowser && !options.replace && (target.route === "/search" || options.capabilityTarget)) {
+    shell?.rememberMaintenanceSource?.(state, target.route, captureMaintenanceScrollPosition, shellDashboard);
+  }
+  const source = routeChanged && options.fromBrowser ? shell?.takeMaintenanceSource?.(target, state.activeRoute) : null;
+  if (routeChanged || options.topLevel) {
+    state.pendingPageSearchReveal = null;
+    shellDashboard.catalogueOrigin = state.activeView === "catalogue" && !options.topLevel
+      ? window.sapdComponents.AppShell?.getRouteInfo?.(target.route)?.parent : null;
+    if (shellDashboard.catalogueOrigin?.route !== state.activeRoute) shellDashboard.catalogueOrigin = null;
+  }
+  if (routeChanged && (target.route === "/search" || options.capabilityTarget)) shellDashboard.returnQuery = "";
+  if (routeChanged && state.activeView === "search") {
+    shellDashboard.returnQuery = !options.fromBrowser && !options.topLevel ? globalSearchRoute(state.globalSearch) : "";
   }
   if (routeChanged && ["/", "/workbench"].includes(target.route)) {
     shellDashboard.projects = null;
@@ -10237,6 +10288,15 @@ function activateRoute(route, options = {}) {
     syncSearchInputs();
   }
   if (!catalogue) applyRouteTarget(target);
+  if (source) {
+    state.activeMaintenancePage = source.section;
+    if (source.framework) state.activeStandardTableId = source.table;
+    else state.activeReferenceTab = source.referenceTab;
+    state.selectedMaintenanceId = source.selected;
+    shellDashboard.serviceOrigin = source.serviceOrigin;
+    shellDashboard.catalogueOrigin = source.catalogueOrigin;
+    shellDashboard.returnQuery = source.returnQuery;
+  }
   if (routeChanged || options.topLevel) {
     window.sapdComponents?.CapabilityDirectoryMaintenanceTable?.prepareReturn?.(directoryReturn);
   }
@@ -10252,7 +10312,10 @@ function activateRoute(route, options = {}) {
     syncRoute: false,
     skipAnnotationGuard: true,
     environmentTab: options.environmentTab,
+    capabilityTarget: options.capabilityTarget,
+    maintenanceSource: source,
   });
+  if (source) shell.restoreMaintenanceSource(source, state.maintenanceDetail);
   const browserRoute = browserRouteForTarget(target, route);
   if (!options.fromBrowser) {
     syncBrowserRoute(browserRoute, { replace: Boolean(options.replace), fromDirectory: options.fromDirectory });
@@ -10696,7 +10759,9 @@ function resolveCapabilitySelection(viewModel) {
   const query = text(state.search).trim();
   const rowMatchesDirectly = (row) =>
     matchesTextQuery(query, row?.level, row?.code, row?.title, row?.label, row?.subtitle);
-  if (query && !shellDashboard.focusRestore) {
+  const pending = state.pendingPageSearchReveal;
+  const typedSearch = pending?.scope === "capability-mapping" && pending.query === query && pending.selectCapabilityMatch;
+  if (query && !shellDashboard.focusRestore && (!state.selectedCapabilityId || typedSearch)) {
     const directMatches = list(viewModel?.navigationTree).filter(rowMatchesDirectly);
     const currentMatch = directMatches.find((row) => row.id === state.selectedCapabilityId);
     const nextRow = currentMatch || directMatches[0];
@@ -11110,10 +11175,11 @@ function renderLifecycle(kind) {
         selectionSource: "page_search",
       });
     }
+    const noStageMatch = Boolean(stageQuery && !matchedStages.length);
     const devRenderSelectedProcessId = viewModel.relationshipSummary?.selectedProcessId || viewModel.selectedProcess?.id || null;
-    if (!["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDevProcessId = devRenderSelectedProcessId;
+    if (!noStageMatch && !["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDevProcessId = devRenderSelectedProcessId;
     updateLifecyclePageSearchNavigation("dev", matchedStages, state.devLifecycleStageSearch);
-    setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "dev"), { pageTitle: "LC-AP安全开发生命周期" });
+    setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, "dev"), { pageTitle: "LC-AP安全开发生命周期" });
     if ($("devLifecycleStageSearch")) $("devLifecycleStageSearch").value = state.devLifecycleStageSearch;
     setText("devLifecyclePageTitle", "");
     setText("devLifecycleCount", viewModel.navigationTree.length);
@@ -11128,7 +11194,7 @@ function renderLifecycle(kind) {
     );
     setHtml(
       "devLifecycleLane",
-      `
+      noStageMatch ? emptyState("未找到匹配的阶段", "请更换关键词或清空搜索。") : `
         ${components.ApplicationSecurityLifecycle?.renderStageOverview(viewModel) || ""}
         ${components.ApplicationSecurityLifecycle?.renderRelationTable({ rows: viewModel.relationRows, policyRows: viewModel.policyRows, overview: viewModel.stageOverview, searchQuery: state.devLifecycleStageSearch, mode: "dev", selectedStageId: devRenderSelectedProcessId, emptyMessage: viewModel.emptyState }) || ""}
       `,
@@ -11181,10 +11247,11 @@ function renderLifecycle(kind) {
         selectionSource: "page_search",
       });
     }
+    const noStageMatch = Boolean(stageQuery && !matchedStages.length);
     const dataRenderSelectedProcessId = viewModel.relationshipSummary?.selectedProcessId || viewModel.selectedProcess?.id || null;
-    if (!["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDataProcessId = dataRenderSelectedProcessId;
+    if (!noStageMatch && !["search_preview", "target_missing", "ambiguous"].includes(viewModel.selection?.status)) state.selectedDataProcessId = dataRenderSelectedProcessId;
     updateLifecyclePageSearchNavigation("data", matchedStages, state.dataLifecycleStageSearch);
-    setCurrentAnnotationTarget(lifecycleUserTarget(viewModel, "data"), { pageTitle: "LC-DT数据生命周期安全" });
+    setCurrentAnnotationTarget(noStageMatch ? null : lifecycleUserTarget(viewModel, "data"), { pageTitle: "LC-DT数据生命周期安全" });
     if ($("dataLifecycleStageSearch")) $("dataLifecycleStageSearch").value = state.dataLifecycleStageSearch;
     setText("dataLifecyclePageTitle", "");
     setText("dataLifecycleCount", viewModel.navigationTree.length);
@@ -11200,7 +11267,7 @@ function renderLifecycle(kind) {
     );
     setHtml(
       "dataLifecycleMatrix",
-      `
+      noStageMatch ? emptyState("未找到匹配的阶段", "请更换关键词或清空搜索。") : `
         ${components.ApplicationSecurityLifecycle?.renderStageOverview(viewModel) || ""}
         ${components.ApplicationSecurityLifecycle?.renderRelationTable({ rows: viewModel.relationRows, policyRows: viewModel.policyRows, overview: viewModel.stageOverview, searchQuery: state.dataLifecycleStageSearch, mode: "data", selectedStageId: dataRenderSelectedProcessId, emptyMessage: viewModel.emptyState }) || ""}
       `,
@@ -11233,8 +11300,11 @@ function renderMaintenancePackageState(packageName, { title, loadingTitle = "", 
 function captureMaintenanceScrollPosition(enabled = false) {
   if (!enabled) return null;
   const sourceList = $("sourceList");
-  const table = sourceList?.querySelector(".maintenance-table-scroll");
+  const table = window.sapdComponents.AppShell.maintenanceScrollOwner(sourceList);
+  const panel = table?.closest?.(".standard-framework-tab-panel");
   return {
+    panelId: panel?.dataset.tabPanel,
+    frameworkId: panel?.dataset.frameworkId,
     sourceTop: sourceList?.scrollTop || 0,
     tableTop: table?.scrollTop || 0,
     tableLeft: table?.scrollLeft || 0,
@@ -11634,6 +11704,7 @@ function renderMaintenance(options = {}) {
   if (scrollSnapshot) components.AppShell.restoreMaintenanceScrollPosition(scrollSnapshot);
   components.DirectoryWorkspace?.refresh?.(viewModel);
   if (viewModel.section === "capability-directory") components.CapabilityDirectoryMaintenanceTable?.mount?.();
+  else restoreMaintenanceSearchPosition();
   const serviceId = shellDashboard.pendingServiceId;
   if (serviceId) requestAnimationFrame(() => {
     if (shellDashboard.pendingServiceId !== serviceId || state.selectedMaintenanceId !== serviceId) return;
@@ -12650,7 +12721,7 @@ function renderPlaceholder() {
   );
 }
 
-function renderActiveView() {
+function renderActiveView(maintenanceSource = null) {
   setCurrentAnnotationTarget(null);
   if (state.activeView === "overview") renderOverview();
   if (state.activeView === "catalogue") setHtml("catalogueWorkspace", window.sapdComponents.AppShell.renderCatalogue(state.activeRoute));
@@ -12661,7 +12732,7 @@ function renderActiveView() {
   if (state.activeView === "environment") renderEnvironment();
   if (state.activeView === "dev-lifecycle") renderLifecycle("dev");
   if (state.activeView === "data-lifecycle") renderLifecycle("data");
-  if (state.activeView === "maintenance") renderMaintenance();
+  if (state.activeView === "maintenance") renderMaintenance(maintenanceSource || {});
   if (state.activeView === "content") renderContent();
   if (state.activeView === "placeholder") renderPlaceholder();
   scheduleAnnotationAnchorMarkers("render-active-view");
@@ -12690,7 +12761,15 @@ function setActiveView(view, options = {}) {
     state.activeEnvironmentTab = options.environmentTab === "mapping" ? "mapping" : "topology";
   }
   state.activeView = view;
-  restoreScopedSearch();
+  if (view === "capabilities" && options.capabilityTarget) {
+    const visit = options.capabilityTarget;
+    clearDestinationSearchForGlobalActivation(visit.route);
+    state.selectedCapabilityId = visit.selectedCapabilityId;
+    state.activeCapabilityRelationTab = visit.tab || "overview";
+    state.lastCapabilityRelationSelectionId = visit.selectedCapabilityId;
+    expandCapabilityAncestors(visit.selectedCapabilityId);
+  } else if (options.maintenanceSource) setScopedSearch(options.maintenanceSource.search);
+  else restoreScopedSearch();
   document.body.dataset.activeView = view;
   for (const button of document.querySelectorAll(".module-tab")) {
     const active = button.dataset.view === view;
@@ -12712,7 +12791,7 @@ function setActiveView(view, options = {}) {
     placeholder: "placeholderWorkspace",
   };
   for (const [key, id] of Object.entries(workspaceMap)) $(id)?.classList.toggle("is-hidden", key !== view);
-  renderActiveView();
+  renderActiveView(options.maintenanceSource);
   syncSearchInputs();
   setupResizableWorkspaces();
   if (view === "capabilities") applyCapabilityCatalogState();
@@ -12744,6 +12823,9 @@ function selectCapabilityFromRow(row) {
 function activateAppRouteButton(routeButton) {
   const route = routeButton.dataset.appRoute;
   if (deferIssueNavigation(() => activateAppRouteButton(routeButton), routeButton.textContent?.trim() || route)) return;
+  if (routeButton.matches?.(".maturity-v39-shell-back")
+    && window.sapdComponents?.MaturityAssessmentWorkbench?.returnToTemplateManager?.() === true) return;
+  if (routeButton.closest("#shellReturn") && window.sapdComponents.AppShell?.returnToPreviousRoute?.(route)) return;
   const topLevel = Boolean(routeButton.closest(".app-sidebar,.shell-compact-brand,.dashboard-domain,.r3-hero"));
   if (topLevel) {
     shellDashboard.returnQuery = "";
@@ -13120,7 +13202,9 @@ function bindEvents() {
     if (event.target.closest?.("[data-return-to-focus]")) {
       const visit = shellDashboard.serviceOrigin;
       if (visit && state.activeRoute === "/knowledge/technical-services") {
-        navigateWithIssueGuard(() => activateRoute(visit.route, { returnToFocus: true }), "安全能力映射");
+        navigateWithIssueGuard(() => {
+          if (!window.sapdComponents.AppShell.returnToPreviousRoute(visit.route)) activateRoute(visit.route, { returnToFocus: true });
+        }, "安全能力映射");
       }
       return;
     }
@@ -13311,7 +13395,7 @@ function bindEvents() {
     const cursor = event.target.selectionStart;
     scheduleSearchHistoryCommit(event.target, event.target.value);
     setScopedSearch(event.target.value);
-    queuePageSearchReveal(event.target.value, "capability-mapping");
+    queuePageSearchReveal(event.target.value, "capability-mapping", { selectCapabilityMatch: true });
     renderCapabilities();
     flushPageSearchReveal();
     restoreSearchInputFocus("capabilitySearchInput", cursor);
@@ -13841,13 +13925,19 @@ function bindEvents() {
       applyDevLifecycleCatalogState();
       return;
     }
-    const lifecycle = event.target.closest("[data-lifecycle-kind][data-lifecycle-id]");
+    const lifecycle = event.target.closest("button.lifecycle-nav-row[data-lifecycle-kind][data-lifecycle-id]");
     if (lifecycle) {
       navigateWithIssueGuard(() => {
-        if (lifecycle.dataset.lifecycleKind === "dev") state.selectedDevProcessId = lifecycle.dataset.lifecycleId;
-        if (lifecycle.dataset.lifecycleKind === "data") state.selectedDataProcessId = lifecycle.dataset.lifecycleId;
-        renderLifecycle(lifecycle.dataset.lifecycleKind);
+        const { lifecycleKind: kind, lifecycleId } = lifecycle.dataset;
+        if (kind === "dev") state.selectedDevProcessId = lifecycleId;
+        if (kind === "data") state.selectedDataProcessId = lifecycleId;
+        renderLifecycle(kind);
+        const nav = $(kind === "dev" ? "devLifecycleNav" : "dataLifecycleNav");
+        const selected = Array.from(nav?.querySelectorAll("button.lifecycle-nav-row") || [])
+          .find((button) => button.dataset.lifecycleId === lifecycleId);
+        selected?.focus({ preventScroll: true });
       }, "其他生命周期阶段");
+      return;
     }
     const environmentBasemapAction = event.target.closest("[data-environment-basemap-action]");
     if (environmentBasemapAction) {
@@ -13970,9 +14060,11 @@ async function init() {
   if (!dataClient) throw new Error("SAPD Wiki dataClient 未加载");
   await loadScriptOnce("./models/relationGraphModel.js?v=capability-graph-focus-untangle-20260608-3", () => Boolean(window.sapdModels?.buildLocalRelationGraphModel));
   await loadScriptOnce("./components/LocalRelationNetworkGraph.js?v=capability-graph-controls-20260701-1", () => Boolean(window.sapdComponents?.LocalRelationNetworkGraph));
-  await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1-native-r31-20261226-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
+  await loadScriptOnce("./components/CapabilityNetworkLayout.js?v=native-r52-1", () => Boolean(window.sapdComponents?.CapabilityNetworkLayout));
+  await loadScriptOnce("./components/CapabilityNetwork.js?v=native-r52-1", () => Boolean(window.sapdComponents?.CapabilityNetwork));
+  await loadScriptOnce("./components/CapabilityLocalRelationMap.js?v=annotation-framework-anchor-20260605-1-oi156-anchor-20260630-1-oi159-overview-mode-20260701-1-capability-tabs-20260701-2-oi159-summary-20260701-1-oi159-title-tabs-20260701-1-oi159-title-baseline-20260701-1-oi159-summary-compact-20260702-1-oi159-attached-control-20260702-2-oi159-l2-summary-tabs-20260702-1-oi159-reader-summary-cards-20260702-1-oi159-definition-source-20260702-1-oi159-coverage-ratio-20260702-1-oi159-coverage-denominator-scale-20260702-1-oi159-service-coverage-scale-crop-20260702-1-native-r31-20261226-1-native-r52-20261227-1", () => Boolean(window.sapdComponents?.CapabilityLocalRelationMap));
   await loadScriptOnce("./models/environmentRelationGraphModel.js?v=environment-graph-20260521-1", () => Boolean(window.sapdModels?.buildEnvironmentRelationGraphModel));
-  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
+  await loadScriptOnce("./components/EnvironmentLocalRelationMap.js?v=environment-backup-tab-removal-20260629-1-oi156-anchor-20260630-1-oi154-page-search-nav-20260703-1-oi154-search-p6-20260703-1-oi154-search-p7-20260703-1-oi154-search-p8-20260703-1-oi154-local-search-baseline-20260703-1-oi154-all-local-search-baseline-20260703-1-oi154-search-toolbar-align-20260703-1-oi154-env-search-tab-preserve-20260703-1-oi154-basemap-search-remove-20260703-1-oi154-default-shell-20260704-1-oi154-single-tab-state-20260704-1-oi185-domain-search-history-20260705-1-service-scope-chip-color-20260709-3-p1-1-runtime-state-20260714-1-directory-shell-20260714-1-environment-drawio-expand-20260721-2-043-20261213-1-apple-20261221-native-r52-20261227-1", () => Boolean(window.sapdComponents?.EnvironmentLocalRelationMap));
   mountAppShellComponents();
   setupAnnotationSurfaceObserver();
   bindEvents();

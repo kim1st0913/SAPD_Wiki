@@ -1,25 +1,25 @@
 {
-  "version": "2026-12-26.native-r4.2-050",
+  "version": "2026-12-27.native-r5.2-050",
   "scope": "frontend/capability-browser",
   "purpose": "Current accepted ceilings after reviewed project-test governance updates. Lower values pass; increases require deliberate governance review.",
   "requiredReview": "docs/07-governance/project-test-workflow-and-case-matrix.md",
   "files": {
     "frontend/capability-browser/styles.css": {
-      "maxLines": 32163,
-      "maxImportant": 324,
-      "maxHexColors": 1007,
+      "maxLines": 32153,
+      "maxImportant": 320,
+      "maxHexColors": 1006,
       "maxRootBlocks": 11,
       "maxRelationChipMentions": 219,
-      "maxColorMix": 681
+      "maxColorMix": 676
     },
     "frontend/capability-browser/app.js": {
-      "maxLines": 14004
+      "maxLines": 14096
     },
     "frontend/capability-browser/viewModels.js": {
-      "maxLines": 6185
+      "maxLines": 6192
     },
     "frontend/capability-browser/components/CapabilityLocalRelationMap.js": {
-      "maxLines": 1140
+      "maxLines": 1123
     },
     "frontend/capability-browser/components/LocalRelationNetworkGraph.js": {
       "maxLines": 1313
@@ -89,21 +89,21 @@
       "maxColorMix": 0
     },
     "frontend/capability-browser/native-shell.css": {
-      "maxLines": 96,
+      "maxLines": 122,
       "maxImportant": 3,
-      "maxHexColors": 27,
+      "maxHexColors": 43,
       "maxRootBlocks": 0,
       "maxRelationChipMentions": 0,
       "maxColorMix": 0,
       "importantScope": "Reduced-motion fallback for transitions, animation and smooth scrolling."
     },
     "frontend/capability-browser/native-workspace.css": {
-      "maxLines": 466,
+      "maxLines": 427,
       "maxImportant": 0,
-      "maxHexColors": 123,
+      "maxHexColors": 102,
       "maxRootBlocks": 0,
-      "maxRelationChipMentions": 10,
-      "maxColorMix": 3
+      "maxRelationChipMentions": 7,
+      "maxColorMix": 0
     },
     "frontend/capability-browser/native-orbit.js": {
       "maxLines": 231,
@@ -114,21 +114,21 @@
       "maxColorMix": 0
     },
     "frontend/capability-browser/native-inspection.css": {
-      "maxLines": 231,
-      "maxImportant": 10,
-      "maxHexColors": 44,
+      "maxLines": 213,
+      "maxImportant": 2,
+      "maxHexColors": 36,
       "maxRootBlocks": 0,
-      "maxRelationChipMentions": 5,
+      "maxRelationChipMentions": 3,
       "maxColorMix": 0,
       "importantScope": "Inspector columns, selected lifecycle controls, header weight and relationship label colors."
     },
     "frontend/capability-browser/native-assessment.css": {
-      "maxLines": 259,
+      "maxLines": 494,
       "maxImportant": 0,
-      "maxHexColors": 61,
+      "maxHexColors": 106,
       "maxRootBlocks": 0,
       "maxRelationChipMentions": 0,
-      "maxColorMix": 0
+      "maxColorMix": 1
     },
     "frontend/capability-browser/native-directory.css": {
       "maxLines": 106,
@@ -158,16 +158,16 @@
       "importantScope": "Maintenance row visibility and scoped table layout."
     },
     "frontend/capability-browser/native-reference.css": {
-      "maxLines": 225,
-      "maxImportant": 34,
-      "maxHexColors": 70,
+      "maxLines": 294,
+      "maxImportant": 20,
+      "maxHexColors": 92,
       "maxRootBlocks": 0,
-      "maxRelationChipMentions": 4,
+      "maxRelationChipMentions": 1,
       "maxColorMix": 0,
       "importantScope": "Reference tabs, clause inspector, hidden columns and grouped table headers."
     },
     "frontend/capability-browser/native-catalog.css": {
-      "maxLines": 97,
+      "maxLines": 96,
       "maxImportant": 9,
       "maxHexColors": 70,
       "maxRootBlocks": 0,
@@ -185,10 +185,53 @@
       "maxLines": 231
     },
     "frontend/capability-browser/components/ReferenceTables.js": {
-      "maxLines": 374
+      "maxLines": 513
     },
     "frontend/capability-browser/components/DirectoryWorkspace.js": {
       "maxLines": 91
+    },
+    "frontend/capability-browser/components/AppShell.js": {
+      "maxLines": 1462
+    },
+    "frontend/capability-browser/components/CapabilityNetwork.js": {
+      "maxLines": 1161
+    },
+    "frontend/capability-browser/components/CapabilityNetworkLayout.js": {
+      "maxLines": 898
+    },
+    "frontend/capability-browser/native-environment.css": {
+      "maxLines": 193,
+      "maxImportant": 1,
+      "maxHexColors": 40,
+      "maxRootBlocks": 0,
+      "maxRelationChipMentions": 0,
+      "maxColorMix": 0,
+      "importantScope": "Environment branch labels and split pane sizing at compact widths."
+    },
+    "frontend/capability-browser/native-lifecycle.css": {
+      "maxLines": 228,
+      "maxImportant": 25,
+      "maxHexColors": 47,
+      "maxRootBlocks": 0,
+      "maxRelationChipMentions": 3,
+      "maxColorMix": 2,
+      "importantScope": "Stage controls, grouped field headers and compact stage columns under legacy lifecycle selectors."
+    },
+    "frontend/capability-browser/native-network.css": {
+      "maxLines": 339,
+      "maxImportant": 0,
+      "maxHexColors": 41,
+      "maxRootBlocks": 0,
+      "maxRelationChipMentions": 0,
+      "maxColorMix": 0
+    },
+    "frontend/capability-browser/native-objects.css": {
+      "maxLines": 71,
+      "maxImportant": 0,
+      "maxHexColors": 7,
+      "maxRootBlocks": 0,
+      "maxRelationChipMentions": 10,
+      "maxColorMix": 11
     }
   }
 }

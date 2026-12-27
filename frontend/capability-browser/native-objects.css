@@ -1,0 +1,70 @@
+/* A service's declared scope supplies the hue. Technical rows, maps, the
+   inspector and scoring share the palette but keep their own layout and actions. */
+#app :is(.relation-chip.service-chip, .r3-service, .r3-focus-service, .maturity-v4-service-tab) {
+  --object-hue: var(--sapd-service-scope-color, var(--sapd-scope-default));
+  --sapd-service-bg: linear-gradient(#ffffff68, #fff0 78%), color-mix(in srgb, var(--object-hue) 13%, white);
+  --sapd-service-border: color-mix(in srgb, var(--object-hue) 52%, white);
+  --sapd-service-text: color-mix(in srgb, var(--object-hue) 54%, #0c2033);
+  color: var(--sapd-service-text);
+  background: var(--sapd-service-bg);
+  border: 1px solid var(--sapd-service-border);
+  box-shadow: var(--shell-object-shadow);
+}
+
+#app .relation-chip.technical-chip:not([hidden], .r4g-more-hidden) {
+  --sapd-technical-chip-font-size: 12px;
+  --sapd-table-cell-font-size: 12px;
+  --sapd-weight-chip: 550;
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; width: fit-content; max-width: 100%; min-height: 24px; height: auto;
+  padding: 4px 9px; border-width: 1px; border-style: solid; border-radius: 999px;
+  box-shadow: var(--shell-object-shadow); font: 550 12px/1.4 var(--r3font);
+  text-align: left; vertical-align: middle; white-space: normal; overflow-wrap: anywhere; word-break: normal;
+}
+#app .relation-chip.technical-chip .relation-chip-text {
+  min-width: 0; max-width: 100%; overflow: visible; overflow-wrap: anywhere;
+  white-space: normal; text-overflow: clip; color: inherit; background: none; font: inherit;
+}
+#app .relation-chip.technical-chip .relation-chip-text code {
+  padding: 0; color: inherit; background: none; font: 540 11px/1.4 var(--shell-mono); overflow-wrap: anywhere;
+}
+
+#app .relation-chip.module-chip {
+  --object-hue: #3c9470;
+  --sapd-module-bg: color-mix(in srgb, var(--object-hue) 9%, white);
+  --sapd-module-border: color-mix(in srgb, var(--object-hue) 38%, white);
+  --sapd-module-text: color-mix(in srgb, var(--object-hue) 53%, #132741);
+}
+#app .relation-chip.measure-chip {
+  --object-hue: #c67d47;
+  --sapd-measure-bg: color-mix(in srgb, var(--object-hue) 9%, white);
+  --sapd-measure-border: color-mix(in srgb, var(--object-hue) 38%, white);
+  --sapd-measure-text: color-mix(in srgb, var(--object-hue) 53%, #132741);
+}
+#app .relation-chip.technical-chip:is(.module-chip, .measure-chip):not([hidden], .r4g-more-hidden) {
+  --sapd-weight-chip: 530;
+  padding: 4px 8px; border-radius: 8px;
+}
+#app .relation-chip:is(.module-chip, .measure-chip) > em {
+  flex: none; padding: 0 6px 0 0; border: 0; border-radius: 0;
+  border-right: 1px solid color-mix(in srgb, var(--object-hue) 36%, white);
+  font: 550 11px/1.35 var(--r3font); color: inherit; background: none; opacity: .92; white-space: nowrap;
+}
+#app .r3-service {
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 2px;
+  min-width: 0; width: 100%; height: auto; text-align: left; padding: 5px 7px; border-radius: 9px;
+}
+#app .r3-service strong, #app .r3-service small {
+  max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: inherit; font: 610 13px/1.4 var(--r3font);
+}
+#app .r3-service small { font: 510 10.5px/1.4 var(--shell-mono); }
+#app .maturity-v4-service-tab { border-radius: 10px; }
+#app .maturity-v4-service-tab strong { color: inherit; }
+#app button:is(.r3-service, .r3-focus-service, .service-chip, .maturity-v4-service-tab):not(:disabled):hover {
+  cursor: pointer; box-shadow: 0 0 0 2px color-mix(in srgb, var(--object-hue) 22%, white);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #app button:is(.r3-service, .r3-focus-service, .service-chip, .maturity-v4-service-tab) {
+    transition: background-color .16s, border-color .16s, box-shadow .16s, color .16s;
+  }
+}

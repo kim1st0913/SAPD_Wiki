@@ -11,7 +11,7 @@ const states = {
 };
 const targetName = key => ({ "acp-local": "ACP 本机进程", "a2a-loopback": "A2A 本机模拟服务" })[key] || key;
 const jobs = new Map();
-let header, sample, active, pending, busy = false, poll;
+let header, sample, active, pending, before, busy = false, poll;
 function line(parent, tag, value) {
   const node = document.createElement(tag);
   node.textContent = value;
@@ -55,6 +55,16 @@ function refusal(job) {
     option_id: choices[0].option_id, choice: "reject_once",
   };
 }
+function supplement(job) {
+  const request = job?.pending;
+  if (job?.target_profile_id !== "a2a-loopback" || job.state !== "waiting_input" ||
+      !job.allowed_actions.includes("input") || request?.kind !== "evidence" ||
+      request.options.length !== 1) return null;
+  const { choice, input_id } = request.options[0];
+  if (choice !== "provide" || !input_id || !job.preview.evidence.some(row => row.id === input_id)) return null;
+  return { choice, input_id, attempt_id: request.attempt_id,
+    pending_id: request.pending_id, pending_digest: request.pending_digest };
+}
 function controls() {
   const job = jobs.get(active);
   const locked = busy || Boolean(pending);
@@ -67,24 +77,51 @@ function controls() {
   const allowed = key => job?.allowed_actions?.includes(key);
   byId("approve").hidden = !allowed("approve");
   byId("deny").hidden = !refusal(job);
+  const proof = supplement(job);
+  byId("provide").hidden = !proof;
+  if (proof) byId("provide").textContent = "确认补充已列出的证据 " + proof.input_id;
+  byId("earlier").hidden = !before;
+  byId("earlier").disabled = locked || ["queued", "dispatching", "running", "cancelling"].includes(job?.state);
   byId("cancel").hidden = !allowed("cancel");
   byId("review").hidden = !allowed("review") || job.operation !== "draft";
   byId("review").textContent = "预览复核任务 · " + targetName(byId("target").value);
   byId("accept").hidden = byId("reject").hidden = !allowed("review");
 }
-function render(job) {
-  const panel = byId("current");
-  const history = byId("history");
+function renderList() {
   const list = byId("jobs");
-  panel.replaceChildren();
-  history.replaceChildren();
   list.replaceChildren();
+  if (!jobs.size) line(list, "p", "还没有创建任务。");
   for (const [id, saved] of jobs) {
     const label = (saved.operation === "review" ? "复核" : "起草") + " · " + (states[saved.state] || saved.state);
     const button = line(list, "button", label + " · " + id.slice(-6));
     button.setAttribute("aria-current", String(id === active));
     button.onclick = () => readJob(id);
   }
+}
+async function loadEarlier() {
+  if (busy || pending) return;
+  busy = true;
+  controls();
+  try {
+    const { data } = await request(base + "/recent" + (before ? "?before=" + encodeURIComponent(before) : ""));
+    for (const row of data.items) {
+      if (!jobs.has(row.job_id)) jobs.set(row.job_id, row);
+    }
+    before = data.next_before;
+    renderList();
+  } catch (error) {
+    notify("任务列表读取失败，请刷新页面。" + error.message, true);
+  } finally {
+    busy = false;
+    controls();
+  }
+}
+function render(job) {
+  const panel = byId("current");
+  const history = byId("history");
+  panel.replaceChildren();
+  history.replaceChildren();
+  renderList();
   byId("state").textContent = states[job.state] || job.state;
   line(panel, "h3", targetName(job.target_profile_id));
   line(panel, "p", (job.operation === "review" ? "复核现有草稿。" : "起草分析。") + job.preview.instruction);
@@ -110,7 +147,8 @@ function render(job) {
     pending_review: job.operation === "review" ? "请核对复核意见，再决定是否保留。" : "请核对草稿与引用。可切换左侧执行方，另建复核任务。",
     accepted_draft: "草稿已保存在本次临时任务中，未写入知识库、项目评分或正式报告。",
     unknown: "当前不能确定任务结果。请刷新核对，避免重复发送。",
-    waiting_input: refusal(job) ? "测试进程请求额外权限。可拒绝后继续，或取消任务。" : "本测试页不提供额外输入，可取消任务。",
+    waiting_input: refusal(job) ? "测试进程请求额外权限。可拒绝后继续，或取消任务。" :
+      supplement(job) ? "对端请求再次提交已列出的证据。请核对编号和内容，再决定是否补充。" : "无法确认补充范围，可取消任务。",
     waiting_auth: "本测试页不授权访问其他服务。请取消任务。",
     quarantined: "返回内容未通过校验，已隔离。",
   };
@@ -160,7 +198,7 @@ function change(action, decision) {
   const payload = { request_id: crypto.randomUUID(), expected_revision: job.revision };
   if (action === "approve") payload.manifest_sha256 = job.manifest_sha256;
   if (action === "input") {
-    const answer = refusal(job);
+    const answer = decision === "provide" ? supplement(job) : refusal(job);
     if (!answer) return;
     Object.assign(payload, answer);
   }
@@ -171,6 +209,8 @@ byId("create").onclick = () => create();
 byId("target").onchange = controls;
 byId("approve").onclick = () => change("approve");
 byId("deny").onclick = () => change("input");
+byId("provide").onclick = () => change("input", "provide");
+byId("earlier").onclick = loadEarlier;
 byId("cancel").onclick = () => change("cancel");
 byId("refresh").onclick = () => readJob(active);
 byId("retry").onclick = () => pending && run(pending.url, pending.body, pending.expectedId);
@@ -192,6 +232,6 @@ async function start() {
     input.onchange = controls;
     label.prepend(input);
   });
-  controls();
+  await loadEarlier();
 }
 start().catch(error => notify("准备失败，请检查本机测试服务。" + error.message, true));

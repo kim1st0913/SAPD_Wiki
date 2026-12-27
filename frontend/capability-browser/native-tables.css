@@ -86,12 +86,12 @@
 #app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs .source-chip-row {
   align-items:flex-start; gap:7px 14px;
 }
-#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip {
+#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip:not(.technical-chip) {
   display:inline-flex; align-items:baseline; gap:7px;
   background:none; border:0; box-shadow:none; border-radius:0;
   margin:0; padding:0; cursor:text; user-select:text;
 }
-#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip::before {
+#app #maintenanceWorkspace:has(#sourceList table.scope-maintenance-table:not(.scope-subclass-table)) #sourceDetail .r3-refs span.relation-chip:not(.technical-chip)::before {
   content:""; display:block; width:4px; flex:0 0 4px; height:4px; border-radius:50%;
   background:currentColor; opacity:.52; transform:translateY(-3px);
 }

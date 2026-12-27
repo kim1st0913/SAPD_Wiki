@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import cache, lru_cache
 from hashlib import sha256
 from importlib.metadata import version
 import inspect
@@ -13,7 +14,7 @@ import json
 from pathlib import Path
 import secrets
 import threading
-from typing import Any, get_type_hints, is_typeddict
+from typing import Any, Callable, get_type_hints, is_typeddict
 
 import anyio
 from jsonschema import Draft202012Validator
@@ -211,11 +212,17 @@ class _CheckedService:
         return mime, raw
 
 
+@lru_cache(maxsize=2)
+def _output_schema(output: type) -> bytes:
+    """Only the two static TypedDict schemas are shared. Never retain handlers or data."""
+    return to_json(TypeAdapter(output).json_schema())
+
+
 class _Definitions:
     """Project the shared annotated functions into public SDK models, without FastMCP."""
 
     def __init__(self, service, audit):
-        self.tools: dict[str, ToolSpec] = {}
+        self.tools: dict[str, Callable[[], ToolSpec]] = {}
         ToolRegistrar(self, _CheckedService(service), audit=audit).register_definitions()
         if len(self.tools) != 5:
             raise ValueError("Unexpected SAPD tool count")
@@ -224,6 +231,15 @@ class _Definitions:
         def register(handler):
             if name in self.tools or not structured_output:
                 raise ValueError("Invalid SAPD tool")
+            self.tools[name] = cache(lambda: compile_spec(handler))
+            # The relation projection is much larger than the other four.
+            # Its schema need not delay a direct search or object lookup.
+            if name != "get_related_knowledge":
+                self.tools[name]()
+            return handler
+
+        def compile_spec(handler):
+            # Listing materializes all five. Keep bound functions local to this app.
             hints = get_type_hints(handler, include_extras=True)
             arguments = {
                 key: (hints[key], ... if arg.default is inspect.Parameter.empty else arg.default)
@@ -233,17 +249,13 @@ class _Definitions:
                                   **arguments).model_json_schema()
             output = hints["return"]
             if is_typeddict(output):
-                fields = {k: (v, ... if k in output.__required_keys__ else None)
-                          for k, v in get_type_hints(output).items()}
-                outputs = create_model(output.__name__, **fields).model_json_schema()
+                outputs = json.loads(_output_schema(output))
             else:
                 outputs = TypeAdapter(output).json_schema()
                 outputs["title"] = name + "DictOutput"
             tool = types.Tool(name=name, description=description, annotations=annotations,
                               input_schema=inputs, output_schema=outputs)
-            self.tools[name] = ToolSpec(tool, handler, Draft202012Validator(inputs),
-                                        Draft202012Validator(outputs))
-            return handler
+            return ToolSpec(tool, handler, Draft202012Validator(inputs), Draft202012Validator(outputs))
         return register
 
 
@@ -268,7 +280,8 @@ class _QueryWorker:
         pool.check_snapshot()
         if self.core is None:
             self.core = BaseKnowledgeQueryService.create(
-                base_database=pool.base_database, cursor_key=pool.cursor_key)
+                base_database=pool.base_database, content_asset_db=pool.content_asset_db,
+                cursor_key=pool.cursor_key)
             service = _CheckedService(CoreKnowledgeServiceAdapter(self.core))
             self.registrar = ToolRegistrar(self, service)
             self.registrar.register_definitions()
@@ -295,8 +308,9 @@ class _QueryWorker:
 class IsolatedQueryPool:
     """One immutable fixture per app. Share cursor keys, never queries or results."""
 
-    def __init__(self, base_database: Path):
+    def __init__(self, base_database: Path, *, content_asset_db: Path | None = None):
         self.base_database = base_database
+        self.content_asset_db = content_asset_db
         self.cursor_key = secrets.token_bytes(32)
         self._snapshot = self._identity()
         self._workers = [_QueryWorker() for _ in range(MAX_CONCURRENT_REQUESTS)]
@@ -306,8 +320,12 @@ class IsolatedQueryPool:
         self._closed = False
 
     def _identity(self):
-        st = self.base_database.lstat()
-        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        def identity(path):
+            st = path.lstat()
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+        return (identity(self.base_database),
+                identity(self.content_asset_db) if self.content_asset_db is not None else None)
 
     def check_snapshot(self):
         if self._identity() != self._snapshot:
@@ -363,16 +381,17 @@ def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, 
     entries = _Definitions(service, audit).tools
 
     async def listing(ctx, params):
-        return types.ListToolsResult(tools=[item.tool for item in entries.values()])
+        return types.ListToolsResult(tools=[resolve().tool for resolve in entries.values()])
 
     def failure(reason):
         return types.CallToolResult(content=[types.TextContent(text=reason)], is_error=True)
 
     async def call(ctx, params):
-        spec = entries.get(params.name)
+        resolve = entries.get(params.name)
         args = params.arguments if params.arguments is not None else {}
-        if spec is None:
+        if resolve is None:
             return failure("Unknown SAPD tool")
+        spec = resolve()
         prefix = f"Error executing tool {params.name}: "
         if set(args) - spec.tool.input_schema["properties"].keys():
             return failure(prefix + "Extra inputs are not permitted")
@@ -417,7 +436,7 @@ def build_candidate_app(*, service, canonical_host: str, canonical_origin: str, 
     server = Server("SAPD Wiki", version="2.3.0", instructions=SERVER_INSTRUCTIONS,
                     on_list_tools=listing, on_call_tool=call, lifespan=lifespan,
                     get_tool_input_schema=lambda name: (
-                        entries[name].tool.input_schema if name in entries else None))
+                        entries[name]().tool.input_schema if name in entries else None))
     server.middleware = []  # No collection or forwarding of remote trace context.
     app = server.streamable_http_app(
         json_response=True, stateless_http=True, max_request_body_size=MAX_REQUEST_BYTES,

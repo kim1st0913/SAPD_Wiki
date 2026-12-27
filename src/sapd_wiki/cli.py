@@ -747,9 +747,27 @@ def _print_export_result(result: dict) -> None:
         print(f"  - {display_path(file)}")
 
 
-def cmd_export_items(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
+def _prepare_export_database(value: str | Path) -> Path:
+    """Reject isolated candidates before even schema migration can alter their identity."""
+    import sqlite3
+    from .reconciled_sources import registered_candidate
+
+    db_path = resolve_project_path(value)
+    if db_path.is_file():
+        path = db_path.resolve(strict=True)
+        # A clean snapshot needs no journal or shared-memory side files. On
+        # a live ordinary database, include committed WAL entries in the read.
+        options = "?mode=ro" if Path(str(path) + "-wal").exists() else "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(path.as_uri() + options, uri=True)) as guard:
+            guard.execute("PRAGMA query_only=ON")
+            if registered_candidate(guard):
+                raise ValueError("IMPORT_PUBLICATION_BLOCKED: isolated workbook comparison required")
     run_migrations(db_path)
+    return db_path
+
+
+def cmd_export_items(args: argparse.Namespace) -> int:
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_items(conn, output_dir=args.output_dir, item_type=args.type, fmt=args.format)
     _print_export_result(result)
@@ -757,8 +775,7 @@ def cmd_export_items(args: argparse.Namespace) -> int:
 
 
 def cmd_export_relations(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_relations(
             conn,
@@ -772,8 +789,7 @@ def cmd_export_relations(args: argparse.Namespace) -> int:
 
 
 def cmd_export_import_summary(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         import_job_id = _target_import_job_id(conn, args.import_job_id)
         result = export_import_summary(conn, import_job_id, output_dir=args.output_dir)
@@ -783,8 +799,7 @@ def cmd_export_import_summary(args: argparse.Namespace) -> int:
 
 
 def cmd_export_report(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         import_job_id = _target_import_job_id(conn, args.import_job_id)
         report = write_import_result_report(
@@ -802,8 +817,7 @@ def cmd_export_report(args: argparse.Namespace) -> int:
 
 
 def cmd_export_capability_tree(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_capability_tree(conn, output_path=args.output)
     _print_export_result(result)
@@ -814,8 +828,7 @@ def cmd_export_capability_tree(args: argparse.Namespace) -> int:
 
 
 def cmd_export_maintenance_knowledge(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_maintenance_knowledge(conn, output_path=args.output)
     _print_export_result(result)
@@ -826,8 +839,7 @@ def cmd_export_maintenance_knowledge(args: argparse.Namespace) -> int:
 
 
 def cmd_export_shared_lookups(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_shared_lookups(conn, output_path=args.output)
     _print_export_result(result)
@@ -838,8 +850,7 @@ def cmd_export_shared_lookups(args: argparse.Namespace) -> int:
 
 
 def cmd_export_lifecycle_knowledge(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_lifecycle_knowledge(conn, output_path=args.output)
     _print_export_result(result)
@@ -850,8 +861,7 @@ def cmd_export_lifecycle_knowledge(args: argparse.Namespace) -> int:
 
 
 def cmd_export_content_views(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_content_views(conn, output_path=args.output)
     _print_export_result(result)
@@ -862,8 +872,7 @@ def cmd_export_content_views(args: argparse.Namespace) -> int:
 
 
 def cmd_export_capability_workbench(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_capability_workbench(conn, output_path=args.output)
     _print_export_result(result)
@@ -874,8 +883,7 @@ def cmd_export_capability_workbench(args: argparse.Namespace) -> int:
 
 
 def cmd_export_environment_workbench(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_environment_workbench(conn, output_path=args.output)
     _print_export_result(result)
@@ -886,8 +894,7 @@ def cmd_export_environment_workbench(args: argparse.Namespace) -> int:
 
 
 def cmd_export_lifecycle_workbench(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_lifecycle_workbench(conn, output_path=args.output)
     _print_export_result(result)
@@ -898,8 +905,7 @@ def cmd_export_lifecycle_workbench(args: argparse.Namespace) -> int:
 
 
 def cmd_export_frontend_workbenches(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_frontend_workbenches(conn, output_dir=args.output_dir)
     _print_export_result(result)
@@ -910,8 +916,7 @@ def cmd_export_frontend_workbenches(args: argparse.Namespace) -> int:
 
 
 def cmd_export_standard_frameworks_data(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_standard_frameworks_data(conn, output_path=args.output)
     _print_export_result(result)
@@ -922,8 +927,7 @@ def cmd_export_standard_frameworks_data(args: argparse.Namespace) -> int:
 
 
 def cmd_export_second_batch_summary(args: argparse.Namespace) -> int:
-    db_path = resolve_project_path(args.db)
-    run_migrations(db_path)
+    db_path = _prepare_export_database(args.db)
     with closing(connect(db_path)) as conn, conn:
         result = export_second_batch_summary(
             conn,
@@ -1292,6 +1296,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--user-db",
         default=None,
         help="Runtime user database path. Defaults to data/user/sapd_wiki_user.sqlite3.",
+    )
+    serve_cmd.add_argument(
+        "--maturity-store-dir", type=Path, default=None,
+        help="Open a prepared local maturity store by absolute path. Omit to retain the existing storage profile.",
     )
     serve_cmd.add_argument(
         "--ephemeral-user-state",

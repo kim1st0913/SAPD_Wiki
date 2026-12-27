@@ -107,7 +107,7 @@ async def sample(db, sdk, era, direct):
                     five_from_ready=end-ready, five_from_start=end-start)
 
 
-async def measure(count):
+async def measure(count, *, cold_schemas=False):
     sdk = version("mcp")
     assert sdk in ("1.28.1", "2.3.0")
     with tempfile.TemporaryDirectory(prefix="sapd-050-timing-") as root:
@@ -118,12 +118,18 @@ async def measure(count):
             modes += [(MODERN, False), (MODERN, True)]
         for era, direct in modes:
             await sample(db, sdk, era, direct)  # import and interpreter warm-up
-            runs = [await sample(db, sdk, era, direct) for _ in range(count)]
+            runs = []
+            for _ in range(count):
+                if sdk == "2.3.0" and cold_schemas:
+                    from sapd_wiki.local_mcp.sdk2_adapter import _output_schema
+                    _output_schema.cache_clear()
+                runs.append(await sample(db, sdk, era, direct))
             assert sha256(db.read_bytes()).hexdigest() == fingerprint
             def summary(key):
                 values = sorted(v[key] / 1e6 for v in runs)
                 return [round(statistics.median(values), 3), round(values[math.ceil(.95*count)-1], 3)]
             print(json.dumps({"sdk": sdk, "protocol": era, "direct": direct, "runs": count,
+                              "cold_schemas": cold_schemas and sdk == "2.3.0",
                               "fixture_sha256": fingerprint, "median_p95_ms": {
                                   k: summary(k) for k in runs[0]}}), flush=True)
 
@@ -131,12 +137,15 @@ async def measure(count):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=20)
+    parser.add_argument("--cold-schemas", action="store_true",
+                        help="Rebuild the candidate's TypedDict schemas on each run. Interpreter stays warm.")
     parser.add_argument("--candidate", type=Path, help="Optional isolated SDK 2 interpreter")
     opts = parser.parse_args()
     if not 1 <= opts.iterations <= 100 or (opts.candidate and version("mcp") != "1.28.1"):
         parser.error("Use 1–100 iterations and launch --candidate from the 1.28.1 interpreter")
     logging.disable(logging.CRITICAL)
-    asyncio.run(measure(opts.iterations))
+    asyncio.run(measure(opts.iterations, cold_schemas=opts.cold_schemas))
     if opts.candidate:
         subprocess.run([str(opts.candidate), "-IB", str(Path(__file__).resolve()),
-                        "--iterations", str(opts.iterations)], check=True, timeout=180)
+                        "--iterations", str(opts.iterations),
+                        *(["--cold-schemas"] if opts.cold_schemas else [])], check=True, timeout=180)

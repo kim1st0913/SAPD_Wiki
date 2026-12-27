@@ -104,99 +104,43 @@ function rowHtml(html, row) {
   return html.slice(rowStart, rowEnd + "</tr>".length);
 }
 
-function renderTechnicalServiceTable(viewModel, search = "") {
-  const localStore = new Map();
-  const context = {
-    console,
-    window: {
-      sapdComponents: {
-        utils: {
-          text,
-          list,
-          escapeHtml(value) {
-            return text(value)
-              .replace(/&/g, "&amp;")
-              .replace(/</g, "&lt;")
-              .replace(/>/g, "&gt;")
-              .replace(/"/g, "&quot;");
-          },
-          codeTitleOf(value, empty = "") {
-            if (value == null) return empty;
-            if (typeof value !== "object") return text(value) || empty;
-            return [value.code, value.title || value.name].map(text).filter(Boolean).join(" ") || empty;
-          },
-          list,
-        },
-      },
-      sapdDisplay: {},
-      localStorage: {
-        getItem(key) {
-          return localStore.has(key) ? localStore.get(key) : null;
-        },
-        setItem(key, value) {
-          localStore.set(key, String(value));
-        },
-      },
-      requestAnimationFrame(callback) {
-        return typeof callback === "function" ? callback() : 0;
-      },
-      setTimeout(callback) {
-        return typeof callback === "function" ? callback() : 0;
-      },
-      clearTimeout() {},
-      addEventListener() {},
-      scrollTo() {},
-    },
-    document: {
-      addEventListener() {},
-      querySelector() {
-        return null;
-      },
-      documentElement: { scrollTop: 0 },
-    },
+function loadMaintenanceRenderer(name, savedState = null) {
+  const window = {
+    localStorage: { getItem: () => savedState && JSON.stringify(savedState) },
+    requestAnimationFrame: (callback) => callback(),
+    addEventListener() {},
   };
-  context.window.window = context.window;
-  context.window.document = context.document;
-  vm.createContext(context);
-  vm.runInContext(readFrontendFile("components/TechnicalServiceMaintenanceTable.js"), context, { filename: "TechnicalServiceMaintenanceTable.js" });
-  const renderer = context.window.sapdComponents.TechnicalServiceMaintenanceTable;
-  assert(renderer?.render, "TechnicalServiceMaintenanceTable.render is unavailable");
-  return renderer.render({
+  const document = { addEventListener() {}, querySelector: () => null };
+  const context = vm.createContext({ console, window, document });
+  for (const filename of ["displayLabels.js", "components/AppShell.js", "components/" + name + ".js"]) {
+    vm.runInContext(readFrontendFile(filename), context, { filename });
+  }
+  const renderer = window.sapdComponents[name];
+  assert(renderer?.render, name + ".render is unavailable");
+  return renderer;
+}
+
+function renderTechnicalServiceTable(viewModel, search = "", savedState = null, selectedId = "") {
+  return loadMaintenanceRenderer("TechnicalServiceMaintenanceTable", savedState).render({
     rows: viewModel.rows,
     scopeGroups: viewModel.serviceScopeGroups,
-    selectedId: "",
+    selectedId,
     emptyState: viewModel.emptyState,
     search,
   });
 }
 
+function assertServiceIdentity(html, row) {
+  const service = rowHtml(html, row).match(/<button[^>]*class="r3-service"[^>]*>([\s\S]*?)<\/button>/);
+  assert(service && service[0].includes('data-maintenance-detail="' + row.id + '"') &&
+    htmlToText(service[1]) === row.title + " " + row.code, "technical service name, code or detail ID mismatch for " + row.code);
+}
+
 function renderCapabilityDirectoryTable(viewModel, search = "") {
-  const context = {
-    console,
-    window: {
-      sapdComponents: {
-        utils: {
-          text,
-          list,
-          escapeHtml(value) {
-            return text(value)
-              .replace(/&/g, "&amp;")
-              .replace(/</g, "&lt;")
-              .replace(/>/g, "&gt;")
-              .replace(/"/g, "&quot;");
-          },
-        },
-      },
-    },
-  };
-  context.window.window = context.window;
-  vm.createContext(context);
-  vm.runInContext(readFrontendFile("components/CapabilityDirectoryMaintenanceTable.js"), context, { filename: "CapabilityDirectoryMaintenanceTable.js" });
-  const renderer = context.window.sapdComponents.CapabilityDirectoryMaintenanceTable;
-  assert(renderer?.render, "CapabilityDirectoryMaintenanceTable.render is unavailable");
-  return renderer.render({
+  return loadMaintenanceRenderer("CapabilityDirectoryMaintenanceTable").render({
     rows: viewModel.rows,
     capabilityGroups: viewModel.capabilityGroups,
+    fullCapabilityGroups: viewModel.fullCapabilityGroups,
     selectedId: "",
     emptyState: viewModel.emptyState,
     search,
@@ -227,6 +171,58 @@ function countFocusBindings(capabilityTree) {
   };
   for (const category of list(capabilityTree.categories)) visit(category);
   return counts;
+}
+
+function validateGlobalSearchRendering(appSource, shell, stylesSource) {
+  // Exercise both shipped templates without booting the app or contacting a service.
+  const source = appSource.replace(/\ninit\(\);\s*$/, "");
+  assert(source !== appSource, "global search smoke could not isolate app.js startup");
+  const panel = { style: {} };
+  const page = {};
+  const document = {
+    body: {},
+    getElementById: (id) => ({ globalSearchPanel: panel, searchWorkspace: page })[id] || null,
+    querySelector: (selector) => selector === ".global-search"
+      ? { getBoundingClientRect: () => ({ left: 0, bottom: 52, width: 400 }) } : null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+  panel.parentElement = document.body;
+  const window = { sapdComponents: { AppShell: shell }, location: { search: "", pathname: "/" } };
+  const context = vm.createContext({ document, window, URLSearchParams, requestAnimationFrame() {} });
+  vm.runInContext(source, context, { filename: "app.js" });
+  const common = { route: "/knowledge/technical-services", typeLabel: "服务" };
+  const results = [
+    { ...common, title: "RASP 标题", subtitle: "归属域 归属域", matchContext: "RASP 重复正文" },
+    { ...common, title: "正文命中", subtitle: "业务分组", matchContext: "前文 rasp 与 RASP 后文" },
+    { ...common, title: "无摘要" },
+    { ...common, title: "内部字段", subtitle: "source_ref: key", matchContext: "source_file: RASP.xlsx" },
+  ];
+  Object.assign(vm.runInContext("state", context), {
+    globalSearchOpen: true, globalSearch: "RASP", globalSearchResults: results,
+    globalSearchPageResults: results, globalSearchPageLoadedQuery: "RASP",
+    globalSearchPageLoadedIndex: 1, globalSearchPageLoadedFilter: "全部",
+  });
+  context.renderGlobalSearchPanel();
+  context.renderSearchPage();
+  assert(stylesSource.includes(".global-search-snippet-mark"), "global search needs a visible highlight style");
+  const mark = (value) => '<mark class="global-search-snippet-mark">' + value + "</mark>";
+  for (const [surface, html, rowClass] of [
+    ["preview", panel.innerHTML, "global-search-result-main"],
+    ["page", page.innerHTML, "global-search-page-row-main"],
+  ]) {
+    const rows = Array.from(html.matchAll(new RegExp('<span class="' + rowClass + '">([\\s\\S]*?)</span>', "g")), (match) => match[1]);
+    assert(rows.length === results.length, surface + ": all global search results must render");
+    assert(rows[0].includes("<strong>" + mark("RASP") + " 标题</strong>") && !rows[0].includes("<em>"),
+      surface + ": highlight title matches without a duplicate snippet");
+    assert(htmlToText(rows[0]).includes("安全技术服务清单 · 服务 · 归属域") && !htmlToText(rows[0]).includes("归属域 归属域"),
+      surface + ": preserve route, type and deduplicated business context");
+    const secondHit = surface === "preview" ? mark("RASP") : "RASP";
+    assert(rows[1].includes("<em>前文 " + mark("rasp") + " 与 " + secondHit + " 后文</em>"),
+      surface + ": highlight every preview hit and only the first result-page snippet hit");
+    assert(!rows[2].includes("<em>") && !rows[3].includes("<em>") && !/source_ref|source_file|\.xlsx/.test(rows[3]),
+      surface + ": omit empty and internal context without rendering blank snippet rows");
+  }
 }
 
 function validateLocalPackages() {
@@ -447,14 +443,7 @@ function validateLocalPackages() {
       !drawioBasemapRenderer.includes("toolbarSearch"),
     "capability, environment safety-tech, lifecycle, dictionary, and standards page-local searches must share the same toolbar, search pill, and counter typography; basemap tab must not render local search",
   );
-  assert(
-    appSource.includes("function highlightSearchText") &&
-      appSource.includes("function highlightFirstSearchText") &&
-      appSource.includes("globalSearchResultMetaLine(result)") &&
-      appSource.includes("highlightFirstSearchText(globalSearchResultSnippetLabel(result, query), query)") &&
-      stylesSource.includes(".global-search-snippet-mark"),
-    "global search previews and result rows must show context and highlight the query inside the matched snippet.",
-  );
+  validateGlobalSearchRendering(appSource, shell, stylesSource);
   assert(
       appSource.includes("clearGlobalSearchPanel({ keepQuery: true })") &&
       appSource.includes("clearDestinationSearchForGlobalActivation(result.route)") &&
@@ -754,7 +743,6 @@ function validateMaintenanceEnvironmentReverseMapping({ capabilityTree, maintena
   const serviceRowsWithEnvironmentSegmentObjectValues = list(services.rows).filter((row) => list(row.environmentObjectPairs).some(isEnvironmentSegmentObjectValue));
   const moduleRowsWithEnvironmentSegmentObjectValues = list(modules.rows).filter((row) => list(row.environmentObjectPairs).some(isEnvironmentSegmentObjectValue));
   const measureRowsWithEnvironmentSegmentObjectValues = list(measures.rows).filter((row) => list(row.environmentObjectPairs).some(isEnvironmentSegmentObjectValue));
-  const serviceTableSource = readFrontendFile("components/TechnicalServiceMaintenanceTable.js");
   const moduleTableSource = readFrontendFile("components/TechnologyModuleMaintenanceTable.js");
   const measureTableSource = readFrontendFile("components/TechnicalMeasureMaintenanceTable.js");
   const stylesSource = readFrontendFile("styles.css");
@@ -776,13 +764,15 @@ function validateMaintenanceEnvironmentReverseMapping({ capabilityTree, maintena
   assert(serviceRowsWithEnvironmentSegmentObjectValues.length > 0, "technical service ViewModel must expose information environment-segment-object combination values");
   assert(moduleRowsWithEnvironmentSegmentObjectValues.length > 0, "technical module ViewModel must expose information environment-segment-object combination values");
   assert(measureRowsWithEnvironmentSegmentObjectValues.length > 0, "technical measure ViewModel must expose information environment-segment-object combination values");
-  assert(
-    serviceTableSource.includes("<th>${utils.escapeHtml(display.relationLabel?.(\"information_environment\") || \"关联信息化环境\")}</th>") &&
-      serviceTableSource.includes('class="environment-combo-chip-list"') &&
-      rendersEnvironmentObjectPairs(serviceTableSource) &&
-      !serviceTableSource.includes('chipList(row.linkedEnvironments, "待补充信息化环境", "信息化环境")'),
-    "technical service table must render environment-segment-object combination values under 关联信息化环境",
-  );
+  const serviceHtml = renderTechnicalServiceTable(services);
+  assert(serviceHtml.includes("<th>信息化环境</th>"), "technical service table must label the environment column");
+  for (const row of serviceRowsWithEnvironmentObjectPairs) {
+    const cell = rowHtml(serviceHtml, row).match(/<td data-annotation-column="5">([\s\S]*?)<\/td>/)?.[1] || "";
+    const anchors = Array.from(cell.matchAll(/<span([^>]*)data-annotation-value="true"[^>]*>([^<]*)<\/span>/g));
+    assert(anchors.length === row.environmentObjectPairs.length && anchors.every((match, index) =>
+      match[1].includes("hidden") === (index > 0) && htmlToText(match[2]).endsWith(titleOf(row.environmentObjectPairs[index]))),
+    "technical service must retain all environment-segment-object combinations under 信息化环境 for " + row.code);
+  }
   assert(
     moduleTableSource.includes("<th>关联信息化环境</th>") &&
       moduleTableSource.includes('class="environment-combo-chip-list"') &&
@@ -846,14 +836,18 @@ function validateCapabilityDirectoryDefinitions({ capabilityTree, maintenance })
     section: "capability-directory",
     search: "安全",
   });
-  const renderedText = htmlToText(renderCapabilityDirectoryTable(viewModel, "安全"));
+  const html = renderCapabilityDirectoryTable(viewModel, "安全");
   const category = list(capabilityTree.categories).find((item) => text(item?.title).includes("安全技术能力"));
   const domain = list(category?.domains).find((item) => text(item?.code) === "T-AS");
   assert(text(category?.description), "capability-tree L0 security technology definition is empty");
   assert(text(domain?.description), "capability-tree L1 T-AS definition is empty");
-  assert(renderedText.includes(text(category.description).slice(0, 24)), "安全能力清单未渲染 L0 能力分类定义");
-  assert(renderedText.includes(text(domain.description).slice(0, 24)), "安全能力清单未渲染 L1 能力域定义");
-  assert(renderedText.includes("定义 / 描述"), "安全能力清单表头应为定义 / 描述");
+  assert(html.includes("<th>定义与说明</th>"), "安全能力清单缺少定义与说明表头");
+  for (const item of [category, domain]) {
+    const definition = rowHtml(html, item).match(/<div class="r4-desc"[^>]*>([\s\S]*?)<\/div>/)?.[1] || "";
+    assert(definition.includes("<mark>安全</mark>"), item.title + " 的定义未高亮搜索命中");
+    assert(htmlToText(definition.replace(/<\/?mark>/g, "")) === text(item.description).replace(/\s+/g, " "),
+      item.title + " 未在对应行完整渲染定义");
+  }
   return {
     category: category?.title || "",
     domain: domain?.code || "",
@@ -1083,11 +1077,16 @@ function validateTechnicalServiceCatalogViewModel({ capabilityTree, maintenance 
   assert(!codeOrderMatchesDefault, "technical service default rows must not use service code as primary order");
   const groups = list(viewModel.serviceScopeGroups);
   const defaultHtml = renderTechnicalServiceTable(viewModel, "");
-  const defaultText = htmlToText(defaultHtml);
   const visibleDefaultRows = rows.filter((row) => rowVisibleInHtml(defaultHtml, row)).length;
   const groupedServiceCount = groups.reduce((total, group) => total + list(group.rows).length, 0);
   assert(groupedServiceCount === serviceCount, `technical service grouped rows ${groupedServiceCount} != package services ${serviceCount}`);
-  assert(visibleDefaultRows === 0, `technical service default-collapsed table rendered ${visibleDefaultRows} visible rows`);
+  const firstGroup = new Set(list(groups[0]?.rows).map((row) => row.id));
+  assert(firstGroup.size > 0 && rows.every((row) => rowHtml(defaultHtml, row) && rowVisibleInHtml(defaultHtml, row) === firstGroup.has(row.id)),
+    "technical service table should initially expand only the first group");
+  const collapsed = { expandedGroups: [] };
+  const collapsedHtml = renderTechnicalServiceTable(viewModel, "", collapsed);
+  assert(rows.every((row) => rowHtml(collapsedHtml, row) && !rowVisibleInHtml(collapsedHtml, row)),
+    "technical service table should preserve an explicit collapse-all choice");
   const checks = [];
   for (const target of technicalServiceVisibilityCases) {
     const row = rows.find((item) => item.code === target.code && item.title === target.title);
@@ -1100,22 +1099,34 @@ function validateTechnicalServiceCatalogViewModel({ capabilityTree, maintenance 
       assert(positionInGroup === target.expectedPositionInGroup, `technical service position mismatch for ${target.code}: ${positionInGroup} != ${target.expectedPositionInGroup}`);
     }
     assert(row.ownershipFocuses?.some((item) => item.title === target.expectedFocus), `technical service focus path mismatch for ${target.code}`);
-    assert(defaultText.includes(`${target.code} ${target.title}`), `technical service default DOM text missing ${target.code} ${target.title}`);
-    const targetRowHtml = rowHtml(defaultHtml, row);
-    const targetRowText = htmlToText(targetRowHtml);
-    assert(targetRowText.includes(`${target.code} ${target.title}`), `technical service final table row missing ${target.code} ${target.title}`);
+    assertServiceIdentity(defaultHtml, row);
+    const selectedHtml = renderTechnicalServiceTable(viewModel, "", collapsed, row.id);
+    assert(rowVisibleInHtml(selectedHtml, row), "technical service selection did not reopen the group for " + row.code);
+    const relationCell = rowHtml(defaultHtml, row).match(/<td data-annotation-column="3">([\s\S]*?)<\/td>/)?.[1] || "";
     if (list(row.linkedModuleMeasures).length) {
       const expectedRelation = target.expectedModuleMeasureColumn || row.linkedModuleMeasures[0]?.title || row.linkedModuleMeasures[0]?.name || row.linkedModuleMeasures[0]?.code;
-      assert(targetRowText.includes(expectedRelation), `technical service module/measure column missing ${expectedRelation} for ${target.code}`);
+      const first = row.linkedModuleMeasures[0];
+      const expectedKind = first.objectKind === "安全技术模块" || first.objectType === "security_technology_module" ? "模块"
+        : first.objectKind === "安全技术措施" || first.objectType === "security_technical_measure" ? "措施" : "";
+      const chip = relationCell.match(/<span class="relation-chip [^"]*"([^>]*)><em>(模块|措施)<\/em><span class="relation-chip-text">([^<]*)<\/span>/);
+      assert(expectedKind && chip && !/\bhidden\b/.test(chip[1]) && chip[2] === expectedKind && htmlToText(chip[3]) === expectedRelation,
+        "technical service first visible module/measure chip mismatch for " + target.code + ": " + JSON.stringify([first,expectedRelation,chip?.slice(2)]));
+      const more = row.linkedModuleMeasures.length - 1;
+      assert((relationCell.match(/data-annotation-collapsed="true"/g) || []).length === more &&
+        (!more || relationCell.includes(">+" + more + "</button>")), "technical service hidden relation count mismatch for " + row.code);
     } else {
-      assert(targetRowText.includes("/"), `technical service without module/measure should show empty relation marker for ${target.code}`);
+      assert(htmlToText(relationCell) === "—" && relationCell.includes('aria-label="暂无关联"'),
+        "technical service without module/measure should show an explicit empty marker for " + target.code);
     }
     const byId = viewModels.buildMaintenanceWorkspaceViewModel({ capabilityTree, maintenance, section: "services", search: target.code });
     const byName = viewModels.buildMaintenanceWorkspaceViewModel({ capabilityTree, maintenance, section: "services", search: target.title });
     assert(list(byId.rows).some((item) => item.code === target.code && item.title === target.title), `technical service search by id failed for ${target.code}`);
     assert(list(byName.rows).some((item) => item.code === target.code && item.title === target.title), `technical service search by name failed for ${target.code}`);
-    assert(htmlToText(renderTechnicalServiceTable(byId, target.code)).includes(`${target.code} ${target.title}`), `technical service search-by-id DOM missing ${target.code}`);
-    assert(htmlToText(renderTechnicalServiceTable(byName, target.title)).includes(`${target.code} ${target.title}`), `technical service search-by-name DOM missing ${target.code}`);
+    for (const [model, query] of [[byId, target.code], [byName, target.title]]) {
+      const html = renderTechnicalServiceTable(model, query, collapsed);
+      assert(rowVisibleInHtml(html, row), "technical service search did not reveal " + query);
+      assertServiceIdentity(html, row);
+    }
     checks.push({
       code: target.code,
       title: target.title,

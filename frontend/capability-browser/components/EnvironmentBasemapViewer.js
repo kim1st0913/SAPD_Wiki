@@ -732,7 +732,11 @@
     const label = [item.objectCode, item.objectName].map((value) => text(value).trim()).filter(Boolean).join(" ") || item.objectId;
     const kindLabel = chipKindLabel(kind);
     if (!kindLabel) return escapeHtml(label);
-    const textClass = kind === "service" || kind === "module" || kind === "measure" ? "relation-chip-text" : "sapd-pill-text";
+    const technical = kind === "service" || kind === "module" || kind === "measure";
+    if (technical && display.technicalChipContent) {
+      return display.technicalChipContent(components.utils, item, { kind: kindLabel, value: label });
+    }
+    const textClass = technical ? "relation-chip-text" : "sapd-pill-text";
     if (kind === "service") return `<span class="${textClass}">${escapeHtml(label)}</span>`;
     return `<em>${escapeHtml(kindLabel)}</em><span class="${textClass}">${escapeHtml(label)}</span>`;
   }
@@ -1243,9 +1247,8 @@
       state.error = error?.message || "资源加载失败";
       host.innerHTML = `
         <div class="environment-basemap-lab-missing">
-          <strong>环境底图实验页资源加载失败</strong>
-          <span>请检查 SVG、semantic JSON 和 node-details JSON 是否存在。</span>
-          <small>${escapeHtml(state.error)}</small>
+          <strong>环境底图加载失败</strong>
+          <span>请重新打开环境视图。若仍无法显示，请检查本地知识库是否完整。</span>
         </div>
       `;
       updateStatus(root);
@@ -1421,15 +1424,15 @@
     const toolbarLeading = options.toolbarLeading || null;
     const toolbarSearch = options.toolbarSearch || null;
     const actions = `
-      <div class="environment-basemap-lab-actions" aria-label="${escapeHtml(actionsLabel)}">
-        <a class="environment-basemap-download" href="${SVG_PATH}" download="SAPD-信息化环境及对象底图.drawio.svg" title="下载可在 Draw.io 中继续编辑的源图">下载 Draw.io 图</a>
-        <button type="button" data-basemap-lab-action="fit">返回全图</button>
-        <button type="button" data-basemap-lab-action="actual-size">100%</button>
+      <div class="environment-basemap-lab-actions" role="group" aria-label="${escapeHtml(actionsLabel)}">
+        <button type="button" data-basemap-lab-action="fit">适配全图</button>
+        <button type="button" data-basemap-lab-action="actual-size" title="按原始尺寸显示">1:1</button>
         <button type="button" data-basemap-lab-action="zoom-out" aria-label="缩小">−</button>
         <output data-basemap-zoom-label aria-live="polite">100%</output>
         <button type="button" data-basemap-lab-action="zoom-in" aria-label="放大">+</button>
         <button type="button" data-basemap-lab-action="return-focus" disabled>返回焦点</button>
-        <button type="button" data-basemap-lab-action="fullscreen">全屏</button>
+        <button type="button" data-basemap-lab-action="fullscreen" aria-pressed="false">全屏</button>
+        <a class="environment-basemap-download" href="${SVG_PATH}" download="SAPD-信息化环境及对象底图.drawio.svg" title="下载可在 Draw.io 中继续编辑的源图">下载 Draw.io 图</a>
       </div>
     `;
     const titleBlock = showTitle

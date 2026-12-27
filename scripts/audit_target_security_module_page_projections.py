@@ -40,19 +40,17 @@ EXPECTED_CAPABILITY_FOCUS = {
     "I-NT&T-PD.DP-02": "T-PD.DP-02",
     "I-DI&T-PD.DP-02": "T-PD.DP-02",
 }
+# Stage anchors H22/H26 and OI-189 policy cells M40/M55 are separate assertions.
 EXPECTED_LCDT_STAGE_SERVICES = {
     "DT-04": {
         "I-AP&T-PD.DP-01",
-        "I-DI&T-PD.DP-01",
         "I-OS&T-PD.DP-01",
         "I-AP&T-PD.DP-02",
         "I-DI&T-PD.DP-02",
         "I-NT&T-PD.DP-02",
     },
     "DT-05": {
-        "I-AP&T-PD.DP-01",
         "I-DI&T-PD.DP-01",
-        "I-OS&T-PD.DP-01",
         "I-AP&T-PD.DP-02",
         "I-NT&T-PD.DP-02",
         "I-DI&T-PD.DP-02",
@@ -60,9 +58,9 @@ EXPECTED_LCDT_STAGE_SERVICES = {
 }
 EXPECTED_LCDT_POLICY_ROWS = {
     ("DT-04", "脱敏", 7): {"I-NT&T-PD.DP-02", "I-AP&T-PD.DP-02", "I-DI&T-PD.DP-02"},
-    ("DT-04", "水印", 8): {"I-AP&T-PD.DP-01", "I-OS&T-PD.DP-01", "I-DI&T-PD.DP-01"},
+    ("DT-04", "水印", 8): {"I-AP&T-PD.DP-01", "I-OS&T-PD.DP-01"},
     ("DT-05", "脱敏", 5): {"I-DI&T-PD.DP-02", "I-NT&T-PD.DP-02", "I-AP&T-PD.DP-02"},
-    ("DT-05", "水印", 7): {"I-DI&T-PD.DP-01", "I-AP&T-PD.DP-01", "I-OS&T-PD.DP-01"},
+    ("DT-05", "水印", 7): {"I-DI&T-PD.DP-01"},
 }
 
 

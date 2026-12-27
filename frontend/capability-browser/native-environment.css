@@ -1,0 +1,192 @@
+/* The local Draw.io file is left intact. Only the displayed canvas and hit targets are styled. */
+#app #environmentWorkspace .basemap-lab-viewport {
+  background: radial-gradient(#637e9e21 .8px, transparent .9px) 0 0 / 19px 19px, #f8fafd;
+  box-shadow: inset 0 1px 6px #3547630a;
+}
+#app #environmentWorkspace .basemap-lab-inline-svg { filter: saturate(.66); }
+#app #environmentWorkspace .basemap-hit-node:is(:hover, :focus-visible, .is-selected):not(.is-ignored) {
+  outline-color: #007aff;
+  box-shadow: 0 0 0 var(--basemap-hit-ring-width, 4px) #056edf38;
+}
+#app #environmentWorkspace .environment-basemap-lab-toolbar {
+  flex: none;
+  height: auto;
+  padding-block: 9px;
+  background: linear-gradient(#fff, #f4f8fc);
+}
+#app #environmentWorkspace .environment-basemap-lab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid var(--shell-line);
+  background: linear-gradient(#ffffffdd, #f7fafeeb);
+  box-shadow: var(--shell-object-shadow, 0 2px 5px #1636500b);
+  backdrop-filter: blur(14px);
+}
+#app #environmentWorkspace .environment-basemap-lab-actions :is(a, button, output) {
+  min-width: 27px;
+  min-height: 27px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  background: none;
+  color: #35516d;
+  font: 540 12px/1.3 var(--r3font);
+}
+#app #environmentWorkspace .environment-basemap-lab-actions output {
+  min-width: 42px;
+  background: #f5f8fc;
+  color: var(--shell-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+#app #environmentWorkspace .environment-basemap-lab-actions :is([data-basemap-lab-action="fit"], button[aria-pressed="true"], a:hover, button:hover:not(:disabled)) {
+  color: #0769c6;
+  background: #e3f0fc;
+}
+#app #environmentWorkspace .environment-basemap-lab-actions .environment-basemap-download { color: #137055; }
+#app #environmentWorkspace .environment-basemap-lab-actions :is(button, a):focus-visible { outline: 2px solid #0878e8; outline-offset: 1px; }
+
+/* The panel, not the full window, determines how much width the tree leaves for the data. */
+#app #environmentWorkspace .environment-mapping-workbench { min-width: 0; }
+/* The stacked tree layout starts at 775px. Until then both panels need
+   a definite row, even when a large diagram replaces a short empty state. */
+@media (min-width: 776px) and (max-width: 1100px) {
+  #app #environmentWorkspace .environment-mapping-workbench:not(.catalog-collapsed) {
+    grid-template-columns: clamp(208px, 23vw, 244px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}
+#app #environmentWorkspace .environment-mapping-workbench.catalog-collapsed .environment-tab-table-pane {
+  width: auto;
+}
+#app #environmentWorkspace .environment-mapping-workbench.catalog-collapsed .environment-tab-tree-pane {
+  border: 0;
+}
+
+#app #environmentWorkspace .environment-workspace-control-row.page-local-search-toolbar {
+  flex-wrap: wrap; min-width: 0; height: auto; row-gap: 6px;
+}
+#app #environmentWorkspace .environment-search-control { max-width: 100%; }
+#app #environmentWorkspace .environment-tab-tree-pane {
+  min-width: 0;
+  background: linear-gradient(#fff, #fbfdff);
+  border-right: 1px solid var(--shell-line-soft, #e2e9f0);
+}
+#app #environmentWorkspace .environment-tree-row {
+  margin: 3px 5px;
+  width: calc(100% - 10px);
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+#app #environmentWorkspace .environment-tree-row:is(:hover, .active):not([data-user-note-anchor-marked="true"]) {
+  background: #e0f2f1; border-color: #bcddda;
+}
+#app #environmentWorkspace .environment-tree-row .node-level-label { color: #257878; }
+#app #environmentWorkspace .environment-tree-row .node-title { white-space: normal; overflow-wrap: anywhere; }
+#app #environmentWorkspace .environment-tab-table-pane { container: environment-pane / inline-size; }
+#app #environmentWorkspace :is(.environment-tab-table-pane, .environment-statistics-view, .environment-statistics-head, .environment-statistics-body, .environment-statistics-summary) {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#app #environmentWorkspace .environment-statistics-view {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  border-radius: 14px;
+}
+#app #environmentWorkspace .environment-statistics-body {
+  min-height: 0;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+#app #environmentWorkspace :is(.environment-statistics-head, .environment-statistics-summary-head, .environment-statistics-status) {
+  flex-wrap: wrap;
+}
+#app #environmentWorkspace .environment-statistics-head { min-height: 64px; align-items: center; }
+#app #environmentWorkspace .environment-statistics-summary {
+  border-radius: 13px;
+  background: linear-gradient(115deg, #e7f7f7, #f5faff);
+  border: 1px solid #cae4e6;
+}
+#app #environmentWorkspace .environment-statistics-summary-title > span:last-child,
+#app #environmentWorkspace .environment-statistics-coverage,
+#app #environmentWorkspace .environment-statistics-coverage-row > span:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+#app #environmentWorkspace .environment-statistics-metric { min-width: 0; border-radius: 10px; background: #ffffffce; border: 1px solid #d4e5ee; }
+#app #environmentWorkspace .environment-statistics-row {
+  grid-template-columns: minmax(0, .74fr) minmax(0, 1.18fr) minmax(0, 1.04fr);
+  gap: 9px;
+  border-radius: 12px;
+  background: white;
+  box-shadow: var(--shell-object-shadow, 0 2px 5px #1636500b);
+  border: 1px solid var(--shell-line-soft, #e2e9f0);
+}
+#app #environmentWorkspace .environment-statistics-row > * { min-width: 0; max-width: 100%; }
+#app #environmentWorkspace .environment-statistics-entity { justify-content: start; align-content: start; padding-top: 14px; }
+#app #environmentWorkspace .environment-statistics-entity strong { white-space: normal; overflow-wrap: anywhere; }
+#app #environmentWorkspace .environment-statistics-coverage-row:not(.is-more) { grid-template-columns: minmax(0, 1fr) minmax(38px, .75fr) max-content; }
+#app #environmentWorkspace .environment-statistics-chiplet:not(.is-more) {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 7px;
+  height: auto;
+  min-width: 0;
+  border-radius: 10px;
+}
+#app #environmentWorkspace .environment-statistics-chiplet small { flex-shrink: 0; }
+#app #environmentWorkspace .environment-statistics-chiplet strong { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+#app #environmentWorkspace .environment-statistics-chiplet.is-measure { background: #fcf1e4; color: #895927; border-color: #e8d5bd; }
+#app #environmentWorkspace .environment-statistics-chiplet.is-module { background: #ebf7f2; color: #256b54; border-color: #c4e1d4; }
+#app #environmentWorkspace :is(.environment-tab-table, .environment-mapping-table) th {
+  text-align: left;
+  background: var(--shell-table-head, linear-gradient(#f8fafd, #eff4f9));
+  font: 600 12px/1.45 var(--r3font) !important;
+  color: #415e7e;
+  padding: 10px 13px;
+  border: 0;
+  border-bottom: 1px solid var(--shell-line);
+}
+#app #environmentWorkspace :is(.environment-tab-table, .environment-mapping-table) th:first-child { background: #e3f0fc; color: #215889; }
+
+/* Keep object-level edges and interactions in their own scrollable viewport. */
+#app #environmentWorkspace .environment-object-graph-list { grid-template-columns: minmax(0, 1fr); }
+#app #environmentWorkspace .environment-object-graph.is-funnel-layout {
+  min-width: 0; max-height: none; border-radius: 14px;
+}
+#app #environmentWorkspace :is(.environment-object-funnel-shell, .environment-object-funnel-frame) { min-height: 320px; }
+#app #environmentWorkspace .environment-object-graph-scope-legend { flex-wrap: wrap; max-width: 100%; }
+#app #environmentWorkspace :is(.environment-object-context-line, .environment-object-funnel-node-title) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#app #environmentWorkspace .environment-object-funnel-node:is(.is-active, .is-linked, :hover, :focus-visible) { transform: none; }
+#app #environmentWorkspace .environment-object-funnel-service[data-service-scope] { --scope-color: var(--sapd-service-scope-color); }
+
+@container environment-pane (max-width: 840px) {
+  #app #environmentWorkspace .environment-statistics-row { grid-template-columns: minmax(0, .75fr) minmax(0, 1.4fr); }
+  #app #environmentWorkspace .environment-statistics-row > :last-child { grid-column: 1 / -1; }
+  #app #environmentWorkspace .environment-object-graph.is-funnel-layout {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "hud" "legend" "stage";
+  }
+}
+@container environment-pane (max-width: 580px) {
+  #app #environmentWorkspace .environment-statistics-row { grid-template-columns: minmax(0, 1fr); }
+  #app #environmentWorkspace .environment-statistics-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #app #environmentWorkspace :is(.environment-statistics-head, .environment-statistics-body) { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app #environmentWorkspace :is(.environment-basemap-lab-shell, .environment-object-funnel-node, .environment-statistics-chip-overflow > summary) {
+    transition: none; animation: none;
+  }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from .measure_registration import validate_registration
 from .import_review import decision_note, digest, edge, object_key, review_decisions
 
 
@@ -229,6 +230,7 @@ def validate_base_export(
     for key, row in targets.items():
         if key not in valid_evidence and json.loads(row["metadata_json"] or "{}").get("source_count", 0):
             _block(row["id"], "no valid source evidence")
+    validate_registration(conn, targets, owners)
     if not jobs and not owners:
         raise ValueError("NO_APPROVED_IMPORT_JOB: no approved data to export")
     for job_id in sorted(jobs):

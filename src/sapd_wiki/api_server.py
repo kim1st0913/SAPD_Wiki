@@ -641,6 +641,7 @@ def configure_runtime_paths(
     app_version: str | None = None,
     runtime_label: str | None = None,
     ephemeral_user_state: bool = False,
+    maturity_store_dir: str | Path | None = None,
 ) -> None:
     global BASE_DB_PATH, CONTENT_QUERY_DB_PATH, CONTENT_ASSET_DB_PATH
     global USER_DB_PATH, DATA_PACKAGE_ROOT, USER_EXPORT_DIR, RUNTIME_LABEL
@@ -648,6 +649,7 @@ def configure_runtime_paths(
     global USER_STATE_EPHEMERAL, _EPHEMERAL_USER_DB_URI, _EPHEMERAL_USER_ARTIFACTS
     global _EPHEMERAL_PREVIOUS_EXPORT_DIR
     global _PROJECTION_IDENTITY_CACHE, _BATCH1_PROJECTION_CACHE
+    maturity_workspace.configure_store(maturity_store_dir)
     leaving_ephemeral_export_dir = _EPHEMERAL_PREVIOUS_EXPORT_DIR
     close_ephemeral_user_state()
     USER_STATE_EPHEMERAL = bool(ephemeral_user_state)
@@ -723,7 +725,7 @@ def maturity_summary_response():
 
 def maturity_command(path, payload):
     if not maturity_workspace.enabled():
-        return {"ok": False, "dataState": "not_configured", "message": "尚未启用独立成熟度测试工作区。"}
+        return {"ok": False, "dataState": "not_configured", "message": "尚未启用服务端成熟度工作区，请重新打开页面核对存储方式。"}
     actions = {"calculate": "calculate", "score/import": "score_import", "score/export": "score_export",
                "report": "report", "report/export": "history"}
     route = path.removeprefix("/api/v1/maturity/")
@@ -732,9 +734,24 @@ def maturity_command(path, payload):
     if route == "template/import":
         return import_maturity_template_exchange(payload)
     if route == "template/export":
-        return export_maturity_template_exchange(payload)
+        return (export_maturity_template_exchange_for_runtime(payload) if maturity_workspace.persistent()
+                else export_maturity_template_exchange(payload))
     args = payload if route == "project" else {**payload, "action": actions.get(route, "")}
-    return maturity_workspace.command(args, _maturity_standard)
+    if maturity_workspace.persistent() and route == "report/export" and payload.get("operation") == "draft":
+        args = {**payload, "action": "report", "operation": "draft"}
+    result = maturity_workspace.command(args, _maturity_standard)
+    if not maturity_workspace.persistent() or result.get("ok") is not True:
+        return result
+    if route == "report/export":
+        project = result["reportModel"]["project"]
+        if project.get("id") != payload.get("id"):
+            raise ValueError("评估报告归属不符。")
+        return _save_maturity_report_file(payload, result, project, project["id"])
+    if route == "score/export" and payload.get("saveToConfiguredDirectory") is True:
+        project = result["exportProject"]
+        return _persist_maturity_workbook_export(result, category="maturity-scores", project=project,
+                                                business_name=project["name"], suffix_label="评分表")
+    return result
 
 
 def maturity_workspace_project_profile() -> str:
@@ -1309,6 +1326,10 @@ def export_maturity_report_file(payload: dict[str, Any]) -> dict[str, Any]:
     )
     if report.get("ok") is not True:
         return report
+    return _save_maturity_report_file(payload, report, project, project_id)
+
+
+def _save_maturity_report_file(payload, report, project, project_id):
     report_format = str(payload.get("format") or "html").strip().lower()
     if report_format not in {"html", "markdown"}:
         raise ValueError("report format must be html or markdown")
@@ -1325,9 +1346,10 @@ def export_maturity_report_file(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"generated report is missing {report_format} content")
     directory = _user_export_project_directory("maturity-reports", normalized_project)
     project_name = _user_export_segment(normalized_project.get("name"), "成熟度评估项目")
+    label = "评估报告_草稿" if report.get("formal") is False else "评估报告"
     output_path = _write_unique_user_export(
         directory,
-        f"{_user_export_timestamp()}_{project_name}_评估报告.{extension}",
+        f"{_user_export_timestamp()}_{project_name}_{label}.{extension}",
         content,
     )
     persistence = report.get("persistence") if isinstance(report.get("persistence"), dict) else {}
@@ -4761,7 +4783,9 @@ class SapdWikiRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(create_envelope(upsert_user_favorite(payload)))
             elif parsed.path == "/api/v1/user/exports/markdown":
                 self._send_json(create_envelope(save_markdown_export(payload)))
-            elif parsed.path == "/api/v1/maturity/project" or (parsed.path.startswith("/api/v1/maturity/") and maturity_workspace.enabled()):
+            elif parsed.path == "/api/v1/maturity/project" or (
+                parsed.path.startswith("/api/v1/maturity/") and (maturity_workspace.enabled() or "workspaceId" in payload)
+            ):
                 self._send_json(create_envelope(maturity_command(parsed.path, payload)))
             elif parsed.path == "/api/v1/maturity/calculate":
                 self._send_json(create_envelope(calculate_maturity_assessment(payload)))
@@ -5241,6 +5265,8 @@ def reserved_preview_port_blockers(args: argparse.Namespace) -> list[str]:
     runtime_label = str(getattr(args, "runtime_label", "stable") or "stable").strip()
     if runtime_label != "stable":
         blockers.append("runtime_label must be stable")
+    if getattr(args, "maturity_store_dir", None) is not None:
+        blockers.append("explicit maturity storage requires a separate listener")
     if bool(getattr(args, "ephemeral_user_state", False)):
         blockers.append("ephemeral user state is test-only")
     if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
@@ -5385,6 +5411,7 @@ def serve(args: argparse.Namespace) -> None:
         app_version=getattr(args, "app_version", None),
         runtime_label=getattr(args, "runtime_label", None),
         ephemeral_user_state=bool(getattr(args, "ephemeral_user_state", False)),
+        maturity_store_dir=getattr(args, "maturity_store_dir", None),
     )
     handler = lambda *handler_args, **kwargs: SapdWikiRequestHandler(*handler_args, directory=str(static_dir), **kwargs)
     server = LocalWebServer((args.host, args.port), handler)

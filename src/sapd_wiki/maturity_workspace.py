@@ -26,12 +26,44 @@ DATABASE = "maturity-test-v1.sqlite3"
 CANDIDATE_ENV = "SAPD_MATURITY_CANDIDATE_DIR"
 
 
-def enabled() -> bool:
+_store_selection: tuple[Path, str] | None = None
+
+
+def _test_selection():
     return any(os.environ.get(key, "").strip() for key in ("SAPD_MATURITY_WORKSPACE_DIR", CANDIDATE_ENV))
+
+
+def validate_store(directory):
+    from . import maturity_store
+    require(not _test_selection(), "本地持久库与两个测试工作区开关不能同时启用。")
+    root = Path(directory)
+    try:
+        result = maturity_store.verify(root)
+    except maturity_store.STORE_ERRORS as error:
+        raise ValueError(maturity_store.user_message(error)) from None
+    return root, result["workspaceId"]
+
+
+def configure_store(directory=None):
+    """Only an explicit launch option can mount a prepared persistent store."""
+    global _store_selection
+    _store_selection = None
+    if directory is not None:
+        _store_selection = validate_store(directory)
+
+
+def persistent():
+    return _store_selection is not None
+
+
+def enabled() -> bool:
+    return persistent() or _test_selection()
 
 
 def protected_upgrade_path(root, *, allow_restored=False):
     for part in (root, *root.parents):
+        if (part / "store.lock").is_file():
+            return True
         if part.name.startswith(".maturity-v2-"):
             return True
         if part.name in {"backup", "candidate", "restored"} or part.name.startswith(".partial-"):
@@ -42,6 +74,9 @@ def protected_upgrade_path(root, *, allow_restored=False):
 
 
 def workspace_root() -> Path:
+    if _store_selection:
+        require(not _test_selection(), "本地存储与测试工作区冲突。")
+        return _store_selection[0] / "live"
     configured = os.environ.get("SAPD_MATURITY_WORKSPACE_DIR", "").strip()
     candidate = os.environ.get(CANDIDATE_ENV, "").strip()
     if candidate:
@@ -101,6 +136,15 @@ WORKSPACE_SCHEMA = """
 
 @contextmanager
 def transaction(root):
+    if _store_selection:
+        from . import maturity_store
+        require(root == workspace_root(), "所选成熟度库已变化。")
+        try:
+            with maturity_store.transaction(*_store_selection) as db:
+                yield db
+        except (OSError, sqlite3.Error) as error:
+            raise ValueError(maturity_store.user_message(error)) from None
+        return
     candidate = os.environ.get(CANDIDATE_ENV, "").strip()
     if candidate:
         from .maturity_upgrade import candidate_transaction
@@ -398,6 +442,12 @@ def _activate(d, base):
     p, t = d["project"], d["template"]
     require(not p.get("hasInput") and not d.get("scoreEntries"), "已有业务输入，不能替换原评估。请另建项目。")
     require(not t.get("looseNodes"), "请先处理未挂接节点。")
+    if persistent():
+        knowledge = p.get("knowledgeSnapshotId")
+        require(isinstance(knowledge, str) and knowledge.strip().casefold() not in {"", "unknown", "未知", "none", "null"}
+                and knowledge not in (t.get("id"), t.get("snapshotId"))
+                and all(t[field] == knowledge for field in ("knowledgeSnapshotId", "knowledgeVersion", "knowledge_version")
+                        if field in t), "所选版本和模板的知识快照不符，请核对原件。")
     _resolve_criteria(t, base)
     validation = m.validate_maturity_template(t)
     if not validation["valid"]:
@@ -483,6 +533,8 @@ def _create(db, args, base, seeds):
     p = {"id": project_id, "revision": revision, "assessmentObjectType": "ENTERPRISE_ORGANIZATION",
          "algorithmVersion": m.ALGORITHM_VERSION, "knowledgeSnapshotId": base.get("knowledgeSnapshotId") or "unknown"}
     d = {"project": p, "scoreEntries": [], "template": {}, "result": None}
+    if persistent():
+        require(p["knowledgeSnapshotId"] not in {"unknown", base["snapshotId"]}, "基础知识版本不明，无法创建本地评估。")
     if kind == "trial":
         require(args.get("seed") in seeds, "固定示例不存在。")
         seed = seeds[args["seed"]]
@@ -604,6 +656,9 @@ def _complete(d):
             row.update(reviewElements=deepcopy(row["elements"]), status="confirmed", targetConfirmed=True)
     d["project"].update(status="completed", hasInput=True)
     require(_calculate(d)["summary"]["statisticsReady"], "终算未通过。")
+    if persistent():
+        from .maturity_upgrade import _locked_result_matches
+        require(_locked_result_matches(d), "无法核对当前知识、模板或评估结果，已中止锁定。")
 
 
 def _comparison(d, previous):
@@ -763,7 +818,8 @@ def _report(db, root, d, args):
                 "锁定结果已变化，请核对原依据。")
         receipt = {k: job[k] for k in ("artifactId", "projectId", "edition", "basis", "createdAt")}
         report.update(contentHash=fingerprint, edition=edition,
-                      persistence={**receipt, "reportId": report["id"], "mode": "isolated", "state": "ready"})
+                      persistence={**receipt, "reportId": report["id"],
+                                   "mode": "local_sqlite" if persistent() else "isolated", "state": "ready"})
     raw = {"html": report["html"], "md": report["markdown"], "json": json.dumps(report, ensure_ascii=False)}
     if not folder.exists():
         job.update(fileHash=digest(raw), reportId=report["id"],
@@ -778,8 +834,12 @@ def _report(db, root, d, args):
             tmpdir = Path(tmp) / "files"
             tmpdir.mkdir()
             for ext, body in raw.items():
-                (tmpdir / ("report." + ext)).write_text(body, encoding="utf-8")
-            tmpdir.rename(folder)
+                with (tmpdir / ("report." + ext)).open("x", encoding="utf-8", newline="") as stream:
+                    stream.write(body)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            from .maturity_upgrade import _publish
+            _publish(tmpdir, folder)
     _report_read(root, job)
     job.update(state="ready")
     job.pop("pendingKey", None)
@@ -852,7 +912,10 @@ def load(workspace):
                 workspace["projectDetails"][pid] = _present(db, root, d)
         workspace.update(persistence="isolated_sqlite", notice="成熟度测试工作区独立保存。不会迁入或修改正式用户数据。",
                          standardSource=reference(workspace["template"], {}), summary=dashboard(db))
-        if os.environ.get(CANDIDATE_ENV, "").strip():
+        if _store_selection:
+            workspace.update(persistence="local_sqlite", storageVersion=2, workspaceId=_store_selection[1],
+                             notice="项目、评分和报告保存在所选本地工作区。")
+        elif os.environ.get(CANDIDATE_ENV, "").strip():
             workspace.update(storageVersion=2, notice="成熟度升级演练副本。原件和备份不随候选修改。")
         workspace["projects"] = [d["project"] for d in workspace["projectDetails"].values()
                                  if not d["project"].get("templateWorkspace")]
@@ -906,7 +969,7 @@ def _change(db, root, d, args, base):
         # A build draft only points to the selected source. It owns no template yet.
         if (p.get("templateType") == "custom" and p["status"] != "draft"
                 and not (p.get("templateWorkspace") or p.get("temporaryTrial"))):
-            rp = {k: p.get(k) for k in ("versionId", "sourceChain", "semantics", "sourceSemantics", "templateId", "templateType", "templateName", "templateSnapshotId")}
+            rp = {k: p.get(k) for k in ("knowledgeSnapshotId", "versionId", "sourceChain", "semantics", "sourceSemantics", "templateId", "templateType", "templateName", "templateSnapshotId")}
             rp.update(id=new_id("retained"), templateWorkspace=True, retainedFrom=p["id"], name=d["template"]["name"],
                       organization="原项目已删除", status="template_ready" if p.get("versionId") else "template_configuring")
             retained = {"project": rp, "template": d["template"], "scoreEntries": []}
@@ -1032,7 +1095,8 @@ def _execute(db, root, args, standard):
         if prior:
             require(prior[0] == fingerprint, "请求标识已用于不同内容，请重新核对。")
             receipt = unpack(prior[1])
-            return {"ok": True, "repeated": True, "detail": _present(db, root, _read(db, *receipt))}
+            return {"ok": True, "repeated": True, "detail": _present(db, root, _read(db, *receipt)),
+                    "summary": dashboard(db)}
     if kind in {"create", "draft", "trial", "workspace", "template_import"}:
         w = standard()
         d = _create(db, args, w["template"], w["projectDetails"])
@@ -1065,6 +1129,8 @@ def _execute(db, root, args, standard):
         if kind == "score_export":
             require(p.get("binding") and not p.get("templateWorkspace"), "请先校验并保存项目模板。")
             result = m.export_maturity_score_exchange(d)
+            if result.get("ok") and persistent():
+                result["exportProject"] = {"id": p["id"], "name": p["name"]}
             if result.get("ok"):
                 db.execute("INSERT OR IGNORE INTO exports VALUES(?,?,?)",
                            (digest(result["package"]["workbookBase64"]), p["id"], p["binding"]))
@@ -1092,6 +1158,10 @@ def _execute(db, root, args, standard):
 
 def command(args, standard):
     try:
+        args = dict(args)
+        selected = args.pop("workspaceId", None)
+        require(selected == (_store_selection[1] if _store_selection else None),
+                "工作区已切换，请重新打开成熟度页面并核对项目。")
         root = workspace_root()
         with transaction(root) as db:
             return _execute(db, root, args, standard)

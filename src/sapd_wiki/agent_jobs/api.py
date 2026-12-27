@@ -54,6 +54,15 @@ class AgentJobApi:
             if not owner:
                 raise JobError("SESSION_REQUIRED", 401)
             url = urlsplit(path)
+            if (url.path == ROOT + "/recent" and not url.netloc and not url.scheme and not url.fragment):
+                if method != "GET":
+                    raise JobError("METHOD_NOT_ALLOWED", 405)
+                if body:
+                    raise JobError("UNEXPECTED_BODY")
+                if url.query and not re.fullmatch(r"before=[a-f0-9]{32}", url.query):
+                    raise JobError("INVALID_QUERY")
+                data = self.service.recent(owner, url.query.removeprefix("before=") or None)
+                return 200, {"contract_version": CONTRACT, "data": data}
             route = re.fullmatch(ROOT + r"(?:/([0-9a-f]{32})(?:/(approve|cancel|review|input))?)?", url.path)
             if not route or url.netloc or url.scheme or url.fragment:
                 raise JobError("NOT_FOUND", 404)

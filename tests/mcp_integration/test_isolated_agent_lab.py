@@ -57,7 +57,7 @@ def request(server, path, token=None, payload=None, **headers):
 
 class AgentLabTests(unittest.TestCase):
     def test_no_stable_listener_or_non_test_state(self):
-        for host, port in (("127.0.0.1", 5173), ("0.0.0.0", 18569)):
+        for host, port in (("127.0.0.1", 5173), ("0.0.0.0", 18569), ("127.0.0.1", 28775)):
             with self.subTest(host=host, port=port), self.assertRaises(ValueError):
                 with attach_isolated_lab(SimpleNamespace(server_address=(host, port)), "token"):
                     self.fail("unexpected lab")
@@ -83,6 +83,8 @@ class AgentLabTests(unittest.TestCase):
                         self.assertEqual(request(server, "/agent-lab/" + asset)[0], 200)
                     self.assertEqual(request(server, "/agent-lab/sample.json")[0], 403)
                     self.assertEqual(request(server, "/agent-lab/sample.json", token, Host="invalid")[0], 403)
+                    self.assertEqual(request(server, "/agent-lab/sample.json", token,
+                                             Origin="http://other.invalid")[0], 403)
                     self.assertEqual(request(server, "/agent-lab/other")[0], 404)
                     status, sample, _ = request(server, "/agent-lab/sample.json", token)
                     self.assertEqual(status, 200)
@@ -96,6 +98,10 @@ class AgentLabTests(unittest.TestCase):
                     self.assertEqual(status, 201, body)
                     job = json.loads(body)["data"]
                     self.assertEqual(job["state"], "awaiting_approval")
+                    status, page, _ = request(server, endpoint + "/recent", token)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(page)["data"]["items"][0]["job_id"], job["job_id"])
+                    self.assertNotIn(b"preview", page)
                     path = endpoint + "/" + job["job_id"]
                     self.assertEqual(request(server, path + "?after_seq=0", token)[0], 200)
                     cancel = dict(request_id=uuid.uuid4().hex, expected_revision=job["revision"])

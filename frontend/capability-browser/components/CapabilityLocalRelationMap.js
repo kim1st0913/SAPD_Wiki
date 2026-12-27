@@ -605,7 +605,7 @@
         const action = link
           ? `type="button" data-shell-service-id="${escape(item.navigationId)}" data-capability-relation-focus-id="${escape(focusId)}" data-shell-scope-id="${escape(row.scope?.id || row.scope?.code || "")}"`
           : "";
-        return `<${tag} ${action} class="r3-focus-service">
+        return `<${tag} ${action} class="r3-focus-service"${display.serviceScopeAttrs?.(utils, item) || ""}>
           <span>${escape(row.scope?.title || "")}</span>
           <strong>${escape(utils.codeTitleOf(item))}</strong>
           ${link ? '<i aria-hidden="true">›</i>' : ""}
@@ -1020,7 +1020,8 @@
 
   function renderSummaryPanel(map, focusOverview, matrices = {}, panelClass = "summary-panel") {
     const buildGraphModel = window.sapdModels?.buildLocalRelationGraphModel;
-    if (!buildGraphModel || !components.LocalRelationNetworkGraph?.render) {
+    const network = components.CapabilityNetwork;
+    if (!network?.render && (!buildGraphModel || !components.LocalRelationNetworkGraph?.render)) {
       return `
         <div id="capability-relation-panel-summary" class="preview-tab-panel ${escape(panelClass)}" role="tabpanel" aria-labelledby="capability-relation-tab-label-summary">
           <section class="local-relation-network-graph">
@@ -1029,7 +1030,9 @@
         </div>
       `;
     }
-    const graphModel = buildGraphModel({
+    // The interactive map consumes the selected projection. Preserve the previous
+    // graph-model contract for callers that only load the legacy renderer.
+    const graphModel = network?.render ? null : buildGraphModel({
       currentFocus: map.focus,
       currentCapability: focusOverview?.path?.capability,
       focusOverview,
@@ -1040,7 +1043,9 @@
     });
     return `
       <div id="capability-relation-panel-summary" class="preview-tab-panel ${escape(panelClass)}" role="tabpanel" aria-labelledby="capability-relation-tab-label-summary">
-        ${components.LocalRelationNetworkGraph.render({ graphModel })}
+        ${network?.render
+          ? network.render({ map, focusOverview, technicalRows: matrices.technicalMappingRows })
+          : components.LocalRelationNetworkGraph.render({ graphModel })}
       </div>
     `;
   }

@@ -205,7 +205,7 @@
 }
 #app #maintenanceWorkspace #sourceList .technical-service-maintenance-table th {
   padding: 8px 12px; height: auto; color: #3e4e65; font-size: 12.5px; font-weight: 620;
-  background: linear-gradient(white, #edf2fa); border: 0; border-right: 1px solid #d5dfea;
+  background: var(--shell-table-head); border: 0; border-right: 1px solid #d5dfea;
   border-bottom: 1px solid #c7d5e4;
 }
 #app #maintenanceWorkspace #sourceList .technical-service-maintenance-table .maintenance-data-row td {
@@ -236,18 +236,9 @@
 #app #sourceList .technical-service-maintenance-table .standard-group-toggle em {
   font-size: 12px; line-height: 1.4; background: none; border: none; margin: 0; color: #50637c;
 }
-#app #maintenanceWorkspace .r3-service {
-  display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; height: auto; border: none;
-  box-shadow: none; padding: 0; background: none; font: inherit; text-align: left; gap: 3px;
-  color: #132333; cursor: pointer;
+#app #sourceDetail .source-entity-code {
+  font: 510 12px/1.38 var(--shell-mono); color: #526178; overflow-wrap: anywhere;
 }
-#app #maintenanceWorkspace .r3-service strong {
-  font: 625 13.5px/1.35 var(--r3font); overflow-wrap: anywhere; white-space: normal;
-}
-#app #maintenanceWorkspace .r3-service small, #app #sourceDetail .source-entity-code {
-  font: 510 12px/1.38 ui-monospace, SFMono-Regular, monospace; color: #526178; overflow-wrap: anywhere;
-}
-#app #maintenanceWorkspace :is(.r3-service:hover, .active .r3-service) strong { color: #0466b5; }
 #app #maintenanceWorkspace #sourceList .technical-service-maintenance-table .service-ownership-path {
   display: grid; gap: 2px; border: 0; box-shadow: none; padding: 0;
   background: none; min-height: 0;
@@ -310,14 +301,13 @@
 #app #sourceDetail .source-chip-row {
   display: flex; flex-wrap: wrap; background: none; gap: 6px; border: 0; padding: 0;
 }
-#app #sourceDetail .r3-refs .relation-chip {
+#app #sourceDetail .r3-refs .relation-chip:not(.technical-chip) {
   --sapd-table-cell-font-size: 13px; --sapd-weight-chip: 520;
   white-space: normal; max-width: 100%; overflow: visible; height: auto;
   min-height: 0; font: 520 13px/1.52 var(--r3font); border: 0; color: #244e7d; background: #e6f1fb;
   border-radius: 6px; padding: 4px 8px;
 }
 #app #sourceDetail .r3-refs[data-tone="focus"] .relation-chip { background: #edeefb; color: #46436f; }
-#app #sourceDetail .r3-refs[data-tone="modules"] .relation-chip { background: #e1f3ed; color: #20594e; }
 #app #sourceDetail .r3-refs[data-tone="systems"] .relation-chip { background: #edeefb; color: #46436f; }
 #app #sourceDetail .r3-refs[data-tone="products"] .relation-chip { background: #e1f3ed; color: #20594e; }
 #app #sourceDetail .relation-chip-text {
@@ -411,40 +401,11 @@
 #app .r3-focus-service {
   display: grid; grid-template-columns: minmax(68px, 21%) minmax(0, 1fr) 12px; align-items: center;
   font: inherit; gap: 10px; width: 100%; padding: 10px 11px; min-height: 42px; overflow-wrap: anywhere;
-  text-align: left; color: #1c324a; background: #f3f7fc; border-radius: 9px; border: 0;
-  box-shadow: none;
+  text-align: left; border-radius: 9px;
 }
-#app .r3-focus-service span { color: #49617c; font-weight: 500; }
-#app .r3-focus-service i { color: #24639f; font: 500 18px/1 system-ui; }
-#app button.r3-focus-service:hover { background: #dfedff; cursor: pointer; }
-/* The shared chip rules read these tokens, including when a service has an
-   explicit scope. Leave Issue highlights and keyboard focus to their owners. */
-#app #capabilityWorkspace .technical-mapping-section .relation-chip {
-  --sapd-table-cell-font-size: 13px;
-  --sapd-technical-chip-font-size: 13px;
-  --sapd-service-bg: #edf2f7;
-  --sapd-service-text: #344b60;
-  --sapd-module-bg: #edf2f7;
-  --sapd-module-text: #344b60;
-  --sapd-measure-bg: #edf2f7;
-  --sapd-measure-text: #344b60;
-  --sapd-structure-bg: #edf2f7;
-  --sapd-structure-text: #344b60;
-  border: none; box-shadow: none; border-radius: 7px;
-  background: #edf2f7; color: #344b60; padding: 5px 8px;
-}
-@supports (color: color-mix(in srgb, red, blue)) {
-  #app #capabilityWorkspace .technical-mapping-section button.service-chip[data-service-scope] {
-    --sapd-service-bg: color-mix(in srgb, var(--sapd-service-scope-color) 12%, white);
-    --sapd-service-text: color-mix(in srgb, var(--sapd-service-scope-color) 65%, #0d1c30);
-  }
-}
-#app #capabilityWorkspace .technical-mapping-section button.service-chip:hover {
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-#app #capabilityWorkspace .technical-mapping-section .relation-chip-text {
-  background: none; color: inherit; box-shadow: none;
-}
+#app .r3-focus-service span { color: inherit; font-weight: 500; }
+#app .r3-focus-service i { color: inherit; font: 500 18px/1 system-ui; }
+#app button.r3-focus-service { cursor: pointer; }
 #app #capabilityWorkspace .technical-mapping-section .matrix-section-head p {
   font-size: 13px; line-height: 1.5; color: #314764;
 }

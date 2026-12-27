@@ -9,7 +9,7 @@ globalThis.window = { addEventListener() {} };
 globalThis.document = { addEventListener() {} };
 for (const file of [
   "viewModels", "components/AppShell", "components/RuntimeState", "components/EnvironmentTree",
-  "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
+  "components/CapabilityNetworkLayout", "components/EnvironmentLocalRelationMap", "components/StandardFrameworkTable",
   "components/FocusManagementMapping", "components/FocusScopeServiceMatrix", "components/CapabilityLocalRelationMap",
   "components/TechnicalServiceMaintenanceTable", "components/MaintenanceDetailPanel", "components/SystemSettings",
 ]) require("../frontend/capability-browser/" + file + ".js");
@@ -416,4 +416,40 @@ test("入口资源应唯一、带版本且顺序正确，不依赖某次构建�
     client + app.replace("app.js", "app.js.old"), client + app.replace("next-2", ""),
     client + app.replace("next-2", "1&v=2"), client + app.replace("?v=next-2", ""),
   ]) assert.equal(hasSearchEntryScripts(invalid), false);
+});
+
+test("a shared module survives capability graph drag, detour and restore at different widths", () => {
+  const layout = c.CapabilityNetworkLayout;
+  for (const width of [650, 1050]) {
+    const node = (kind, key, tw) => ({ kind, key, tw, w: tw, th: 35, r: kind === "focus" ? 25 : 16 });
+    const focus = node("focus", "F", 94);
+    const a = node("service", "S1", 114);
+    const b = node("service", "S2", 132);
+    const shared = node("module", "M1", 126);
+    const standard = node("standard", "N", 100);
+    const nodes = [focus, a, b, shared, standard];
+    const edges = [[focus,a], [focus,b], [a,shared], [b,shared], [focus,standard]].map(([a,b]) => ({ a, b }));
+    const { w, h } = layout.plan(nodes, edges, focus, width, 480);
+    const verify = () => {
+      for (const n of nodes) assert.ok(layout.vacant(n, nodes, w, h, n), n.key);
+      for (const edge of edges) {
+        assert.ok(edge.path.length >= 2);
+        for (const segment of layout.fragments(edge)) {
+          for (const n of nodes) {
+            if (n === edge.a || n === edge.b) continue;
+            assert.ok(!layout.pierces(segment.a, segment.b, n.box), n.key);
+          }
+        }
+      }
+    };
+    verify();
+    assert.equal(layout.cut(edges).pairs, 0);
+    const before = layout.save(nodes, edges);
+    const initial = JSON.stringify(before);
+    assert.ok(layout.moveClear(a, { x: shared.x, y: shared.y }, nodes, edges, w, h, Infinity, true));
+    verify();
+    assert.ok(layout.len(a, shared) > a.r + shared.r);
+    layout.load(nodes, edges, before);
+    assert.equal(JSON.stringify(layout.save(nodes, edges)), initial);
+  }
 });

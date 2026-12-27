@@ -20,6 +20,11 @@ class JobService:
     def _manifest(self, db, job):
         parent = (self.store.load(db, job["parent_job_id"], job["owner"])
                   if job["parent_job_id"] else None)
+        if parent and (parent["state"] != "pending_review"
+                       or digest(parent["result"]) != parent["result_sha256"]
+                       or digest(parent["manifest"]) != parent["manifest_sha256"]
+                       or not self._dispatch_matches(db, parent)):
+            raise JobError("PARENT_CHANGED", 409)
         return manifest(job, self.profiles[job["target_profile_id"]], self.evidence, parent)
 
     def _check(self, db, job):
@@ -47,6 +52,24 @@ class JobService:
     def get(self, owner, job_id, after=0):
         with self.store.transaction() as db:
             return self._view(db, self.store.load(db, job_id, owner), after)
+
+    def recent(self, owner, before=None):
+        """Recover the caller's own task handles without returning evidence, prompts or results."""
+        with self.store.transaction() as db:
+            cutoff = None
+            if before:
+                anchor = db.execute("SELECT rowid FROM jobs WHERE owner=? AND id=?",
+                                    (owner, before)).fetchone()
+                if not anchor:
+                    raise JobError("NOT_FOUND", 404)
+                cutoff = anchor[0]
+            rows = db.execute(
+                "SELECT id AS job_id, state, revision, target AS target_profile_id, "
+                "json_extract(doc, '$.operation') AS operation FROM jobs "
+                "WHERE owner=? AND (? IS NULL OR rowid < ?) ORDER BY rowid DESC LIMIT 26",
+                (owner, cutoff, cutoff)).fetchall()
+            return {"items": [dict(row) for row in rows[:25]],
+                    "next_before": rows[24]["job_id"] if len(rows) > 25 else None}
 
     def change(self, owner, action, job_id, data):
         validate_request(action, data)
@@ -97,8 +120,13 @@ class JobService:
                     status = 202
                 elif action == "input":
                     self._check(db, job)
+                    if not self._dispatch_matches(db, job):
+                        raise JobError("DISPATCH_CONFLICT", 409)
                     pending = job["pending"]
-                    if any(pending[k] != data[k] for k in ("attempt_id", "pending_id", "pending_digest")):
+                    proof = {k: v for k, v in pending.items() if k != "pending_digest"}
+                    expected = digest([job_id, job["revision"] - 1, proof, job["expires_at"]])
+                    if (pending["attempt_id"] != job["attempt_id"] or pending["pending_digest"] != expected
+                            or any(pending[k] != data[k] for k in ("attempt_id", "pending_id", "pending_digest"))):
                         raise JobError("STALE_INPUT", 409)
                     chosen = {k: v for k, v in data.items()
                               if k in ("choice", "option_id", "input_id", "host_receipt_id")}
@@ -114,6 +142,12 @@ class JobService:
                     accepted = data["decision"] == "accept_draft"
                     if accepted:
                         self._check(db, job)
+                        if not self._dispatch_matches(db, job):
+                            raise JobError("DISPATCH_CONFLICT", 409)
+                        try:
+                            check_result(job, job["result"])
+                        except ProtocolViolation as exc:
+                            raise JobError("RESULT_CHANGED", 409) from exc
                     self.store.transition(db, job, "accepted_draft" if accepted else "rejected",
                                           "HUMAN_ACCEPTED_DRAFT" if accepted else "HUMAN_REJECTED")
                     status = 200
@@ -171,6 +205,7 @@ class JobService:
         recovering = (allow_recovery and job["state"] == "unknown"
                       and attempt.get("_reconcile_revision") == job["revision"])
         if (job["epoch"] != attempt["epoch"] or job["attempt_id"] != attempt["attempt_id"]
+                or ("_reconcile_revision" in attempt and not recovering)
                 or (not recovering and job["state"] not in IN_FLIGHT)):
             raise JobError("STALE_ATTEMPT", 409)
         return job
@@ -188,6 +223,22 @@ class JobService:
                 raise ProtocolViolation()
             self._check(db, job)
             return job["remote"]
+
+    def reattach(self, ticket, remote, *, needs_input):
+        """Resume observation of an existing task after the original peer confirmed its identity."""
+        with self.store.transaction() as db:
+            job = self._active(db, ticket, allow_recovery=True)
+            if (job["state"] != "unknown" or job["target_profile_id"] != A2A
+                    or not remote or job["remote"] != remote or not self._dispatch_matches(db, job)):
+                raise ProtocolViolation()
+            if job["cancelled_by_user"] or (needs_input and job.get("supplement_id")):
+                return None
+            self._check(db, job)
+            # No earlier reply authorizes a second send. Only an input request
+            # bound to a newly created pending_id can continue this task.
+            job.update(answer=None, pending=None)
+            self.store.transition(db, job, "running", "PEER_REATTACHED")
+            return job
 
     def authorized(self, attempt):
         with self.store.transaction() as db:

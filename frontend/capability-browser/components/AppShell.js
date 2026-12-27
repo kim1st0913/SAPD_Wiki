@@ -362,10 +362,26 @@
     return allNavItems().find((item) => components.utils.list(item.children).some((child) => child.route === manifestRoute)) || null;
   }
 
-  function backRouteFor(route) {
-    const normalized = normalizeRoute(route);
-    if (normalized.startsWith("/workbench/maturity/")) return "/workbench/maturity";
-    return normalized === "/" ? "" : "/";
+  // The bar survives page-header replacements. Keep a focused button in place
+  // when an asynchronous refresh has not changed its destination.
+  const returnMarkup = new WeakMap();
+  function setShellReturn(context) {
+    const holder = document.getElementById("shellReturn");
+    if (!holder) return;
+    const history = document.getElementById("shellHistoryBack");
+    const route = context?.route;
+    const action = context?.focus ? "data-return-to-focus" : `data-app-route="${escapeHtml(route)}"`;
+    const title = escapeHtml(context?.title);
+    const classes = context?.maturity ? "shell-back-button maturity-v39-shell-back" : "shell-back-button";
+    const markup = context
+      ? `<button class="${classes}" type="button" ${action} aria-label="${title}" title="${title}">${icon("left", 14)}<span>${escapeHtml(context.label)}</span></button>`
+      : "";
+    if (returnMarkup.get(holder) !== markup) {
+      holder.innerHTML = markup;
+      returnMarkup.set(holder, markup);
+    }
+    holder.hidden = !context;
+    if (history) history.hidden = Boolean(context);
   }
 
   function getRouteTarget(route) {
@@ -472,6 +488,7 @@
         <img src="./assets/sapd-app.png" alt="" width="32" height="32" /><b>SAPD Wiki</b>
       </button>
       <button class="shell-tool" id="shellHistoryBack" type="button" aria-label="返回上一页" title="返回上一页">${icon("left", 17)}</button>
+      <div class="shell-return" id="shellReturn" hidden></div>
       ${renderGlobalSearch()}
       <span id="appLiveStatus" class="sapd-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
       <div id="localModeStatus" class="topbar-status" aria-label="本地运行状态"></div>
@@ -824,14 +841,11 @@
     const isPlaceholderPage = target.placeholder || target.view === "placeholder";
     const isWorkbenchIssuePage = activeRoute === "/workbench/annotations";
     const isMaturityPage = activeRoute === "/workbench/maturity" || activeRoute.startsWith("/workbench/maturity/");
-    const backRoute = backRouteFor(activeRoute);
     const typeLabel = activeRoute === "/search" ? TYPE_LABELS["search-page"] : TYPE_LABELS[item.type] || item.type;
     return `
       <section class="app-page-header" id="appPageHeader" data-shell-title-owner="true" data-full-route="${escapeHtml(activeRoute)}" data-shell-route="${escapeHtml(manifestRoute)}" aria-labelledby="appPageTitle">
         <div class="page-header-copy">
-          <div class="shell-return" id="shellReturn" hidden></div>
           <div class="page-title-row">
-            ${isMaturityPage && activeRoute !== "/workbench/maturity" ? `<button class="shell-back-button maturity-v1-back maturity-v39-shell-back" type="button" data-app-route="${escapeHtml(backRoute)}" aria-label="返回项目列表" title="返回项目列表">‹</button>` : ""}
             <h1 id="appPageTitle">${escapeHtml(pageTitle)}</h1>
             ${isWorkbenchIssuePage ? '<span id="workbenchIssueHeaderStats" class="workbench-review-stats is-compact page-title-issue-stats" aria-label="Issue 状态筛选"></span>' : ""}
             ${isSourceTablePage ? '<span id="pageHeaderCount" class="page-title-summary" hidden></span>' : ""}
@@ -1011,10 +1025,72 @@
     ready.then(() => locate(), stop);
   }
 
+  // Only the history entry that launched this search or capability link can
+  // recover the inspector. Keep object IDs and view data out of the URL/history.
+  const maintenanceSources = new Map();
+  let maintenanceVisit = 0;
+  function rememberMaintenanceSource(state, destination, captureScroll, dashboard) {
+    const section = state.activeMaintenancePage;
+    const standard = section === "standards";
+    if (!window.history?.replaceState || state.activeView !== "maintenance" || section === "capability-directory"
+      || (standard && (!state.activeStandardFramework || !state.activeStandardTableId))
+      || (!standard && MAINTENANCE_ROUTES[section] !== state.activeRoute)) return;
+    const detail = state.maintenanceDetail;
+    const open = detail?.id && detail.id === state.selectedMaintenanceId && detail.route === state.activeRoute;
+    const depth = window.history?.state?.sapdDepth || 0;
+    const token = ++maintenanceVisit;
+    window.history.replaceState({ ...window.history.state, sapdMaintenanceVisit: token }, "");
+    for (const key of maintenanceSources.keys()) if (key >= depth) maintenanceSources.delete(key);
+    maintenanceSources.set(depth, {
+      token, destination, route: state.activeRoute, section, referenceTab: state.activeReferenceTab,
+      framework: standard ? state.activeStandardFramework : null, table: standard ? state.activeStandardTableId : null,
+      selected: state.selectedMaintenanceId, search: state.search, scroll: captureScroll(true),
+      serviceOrigin: section === "services" ? dashboard.serviceOrigin : null,
+      catalogueOrigin: dashboard.catalogueOrigin, returnQuery: dashboard.returnQuery,
+      detailId: open ? detail.id : null, trigger: open ? detail.trigger : null,
+      detailTop: open ? document.getElementById("sourceDetail")?.scrollTop : 0,
+    });
+  }
+
+  function takeMaintenanceSource(target, fromRoute) {
+    const depth = window.history?.state?.sapdDepth || 0;
+    const origin = maintenanceSources.get(depth);
+    if (!origin || origin.token !== window.history?.state?.sapdMaintenanceVisit
+      || origin.destination !== fromRoute || origin.route !== target.route
+      || target.view !== "maintenance" || target.targetMissing
+      || origin.framework !== (target.standardFramework || null)
+      || (origin.section !== target.maintenancePage && MAINTENANCE_ROUTES[origin.section] !== target.route)) return null;
+    maintenanceSources.delete(depth);
+    return origin;
+  }
+
+  function restoreMaintenanceSource(origin, detail) {
+    restoreMaintenanceScrollPosition(origin.scroll);
+    if (!origin.detailId || detail?.id !== origin.detailId || detail.route !== origin.route) return;
+    const pane = document.getElementById("sourceDetail");
+    if (pane) pane.scrollTop = origin.detailTop || 0;
+    document.getElementById("sourceDetailPane")?.querySelector("[data-shell-auxiliary-dismiss]")?.focus({ preventScroll: true });
+  }
+
+  function returnToPreviousRoute(route) {
+    if (!(window.history?.state?.sapdDepth > 0) || window.history.state.sapdPreviousRoute !== route) return false;
+    window.history.back();
+    return true;
+  }
+
+  function maintenanceScrollOwner(sourceList) {
+    const tabs = sourceList?.querySelector(".standard-framework-tab-panels");
+    // An empty or still-loading active panel must never use a hidden sibling.
+    const panel = tabs ? tabs.querySelector(".standard-framework-tab-panel.active:not([hidden])") : sourceList;
+    return panel?.querySelector(".maintenance-table-scroll") || null;
+  }
+
   function restoreMaintenanceScrollPosition(snapshot) {
     if (!snapshot) return;
     const sourceList = document.getElementById("sourceList");
-    const table = sourceList?.querySelector(".maintenance-table-scroll");
+    const table = maintenanceScrollOwner(sourceList);
+    const panel = table?.closest?.(".standard-framework-tab-panel");
+    if (snapshot.panelId !== panel?.dataset.tabPanel || snapshot.frameworkId !== panel?.dataset.frameworkId) return;
     if (table && components.utils.list(snapshot.expandedGroupIds).length) {
       const groupRows = Array.from(table.querySelectorAll(".standard-group-row[data-standard-group]"));
       const descendants = Array.from(table.querySelectorAll("[data-standard-parent]"));
@@ -1032,8 +1108,7 @@
       }
     }
     window.requestAnimationFrame(() => {
-      const sourceList = document.getElementById("sourceList");
-      const table = sourceList?.querySelector(".maintenance-table-scroll");
+      if (sourceList !== document.getElementById("sourceList") || table !== maintenanceScrollOwner(sourceList)) return;
       if (sourceList) sourceList.scrollTop = Math.min(snapshot.sourceTop, Math.max(0, sourceList.scrollHeight - sourceList.clientHeight));
       if (table) {
         table.scrollTop = Math.min(snapshot.tableTop, Math.max(0, table.scrollHeight - table.clientHeight));
@@ -1130,7 +1205,7 @@
     if (routeChanged) syncLicenseStatusBadge();
     const manifestRoute = manifestRouteFor(activeRoute);
     document.querySelectorAll("[data-app-route]").forEach((element) => {
-      const active = element.dataset.appRoute === manifestRoute;
+      const active = element.dataset.appRoute === manifestRoute && !element.closest?.("#shellReturn");
       element.classList.toggle("active", active);
       element.setAttribute("aria-current", active ? "page" : "false");
     });
@@ -1354,9 +1429,15 @@
     mountApplicationShell,
     updateApplicationShell,
     updateDirectoryBackLink,
+    setShellReturn,
     setAuxiliaryLayerState,
     serviceAnnotationAnchor,
     watchSearchNavigation,
+    rememberMaintenanceSource,
+    takeMaintenanceSource,
+    restoreMaintenanceSource,
+    returnToPreviousRoute,
+    maintenanceScrollOwner,
     restoreMaintenanceScrollPosition,
     restoreMaintenanceTrigger,
     captureCapabilityScroll,

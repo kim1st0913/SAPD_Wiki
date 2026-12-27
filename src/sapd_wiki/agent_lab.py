@@ -37,7 +37,7 @@ def _reply(handler: Any, status: int, payload: bytes, content_type: str) -> None
 def attach_isolated_lab(server: Any, session_token: str) -> Iterator[Any]:
     """Attach to one explicit test server; own its temporary job store and processes."""
     address, port = server.server_address[:2]
-    if address != "127.0.0.1" or not port or port == 5173 or not session_token:
+    if address != "127.0.0.1" or not port or port in (5173, 28774, 28775, 28776) or not session_token:
         raise ValueError("Agent lab requires an isolated IPv4 loopback listener and session")
     if getattr(server, "sapd_agent_lab", None) is not None:
         raise RuntimeError("Agent lab already attached")
@@ -55,6 +55,8 @@ def attach_isolated_lab(server: Any, session_token: str) -> Iterator[Any]:
                 return False
             if handler.headers.get_all("Host") != [host]:
                 _reply(handler, 403, b"invalid host", "text/plain")
+            elif handler.headers.get_all("Origin", []) not in ([], ["http://" + host]):
+                _reply(handler, 403, b"invalid origin", "text/plain")
             elif path == "/agent-lab/sample.json":
                 tokens = handler.headers.get_all("X-SAPD-Session-Token", [])
                 if len(tokens) != 1 or not secrets.compare_digest(tokens[0].encode(), session_token.encode()):

@@ -1779,6 +1779,8 @@ function clickMaturity(harness, action, format = "") {
 
 {
   const harness = maturityHarness();
+  let requestSequence = 0;
+  harness.window.crypto.randomUUID = () => "save-" + (++requestSequence);
   const detail = editableAssessment("isolated-save-retry");
   Object.assign(detail.project, { revision: 4, binding: "frozen" });
   detail.scoreEntries = [{ scoreItemId: "point", elements: {}, targetElements: {} }];
@@ -1821,9 +1823,10 @@ function clickMaturity(harness, action, format = "") {
   assert.match(footer(), /正在保存，尚未确认/);
   await assert.rejects(harness.flushWrites(detail), /另一处修改/);
   assert.equal(requests.length, 2, "one retry click must submit exactly one request");
-  assert.equal(requests[1].scoreEntries[0].note, "第三笔");
-  assert.equal(requests[1].scoreEntries[0].dimensionNotes.organization, "现状说明");
-  assert.equal(requests[1].scoreEntries[0].targetDimensionNotes.organization, "目标说明");
+  assert.deepEqual(requests[1], requests[0], "an ambiguous write must recover its original receipt before advancing");
+  assert.equal(detail.scoreEntries[0].note, "第三笔");
+  assert.equal(detail.scoreEntries[0].dimensionNotes.organization, "现状说明");
+  assert.equal(detail.scoreEntries[0].targetDimensionNotes.organization, "目标说明");
   assert.equal(detail.project.revision, 4);
   assert.match(harness.renderFeedback(), /另一处修改/);
   assert.match(harness.renderFeedback(), /retry-save/);
@@ -1831,7 +1834,10 @@ function clickMaturity(harness, action, format = "") {
   clickMaturity(harness, "retry-save");
   await harness.flushWrites(detail);
   assert.equal(requests[2].revision, 4);
+  assert.notEqual(requests[2].requestId, requests[1].requestId, "explicit rejection ends the prior attempt");
   assert.equal(requests[2].scoreEntries[0].note, "保留最新输入");
+  assert.equal(requests[2].scoreEntries[0].dimensionNotes.organization, "现状说明");
+  assert.equal(requests[2].scoreEntries[0].targetDimensionNotes.organization, "目标说明");
   assert.equal(detail.project.revision, 5);
   assert.equal(detail.localSaveState, "saved");
   assert.doesNotMatch(harness.renderFeedback(), /retry-save/);

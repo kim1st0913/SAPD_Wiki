@@ -102,6 +102,7 @@
       "SCF控制项描述": "control-description",
       "保障措施描述": "control-description",
       "描述": "control-description",
+      "等级编号": "control-code",
       "安全策略编号": "control-code",
       "安全控制项": "control-title",
       "SCF编号": "control-code",
@@ -138,8 +139,17 @@
       .slice(0, 48);
   }
 
+  // The compact view only changes visibility. Retain every physical column
+  // and its original ordinal for field-level Issue and favorite anchors.
+  const secondaryColumns = new Set([
+    "控制类型", "信息安全特性", "网络安全概念", "运营能力", "安全域",
+    "资产类型", "实施组", "安全功能", "安全级别", "保障措施系统",
+    "NIST CSF功能分组", "分类数量", "序号",
+  ]);
+
   function columnClass(column) {
-    return `standard-column standard-column-${columnSlug(column)}`;
+    const secondary = secondaryColumns.has(column) || column.startsWith("安全类型（");
+    return `standard-column standard-column-${columnSlug(column)}${secondary ? " standard-column-secondary" : ""}`;
   }
 
   function renderHeaderCell(activeFrameworkId, column) {
@@ -270,7 +280,30 @@
     `;
   }
 
+  // The identifier is printed in the prose itself for MLPS and CSF Core.
+  // Keep the exact original characters, including all delimiters, in the cell.
+  function renderClause(text, mlps) {
+    const prefix = text.match(mlps ? /^\s*\d+(?:\.\d+){2,}(?![\d.])/ : /^\s*[A-Z]{2,5}\.[A-Z]{2,6}-\d+(?!\d)/);
+    const body = text.slice(prefix?.[0].length || 0);
+    const markers = mlps ? Array.from(body.matchAll(/(?:^|[\s。；;：:])([a-z][)）])/gi)) : [];
+    if (!prefix && !markers.length) return utils.escapeHtml(text);
+    const start = (item) => item ? item.index + item[0].length - item[1].length : body.length;
+    const lead = utils.escapeHtml(body.slice(0, start(markers[0])));
+    const items = markers.map((item, index) => {
+      const content = body.slice(start(item) + item[1].length, start(markers[index + 1]));
+      return `<span class="standard-clause-item"><b class="r4-clause">${utils.escapeHtml(item[1])}</b><span>${utils.escapeHtml(content)}</span></span>`;
+    }).join("");
+    const label = prefix ? `<code class="standard-clause-number">${utils.escapeHtml(prefix[0])}</code>` : "";
+    return `<span class="standard-clause">${label}<span class="standard-clause-text"><span class="standard-clause-lead">${lead}</span>${items}</span></span>`;
+  }
+
   function renderCell(column, value, focusByCode = {}, context = {}) {
+    if (context.activeFrameworkId === "mlps-level-3" && column === "等保三级控制要求") {
+      return renderClause(cellValue(value), true);
+    }
+    if (context.activeFrameworkId === "nist-csf-2" && context.tableId === "csf-core" && column === "分类标识符说明") {
+      return renderClause(cellValue(value), false);
+    }
     if (context.activeFrameworkId === "workforce-reference-standards" && column === "关联安全职能") {
       const labels = cellValue(value)
         .split(/[、,，]/)
@@ -597,6 +630,7 @@
   }
 
   function render({ activeFrameworkId, activeTableId, rows, columns, tables, selectedId, selection, emptyState, focusByCode, search = "" }) {
+    detailTextCache.clear();
     const tableModels = utils.list(tables);
     const selectionFailed = ["target_missing", "ambiguous"].includes(selection?.status);
     const hasTabTables = activeFrameworkId === "nist-csf-2" || tableModels.length > 1 ||

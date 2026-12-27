@@ -7,6 +7,9 @@
   const processed = new WeakSet();
   const expansions = new Map();
   const keys = new WeakMap();
+  const fieldViews = new WeakMap();
+  const fullFieldTables = new Set();
+  let activeOutline = null;
   const searchBars = new WeakMap();
   const compact = matchMedia('(max-width: 1359px)');
   const splitInspector = matchMedia('(min-width: 1280px)');
@@ -45,9 +48,13 @@
     node.tabIndex = 0;
   }
 
+  function currentPanel(stack) {
+    return stack.matches('.standard-framework-tabbed') ? stack.querySelector('.standard-framework-tab-panel.active') : stack;
+  }
+
   function markLinks(stack) {
-    const panel = stack.querySelector('.standard-framework-tab-panel.active') || stack;
-    if (!panel.querySelector('.standard-focus-code')) return;
+    const panel = currentPanel(stack);
+    if (!panel?.querySelector('.standard-focus-code')) return;
     const categories = state.capability?.categories;
     if (!categories?.length) {
       // The standard package can arrive before the capability directory.
@@ -156,11 +163,8 @@
     const descriptions = all(table, 'td[data-column="任务描述"]');
     const limited = table.closest('.standard-framework-table-scroll')?.previousElementSibling?.matches('.standard-framework-render-limit');
     if (descriptions.length && !limited && descriptions.every(cell => !cell.dataset.copyText.trim())) {
-      table.classList.add('r4-no-desc');
+      for (const cell of table.querySelectorAll('[data-column="任务描述"]')) cell.classList.add('standard-column-secondary');
     }
-    const count = all(table, 'th[data-column]').filter(th => th.dataset.column !== '序号'
-      && !(table.classList.contains('r4-no-desc') && th.dataset.column === '任务描述')).length;
-    if (count) for (const cell of table.querySelectorAll('.standard-group-row td[colspan]')) cell.colSpan = count;
     for (const list of table.querySelectorAll('.workforce-function-chip-list')) {
       const value = list.closest('td').dataset.copyText;
       if (!value || list.querySelector('mark')) continue;
@@ -193,23 +197,149 @@
     }
   }
 
-  function clauses(table) {
-    for (const cell of table.querySelectorAll('td[data-column="等保三级控制要求"]')) {
-      for (const text of [...cell.childNodes]) {
-        if (text.nodeType !== Node.TEXT_NODE) continue;
-        const parts = text.data.replace(/^(\d+([.]\d+){2,})(?=[^\s.0-9])/,'$1　').split(/(?:(?<=^)|(?<=[\s。；;：:]))([a-z][)）])/i);
-        if (parts.length === 1){text.data=parts[0];continue;}
-        const output = document.createDocumentFragment();
-        parts.forEach((part, i) => {
-          if (!(i % 2)) return output.append(part);
-          const number = document.createElement('b');
-          number.className = 'r4-clause';
-          number.textContent = part;
-          if (parts[i - 1].trim() && !/\n\s*$/.test(parts[i - 1])) output.append(document.createElement('br'));
-          output.append(number);
-        });
-        text.replaceWith(output);
+  function fieldSwitch(table, tools, key, query) {
+    const columns = all(table, 'thead th[data-column]');
+    const primary = columns.filter(th => !th.classList.contains('standard-column-secondary'));
+    if (!primary.length || primary.length === columns.length) return;
+    const secondary = all(table, '.standard-column-secondary');
+    const headings = all(table, '.standard-group-row td[colspan]');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'standard-field-switch';
+    const apply = full => {
+      table.classList.toggle('standard-compact', !full);
+      for (const cell of secondary) cell.hidden = !full;
+      for (const cell of headings) cell.colSpan = full ? columns.length : primary.length;
+      toggle.textContent = full ? '精简显示' : '全部字段';
+      toggle.setAttribute('aria-pressed', String(full));
+      toggle.title = full ? '仅显示主要字段' : '显示' + columns.filter(th => !primary.includes(th)).map(th => th.textContent.trim()).join('、');
+    };
+    // Keep the same passage in view even when its preceding rows reflow.
+    toggle.addEventListener('click', () => {
+      const pane = table.closest('.standard-framework-table-scroll');
+      const top = pane.scrollTop + table.tHead.offsetHeight;
+      const row = all(table, 'tbody > tr:not([hidden])').find(row => row.offsetTop + row.offsetHeight > top);
+      const offset = row ? row.offsetTop - pane.scrollTop : 0;
+      const full = table.classList.contains('standard-compact');
+      apply(full);
+      if (!query) {
+        if (full) fullFieldTables.add(key);
+        else fullFieldTables.delete(key);
       }
+      if (row) pane.scrollTop = row.offsetTop - offset;
+      if (typeof scheduleAnnotationAnchorMarkers === 'function') scheduleAnnotationAnchorMarkers('standard-field-switch');
+    });
+    // A search may match a secondary field. Keep that hit readable without
+    // overwriting the user's preferred view of the unfiltered table.
+    apply(Boolean(query) || fullFieldTables.has(key));
+    fieldViews.set(table, apply);
+    tools.append(toggle);
+  }
+
+  function revealField(anchor) {
+    const cell = anchor?.closest?.('td.standard-column-secondary[hidden],th.standard-column-secondary[hidden]');
+    const table = cell?.closest('table.standard-framework-table');
+    if (table && isStandardView()) fieldViews.get(table)?.(true);
+  }
+
+  function closeOutline(restore = false) {
+    if (!activeOutline) return;
+    const { toggle, panel } = activeOutline;
+    activeOutline = null;
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    if (restore && toggle.isConnected) toggle.focus({ preventScroll: true });
+  }
+
+  function outsideOutline(event) {
+    if (activeOutline && !activeOutline.panel.contains(event.target) && !activeOutline.toggle.contains(event.target)) closeOutline();
+  }
+  document.addEventListener('pointerdown', outsideOutline, true);
+  document.addEventListener('focusin', outsideOutline, true);
+
+  function outline(table, groups, tools, toolbar) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'standard-outline-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.innerHTML = components.shellIcon?.('menu', 16) || '';
+    toggle.append('条款目录');
+    tools.prepend(toggle);
+
+    const panel = document.createElement('nav');
+    panel.className = 'standard-outline';
+    panel.id = 'standardOutline';
+    panel.setAttribute('aria-label', '条款目录');
+    panel.hidden = true;
+    toggle.setAttribute('aria-controls', panel.id);
+    toolbar.append(panel);
+    // Include collapsed descendants in the directory, but only groups actually
+    // present in this filtered, possibly capped table. No inferred chapters.
+    function populate() {
+      const fragment = document.createDocumentFragment();
+      for (const group of groups) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = group.classList.contains('depth-0') ? 'standard-outline-major' : 'standard-outline-minor';
+        item.textContent = group.querySelector('.standard-group-main strong').textContent;
+        const count = document.createElement('span');
+        count.textContent = group.querySelector('em').textContent;
+        item.append(count);
+        item.addEventListener('click', () => {
+          closeOutline();
+          const expanded = new Set(groups.filter(row => row.classList.contains('expanded')).map(row => row.dataset.standardGroup));
+          for (const id of [...lineage(group), group.dataset.standardGroup]) expanded.add(id);
+          updateGroups(table, expanded);
+          remember(table);
+          const pane = table.closest('.standard-framework-table-scroll');
+          pane.scrollLeft = 0;
+          group.querySelector('.standard-group-toggle').focus({ preventScroll: true });
+          group.scrollIntoView({ block: 'start', inline: 'nearest' });
+        });
+        fragment.append(item);
+      }
+      panel.append(fragment);
+    }
+    toggle.addEventListener('click', () => {
+      if (!panel.hidden) return closeOutline(true);
+      if (!panel.childElementCount) populate();
+      activeOutline = { panel, toggle };
+      panel.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      panel.firstElementChild.focus();
+    });
+    toolbar.addEventListener('keydown', event => {
+      if (panel.hidden || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeOutline(true);
+      } else if (panel.contains(event.target) && ['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+        event.preventDefault();
+        const next = { ArrowUp: event.target.previousElementSibling, ArrowDown: event.target.nextElementSibling,
+          Home: panel.firstElementChild, End: panel.lastElementChild }[event.key];
+        next?.focus();
+      }
+    });
+  }
+
+  function moveReadingFocus(event) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    if (!event.target.matches('tr.r4-click,.standard-group-toggle')) return;
+    const row = event.target.closest('tr');
+    const first = event.key === 'Home', last = event.key === 'End';
+    const step = last || event.key === 'ArrowUp' ? 'previousElementSibling' : 'nextElementSibling';
+    let next = first ? row.parentNode.firstElementChild : last ? row.parentNode.lastElementChild : row[step];
+    event.preventDefault();
+    while (next) {
+      const target = !next.hidden && (next.matches('tr.r4-click') ? next : next.querySelector('.standard-group-toggle'));
+      if (target) {
+        target.focus({ preventScroll: true });
+        next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return;
+      }
+      next = next[step];
     }
   }
 
@@ -259,8 +389,8 @@
     const leading = toolbar?.querySelector('.source-local-toolbar-leading');
     if (!leading) return;
     processed.add(stack);
-    const panel = stack.querySelector('.standard-framework-tab-panel.active') || stack;
-    const table = panel.querySelector('.standard-framework-table');
+    const panel = currentPanel(stack);
+    const table = panel?.querySelector('.standard-framework-table');
     const tabs = stack.querySelector('.standard-framework-tabs');
     toolbar.classList.add('r4-ref-bar');
     const tools = document.createElement('div');
@@ -302,11 +432,12 @@
       }
     }
     if (table.matches('.workforce-reference-table')) workforce(table);
-    clauses(table);
-    const groups = all(table, '[data-standard-group]');
-    if (!groups.length) return;
     const query = list.querySelector('#sourceSearchInput')?.value.trim();
     const key = [state.activeStandardFramework, panel.dataset.tabPanel || state.activeStandardTableId].join(':');
+    table.addEventListener('keydown', moveReadingFocus);
+    const groups = all(table, '[data-standard-group]');
+    if (!groups.length) return fieldSwitch(table, tools, key, query);
+    outline(table, groups, tools, toolbar);
     if (!query) {
       keys.set(table, key);
       const selected = table.querySelector('tr.active[data-standard-lineage]');
@@ -332,6 +463,7 @@
       buttons.append(button);
     }
     tools.append(buttons);
+    fieldSwitch(table, tools, key, query);
   }
 
   function lifecycle() {
@@ -357,6 +489,7 @@
   // the page header. Do not observe or re-render unrelated application DOM.
   function refresh() {
     lifecycle();
+    if (activeOutline && (!activeOutline.panel.isConnected || !isStandardView())) closeOutline();
     if (!isStandardView()) return;
     const stack = app.querySelector('#sourceList .standard-framework-stack');
     if (!stack) return;
@@ -367,7 +500,13 @@
 
   compact.addEventListener('change', lifecycle);
   splitInspector.addEventListener('change', () => {
-    if (isStandardView()) inspectMlpsClause();
+    if (isStandardView()) {
+      if (!splitInspector.matches && state.maintenanceDetail && activeOutline) {
+        closeOutline();
+        app.querySelector('#sourceDetailPane [data-shell-auxiliary-dismiss]')?.focus({ preventScroll: true });
+      }
+      inspectMlpsClause();
+    }
   });
-  components.ReferenceTables = { refresh };
+  components.ReferenceTables = { refresh, revealField };
 })();

@@ -73,7 +73,7 @@
 
   function lifecycleTargetAttrs(row, kind = "dev") {
     const id = String(row?.id || "").trim();
-    const code = String(row?.code || row?.order || id).trim();
+    const code = String(row?.code || (row?.order ?? id)).trim();
     const title = [code, titleOf(row, "")].filter(Boolean).join(" ").trim();
     const stableKey = code || id;
     if (!stableKey) return "";
@@ -92,7 +92,7 @@
   }
 
   function highlightText(value) {
-    const raw = String(value || "");
+    const raw = String(value ?? "");
     const query = String(activeHighlightQuery || "").trim();
     if (!query) return escapeHtml(raw);
     const lowerRaw = raw.toLowerCase();
@@ -161,9 +161,15 @@
     return /安全|威胁建模/.test(String(title || ""));
   }
 
-  function chipItems(value) {
-    if (!Array.isArray(value)) return splitLines(value).map((line) => ({ label: line, kind: "" })).filter((item) => isBusinessText(item.label));
-    return value
+  function chipItems(value, tone = "") {
+    const textItem = (label) => {
+      if (tone !== "security") return { label, kind: "" };
+      // Only a complete service code before the name can carry scope in a text cell.
+      // The label is kept intact for display, search, copying and Issue anchors.
+      const leadingServiceCode = label.match(/^(I-[A-Z]{2}&T-[A-Z]{2}\.[A-Z]{2}-\d{2})(?=\s+\S)/)?.[1] || "";
+      return { label, kind: "", leadingServiceCode };
+    };
+    return (Array.isArray(value) ? value : [value])
       .flatMap((item) => {
         if (item && typeof item === "object") {
           return {
@@ -172,13 +178,13 @@
             kind: item.objectKind || item.object_kind || "",
           };
         }
-        return splitLines(item).map((line) => ({ label: line, kind: "" }));
+        return splitLines(item).map(textItem);
       })
       .filter((item) => isBusinessText(item.label));
   }
 
   function inlineChips(value, tone = "") {
-    const items = chipItems(value);
+    const items = chipItems(value, tone);
     if (!items.length) return `<span class="empty-inline">${EMPTY_VALUE}</span>`;
     return `
       <div class="lifecycle-inline-chips ${escapeHtml(tone)}">
@@ -235,7 +241,7 @@
     if (!normalizedTargetRef) return "";
     const attrs = [`data-lifecycle-target-ref="${escapeHtml(normalizedTargetRef)}"`];
     Object.entries(extra || {}).forEach(([key, value]) => {
-      const normalizedValue = String(value || "").trim();
+      const normalizedValue = String(value ?? "").trim();
       if (!normalizedValue) return;
       attrs.push(`${key}="${escapeHtml(normalizedValue)}"`);
     });
@@ -248,18 +254,23 @@
     const title = isBusinessText(item.title) ? item.title : "";
     if (!code && !title) return "";
     const searchTargetRef = String(item.searchTargetRef || item.targetRef || "").trim();
-    if (display.relationChip && !activeHighlightQuery && !searchTargetRef) {
+    const plainService = typeof item.leadingServiceCode === "string";
+    if (display.relationChip && !activeHighlightQuery && !searchTargetRef && !plainService) {
       return display.relationChip(utils, { ...item, code, title, objectKind }, { kind: objectKind, showKind: true, preferCodeTitle: true });
     }
     const kindClass = objectKind.includes("措施") ? "measure-chip" : objectKind.includes("模块") ? "module-chip" : objectKind.includes("服务") ? "service-chip" : "";
     const visibleText = [code, title].filter(Boolean).join(" ");
     const isService = objectKind.includes("服务");
+    const scopeItem = plainService ? { code: item.leadingServiceCode } : { ...item, code, title };
     const annotationText = [isService ? "" : objectKind, visibleText].filter(Boolean).join(" | ");
-    return `<span class="relation-chip technical-chip ${kindClass}"${annotationValueAttrs(annotationText)}${serviceScopeAttrs({ ...item, code, title }, objectKind)}${lifecycleSearchTargetAttrs(searchTargetRef, {
+    // Search and policy anchors identify an occurrence. Keep them on the outer chip.
+    const content = (!activeHighlightQuery && display.technicalChipContent?.(utils, item, { kind: objectKind, value: visibleText }))
+      || `${objectKind && !isService ? `<em>${escapeHtml(objectKind)}</em>` : ""}<span class="relation-chip-text">${highlightText(visibleText)}</span>`;
+    return `<span class="relation-chip technical-chip ${kindClass}"${annotationValueAttrs(annotationText)}${serviceScopeAttrs(scopeItem, objectKind)}${lifecycleSearchTargetAttrs(searchTargetRef, {
       "data-lifecycle-relation-type": item.relationType,
       "data-lifecycle-policy-row-id": item.policyRowId,
       "data-lifecycle-object-id": item.objectId || item.id || item.code || item.title,
-    })}>${objectKind && !isService ? `<em>${escapeHtml(objectKind)}</em>` : ""}<span class="relation-chip-text">${highlightText(visibleText)}</span></span>`;
+    })}>${content}</span>`;
   }
 
   function dataPolicyRowTargetRef(stageId, row) {
@@ -308,10 +319,10 @@
             (scene) => `
               <div class="data-scenario-item">
                 <div class="data-scenario-title"${annotationValueAttrs([scene.code, scene.title].filter(isBusinessText).join(" "))}>
-                  ${isBusinessText(scene.code) ? `<code>${escapeHtml(scene.code)}</code>` : ""}
-                  <strong>${escapeHtml(displayValue(scene.title))}</strong>
+                  ${isBusinessText(scene.code) ? `<code>${highlightText(scene.code)}</code>` : ""}
+                  <strong>${highlightText(displayValue(scene.title))}</strong>
                 </div>
-                ${isBusinessText(scene.description) ? `<p${annotationValueAttrs(scene.description)}>${escapeHtml(scene.description)}</p>` : ""}
+                ${isBusinessText(scene.description) ? `<p${annotationValueAttrs(scene.description)}>${highlightText(scene.description)}</p>` : ""}
               </div>
             `,
           )
@@ -329,18 +340,23 @@
     return lines.length ? "" : " lifecycle-empty-value-cell";
   }
 
-  function sourceNote(value, label = "参考来源") {
+  function sourceNote(value, { compact = false } = {}) {
     const lines = splitLines(value).filter(window.sapdViewModels?.isBusinessReference || isBusinessText);
     if (!lines.length) return "";
     const referenceText = lines.join("； ");
-    return `
-      <div class="source-reference-note lifecycle-activity-source-note">
-        <span class="source-reference-label activity-source-label">${escapeHtml(label)}</span>
-        <div class="source-reference-value activity-source-values">
-          <span${annotationValueAttrs(referenceText)}>${escapeHtml(referenceText)}</span>
-        </div>
-      </div>
-    `;
+    const body = `<div class="source-reference-value activity-source-values">
+      <span${annotationValueAttrs(referenceText)}>${highlightText(referenceText)}</span>
+    </div>`;
+    if (compact) {
+      const query = String(activeHighlightQuery ?? "").trim().toLowerCase();
+      const revealReference = query && referenceText.toLowerCase().includes(query);
+      return `<details class="source-reference-note lifecycle-policy-reference"${revealReference ? " open" : ""}>
+        <summary>参考来源</summary>${body}
+      </details>`;
+    }
+    return `<div class="source-reference-note lifecycle-activity-source-note">
+      <span class="source-reference-label activity-source-label">参考来源</span>${body}
+    </div>`;
   }
 
   function mainActivityCell(row) {
@@ -371,15 +387,15 @@
     const titleText = [scene.code, scene.title].filter(isBusinessText).join(" ");
     return `
       <div class="data-scenario-title-cell"${annotationValueAttrs(titleText)}>
-        ${isBusinessText(scene.code) ? `<code>${escapeHtml(scene.code)}</code>` : ""}
-        <strong>${escapeHtml(displayValue(scene.title))}</strong>
+        ${isBusinessText(scene.code) ? `<code>${highlightText(scene.code)}</code>` : ""}
+        <strong>${highlightText(displayValue(scene.title))}</strong>
       </div>
     `;
   }
 
   function renderDataScenarioDefinitionCell(scene) {
     if (!isBusinessText(scene?.description)) return `<span class="empty-inline">${EMPTY_VALUE}</span>`;
-    return `<div class="data-scenario-definition"${annotationValueAttrs(scene.description)}>${escapeHtml(scene.description)}</div>`;
+    return `<div class="data-scenario-definition"${annotationValueAttrs(scene.description)}>${highlightText(scene.description)}</div>`;
   }
 
   function renderDataProcessProfileRows(row, selectedStageId) {
@@ -399,23 +415,25 @@
       .join("");
   }
 
-  function renderDataTechnicalSummary(row) {
+  // These lists belong to the stage. One row avoids implying any scene-to-service pairing.
+  function renderDataTechnicalSummary(row, scenes = []) {
     if (!row) return "";
     return `
       <div class="relationship-matrix-scroll semantic-scroll data-lifecycle-technical-scroll" data-lifecycle-kind="data" data-lifecycle-id="${escapeHtml(row.stageId || "")}">
-        <table class="semantic-mapping-table data-lifecycle-technical-table">
+        <table class="semantic-mapping-table data-lifecycle-technical-table" aria-label="当前数据过程的${scenes.length ? "场景、" : ""}安全技术服务及模块与措施">
           <colgroup>
-            <col style="width: 62%" />
-            <col style="width: 38%" />
+            ${scenes.length ? '<col style="width:26%"><col style="width:43%"><col style="width:31%">' : '<col style="width:62%"><col style="width:38%">'}
           </colgroup>
           <thead>
             <tr>
-              <th>${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
-              <th>${utils.escapeHtml(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
+              ${scenes.length ? '<th scope="col" data-field="scenes">数据处理场景</th>' : ""}
+              <th scope="col" data-field="technicalServices">${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
+              <th scope="col" data-field="technologyModules">${utils.escapeHtml(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
+              ${scenes.length ? `<td><div class="r3-scenes" role="list">${scenes.map(scene => `<div role="listitem">${renderDataScenarioTitleCell(scene)}</div>`).join("")}</div></td>` : ""}
               <td>${semanticObjectChips(row.technicalServices, "security")}</td>
               <td>${semanticObjectChips(row.technologyModules, "module")}</td>
             </tr>
@@ -430,9 +448,9 @@
     const isNotApplicable = policy.status === "not_applicable" || policy.text === "不涉及";
     return `
       <div class="data-policy-cell ${isNotApplicable ? "is-not-applicable" : ""}">
-        ${isBusinessText(policy.code) ? `<strong${annotationValueAttrs(policy.code)}>${escapeHtml(policy.code)}</strong>` : ""}
-        <span${annotationValueAttrs(policy.text)}>${escapeHtml(policy.text)}</span>
-        ${sourceNote(policy.reference)}
+        ${isBusinessText(policy.code) ? `<strong${annotationValueAttrs(policy.code)}>${highlightText(policy.code)}</strong>` : ""}
+        <span${annotationValueAttrs(policy.text)}>${highlightText(policy.text)}</span>
+        ${sourceNote(policy.reference, { compact: true })}
       </div>
     `;
   }
@@ -449,7 +467,7 @@
       <tr data-lifecycle-kind="data" data-lifecycle-id="${escapeHtml(selectedStageId || row.stageId || "")}"${lifecycleSearchTargetAttrs(rowTargetRef, {
         "data-lifecycle-policy-row-id": row.id,
       })}>
-        ${showCategory ? `<td>${tableText([row.category, row.sequence || ""].filter(Boolean).join("\n"))}</td>` : `<td>${tableText(row.sequence || "")}</td>`}
+        ${showCategory ? `<td>${tableText([row.category, row.sequence ?? ""].filter(isBusinessText).join("\n"))}</td>` : `<td>${tableText(row.sequence ?? "")}</td>`}
         <td>${renderDataPolicyCell(policyByLevel(row, "I"))}</td>
         <td>${renderDataPolicyCell(policyByLevel(row, "S"))}</td>
         <td>${renderDataPolicyCell(policyByLevel(row, "N"))}</td>
@@ -483,9 +501,9 @@
           <span>${rows.length} 项策略</span>
         </summary>
         <div class="lifecycle-table-scroll lifecycle-security-scroll">
-          <table class="lifecycle-workbench-table lifecycle-security-table data-lifecycle-policy-table data-lifecycle-policy-group-table">
+          <table class="lifecycle-workbench-table lifecycle-security-table data-lifecycle-policy-table data-lifecycle-policy-group-table" aria-label="${escapeHtml(group.category)}分级策略">
             <colgroup>
-              <col style="width: 4%" />
+              <col style="width: 44px" />
               <col style="width: 15%" />
               <col style="width: 15%" />
               <col style="width: 15%" />
@@ -500,8 +518,8 @@
                 <th>个人敏感数据</th>
                 <th>非公开数据</th>
                 <th>公开数据</th>
-                <th>${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
-                <th>${utils.escapeHtml(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
+                <th scope="col" data-field="technicalServices">${utils.escapeHtml(display.label?.("security_technical_service", "安全技术服务") || "安全技术服务")}</th>
+                <th scope="col" data-field="technologyModules">${utils.escapeHtml(display.label?.("security_module_or_measure", "安全技术模块/措施") || "安全技术模块/措施")}</th>
               </tr>
             </thead>
             <tbody>
@@ -522,13 +540,17 @@
     const columns = visible.length ? visible : fields;
     const compact = columns.length < fields.length;
     const profile = kind === "profile";
+    const activityLayout = profile && columns.length === 4 && !columns.some(({ key }) => key === "stageGoal");
+    const widths = activityLayout
+      ? { mainActivity: 34, developmentTypes: 32, developmentServices: 17, developmentModules: 17 }
+      : {};
     return `
       <section class="lifecycle-logic-section lifecycle-table-panel">
         <div class="lifecycle-logic-head"><h4>${escapeHtml(title)}</h4></div>
         <div class="lifecycle-table-scroll lifecycle-${kind}-scroll">
           <table class="lifecycle-workbench-table lifecycle-${kind}-table${compact ? " r3-compact-fields" : ""}">
-            <colgroup>${columns.map(({ width }) => `<col style="width: ${width}%" />`).join("")}</colgroup>
-            <thead><tr>${columns.map(({ label }) => `<th>${escapeHtml(label)}</th>`).join("")}</tr></thead>
+            <colgroup>${columns.map(({ key, width }) => `<col style="width: ${widths[key] ?? width}%" />`).join("")}</colgroup>
+            <thead><tr>${columns.map(({ key, label }) => `<th scope="col" data-field="${escapeHtml(key)}">${escapeHtml(label)}</th>`).join("")}</tr></thead>
             <tbody>
               ${rows.map((row) => `
                 <tr${profile && row.stageId === selectedStageId ? ' class="selected"' : ""} data-lifecycle-kind="dev" data-lifecycle-id="${escapeHtml(row.stageId || "")}">
@@ -574,10 +596,7 @@
       return `
         <section class="lifecycle-logic-section lifecycle-table-panel">
           <div class="lifecycle-logic-head"><h4>数据处理场景与技术映射</h4></div>
-          <div class="r3-scenes" data-lifecycle-kind="data" data-lifecycle-id="${escapeHtml(selectedStageId)}">
-            ${scenes.map(renderDataScenarioTitleCell).join("")}
-          </div>
-          ${renderDataTechnicalSummary(selectedRow)}
+          ${renderDataTechnicalSummary(selectedRow, scenes)}
         </section>
       `;
     }
@@ -650,7 +669,7 @@
     const query = String(search || "").trim().toLowerCase();
     const rows = list(stageTree || navigationTree).filter((row) => {
       if (!query) return true;
-      return [titleOf(row, ""), row.code, row.order, row.searchText].map((value) => String(value || "")).join(" ").toLowerCase().includes(query);
+      return [titleOf(row, ""), row.code, row.order, row.searchText].map((value) => String(value ?? "")).join(" ").toLowerCase().includes(query);
     });
     if (!rows.length) {
       activeHighlightQuery = previousHighlightQuery;
@@ -664,7 +683,7 @@
     const textUnits = (value) =>
       Array.from(String(value || "")).reduce((total, char) => total + (/[\u0000-\u007f]/.test(char) ? 0.58 : 1), 0);
     const stageMeta = rows.map((row, index) => {
-      const code = row.code || row.order || `${kind === "data" ? "DT" : "AP"}-${String(index + 1).padStart(2, "0")}`;
+      const code = row.code || (row.order ?? `${kind === "data" ? "DT" : "AP"}-${String(index + 1).padStart(2, "0")}`);
       const title = titleOf(row, "未命名阶段");
       return { row, code, title };
     });
@@ -675,7 +694,7 @@
       ${stageMeta
         .map(({ row, code, title }) => {
           return `
-            <button class="lifecycle-nav-row ${row.id === selectedProcessId ? "active" : ""}" type="button" data-lifecycle-kind="${escapeHtml(kind)}" data-lifecycle-id="${escapeHtml(row.id)}" data-annotation-prefer-target="true"${lifecycleTargetAttrs(row, kind)} style="--stage-tab-width: ${tabWidth}px;">
+            <button class="lifecycle-nav-row ${row.id === selectedProcessId ? "active" : ""}" type="button" aria-pressed="${row.id === selectedProcessId}" data-lifecycle-kind="${escapeHtml(kind)}" data-lifecycle-id="${escapeHtml(row.id)}" data-annotation-prefer-target="true"${lifecycleTargetAttrs(row, kind)} style="--stage-tab-width: ${tabWidth}px;">
               <span class="stage-tab-code">${highlightText(code)}</span>
               <strong>${highlightText(title)}</strong>
             </button>

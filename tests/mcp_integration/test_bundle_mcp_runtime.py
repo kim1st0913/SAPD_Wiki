@@ -179,6 +179,7 @@ class BundleMcpRuntimeTests(unittest.TestCase):
             root=runtime_root,
             frontend_dir=runtime_root / "app" / "frontend-dist",
             base_db=runtime_root / "data" / "base" / "sapd_wiki_base.sqlite3",
+            content_asset_db=runtime_root / "data" / "base" / "sapd_content_assets.sqlite3",
         )
         supervisor_factory = mock.Mock(return_value="supervisor")
         fake_projection_api = SimpleNamespace(
@@ -206,6 +207,7 @@ class BundleMcpRuntimeTests(unittest.TestCase):
             cleanup_on_close=False,
             python_executable=Path(sys.executable),
             base_database=runtime.base_db.resolve(),
+            content_asset_db=runtime.content_asset_db.resolve(),
             lifecycle_projection_path=(
                 runtime.frontend_dir / "public" / "data" / "lifecycle-knowledge.json"
             ).resolve(),

@@ -24,6 +24,7 @@ SCHEMA = """
     CREATE TABLE migration_holds (id TEXT, rev INTEGER, reason TEXT NOT NULL, PRIMARY KEY(id,rev));
     CREATE TABLE browser_originals (id TEXT PRIMARY KEY, body BLOB NOT NULL);
 """
+STORE_SCHEMA = "CREATE TABLE store_identity (id TEXT PRIMARY KEY, source_hash TEXT NOT NULL);"
 HASH = re.compile("[0-9a-f]{64}")
 ARTIFACT = re.compile("maturity-report-[0-9a-f]{64}")
 REPORT_FILES = {"report.html", "report.md", "report.json"}
@@ -54,7 +55,7 @@ def _regular(path):
 def _read(path, budget=MAX_BYTES):
     before = _regular(path)
     require(before.st_size <= budget, "副本超出演练容量。")
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)), "rb") as stream:
         require(os.path.samestat(before, os.fstat(stream.fileno())), "读取时文件已更换。")
         data = stream.read(before.st_size + 1)
     after = _regular(path)
@@ -63,21 +64,29 @@ def _read(path, budget=MAX_BYTES):
     return data
 
 
-def _files(root, database):
+def _files(root, database, *, live=False, compare=None):
     require(not root.is_symlink() and root.is_dir(), "工作区目录缺失或为符号链接。")
     paths = [root / database]
     for child in root.iterdir():
         if child.name == database:
             continue
+        if live and re.fullmatch(r"tmp[a-z0-9_]{8}", child.name):
+            require(child.is_dir() and not child.is_symlink(), "报告暂存目录无效。")
+            continue  # Unpublished files are never restored as report artifacts.
         require(ARTIFACT.fullmatch(child.name) and not child.is_symlink() and child.is_dir(),
                 "工作区含未知文件、日志或链接，请先停服并核对副本。")
         require({p.name for p in child.iterdir()} == REPORT_FILES, "正式报告组缺件或含未知文件。")
         paths.extend(child / name for name in REPORT_FILES)
     data, budget = {}, MAX_BYTES
     for path in paths:
+        name = path.relative_to(root).as_posix()
+        if compare is not None and name not in compare:
+            _regular(path)
+            data[name] = None  # _audit reads registered reports, never copy the live DB on startup.
+            continue
         raw = _read(path, budget)
         budget -= len(raw)
-        data[path.relative_to(root).as_posix()] = raw
+        data[name] = raw
     return data
 
 
@@ -90,19 +99,22 @@ def _schema(db):
         "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL"))
 
 
-@lru_cache(maxsize=2)
-def _expected(version):
+@lru_cache(maxsize=3)
+def _expected(version, persistent=False):
     with closing(sqlite3.connect(":memory:")) as db:
-        db.executescript(w.WORKSPACE_SCHEMA + (SCHEMA if version == 2 else ""))
+        db.executescript(w.WORKSPACE_SCHEMA + (SCHEMA if version == 2 else "") + (STORE_SCHEMA if persistent else ""))
         return _schema(db)
 
 
-def _check_db(db, source=None):
+def _check_db(db, source=None, identity=None):
     version = 0 if source is None else 2
     db.execute("PRAGMA trusted_schema=OFF")
     require(db.execute("PRAGMA user_version").fetchone()[0] == version
             and db.execute("PRAGMA application_id").fetchone()[0] == (APPLICATION if version else 0)
-            and _schema(db) == _expected(version), "无法识别成熟度库的结构、版本或归属。")
+            and _schema(db) == _expected(version, identity is not None), "无法识别成熟度库的结构、版本或归属。")
+    if identity is not None:
+        require(db.execute("SELECT id, source_hash FROM store_identity").fetchall() == [identity],
+                "成熟度数据库与所选工作区不匹配。")
     if source is not None:
         rows = db.execute("SELECT source, format FROM upgrade_origin").fetchall()
         require(len(rows) == 1 and rows[0][0] == source and rows[0][1] in {"workspace-v1", "browser-2.1"},
@@ -110,14 +122,14 @@ def _check_db(db, source=None):
 
 
 @contextmanager
-def _offline(raw, source=None):
+def _offline(raw, source=None, identity=None):
     require(raw[:16] == b"SQLite format 3\x00" and raw[18:20] == b"\x01\x01",
             "需要已停服且无 WAL 的完整 SQLite 副本。")
     with closing(sqlite3.connect(":memory:")) as db:
         require(hasattr(db, "deserialize"), "当前 Python 缺少 SQLite 只读副本加载支持。")
         db.deserialize(raw)
         db.execute("PRAGMA query_only=ON")
-        _check_db(db, source)
+        _check_db(db, source, identity)
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
                 and not db.execute("PRAGMA foreign_key_check").fetchall(), "SQLite 完整性核对未通过。")
         yield db
@@ -419,7 +431,10 @@ def _audit(db, root, files):
 
 
 def _inspect(source):
-    source = _path(source)
+    return _inspect_data(_path(source))
+
+
+def _inspect_data(source):
     if source.is_file():
         require(source.suffix == ".json", "浏览器导出副本应为 JSON。")
         files = {BROWSER: _read(source)}
@@ -450,6 +465,8 @@ def _lock(root, *, exclusive):
 
 
 def _sync(folder):
+    if os.name == "nt":
+        return  # File data is flushed individually. Directory descriptors are POSIX-only.
     descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(descriptor)
@@ -468,6 +485,7 @@ def _stage(root, files):
     stage = Path(tempfile.mkdtemp(prefix=".partial-", dir=root))
     for name, data in files.items():
         path = stage / name
+        require(stage in path.parents and ".." not in path.parts, "副本内文件路径无效。")
         if path.parent != stage:
             path.parent.mkdir(mode=0o700, exist_ok=True)
         with path.open("xb") as stream:
@@ -540,6 +558,13 @@ def _candidate_info(folder, expect, original):
 
 
 def _build(root, info, original):
+    stage = _prepare_v2(root, info, original)
+    counts = _candidate_info(stage, info["sourceHash"], original)
+    _publish(stage, root / "candidate")
+    return counts
+
+
+def _prepare_v2(root, info, original):
     expect = info["sourceHash"]
     files = {DATABASE if k == w.DATABASE else k: v for k, v in original.items() if k != BROWSER}
     stage = _stage(root, files)
@@ -560,9 +585,7 @@ def _build(root, info, original):
             summary = w.overview(w._read(db, pid))
             db.execute("UPDATE records SET summary=? WHERE id=?", (json.dumps(summary, ensure_ascii=False), pid))
         db.commit()
-    counts = _candidate_info(stage, expect, original)
-    _publish(stage, root / "candidate")
-    return counts
+    return stage
 
 
 def _run(root, expect, operation, source=None):

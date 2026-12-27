@@ -88,8 +88,7 @@
 #app #devLifecycleWorkspace .lifecycle-profile-table .main-activities .line-marker {
   border-color:#d2dfed; color:#526983; font-weight:640;
 }
-@media(min-width:960px) {
-  #app #shellHistoryBack.r42-return-directory { width:auto; gap:3px; padding:0 10px 0 6px; }
+@media(min-width:1241px) {
   #app #shellHistoryBack.r42-return-directory::after {
     content:'能力清单'; font:520 13px var(--r3font);white-space:nowrap;
   }

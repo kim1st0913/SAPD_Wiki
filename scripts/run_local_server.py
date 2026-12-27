@@ -1897,7 +1897,9 @@ def create_mcp_supervisor(
     )
 
 
-def configure_projection_api(runtime: BundleRuntime) -> None:
+def configure_projection_api(runtime: BundleRuntime, *, maturity_store_dir: Path | None = None) -> None:
+    if maturity_store_dir is not None and not hasattr(projection_api, "configure_runtime_paths"):
+        raise ValueError("桌面后端未包含成熟度持久化接口。")
     if projection_api is None:
         runtime.logger.write("warning", "projection api module unavailable", error=projection_api_import_error)
         return
@@ -1934,6 +1936,7 @@ def configure_projection_api(runtime: BundleRuntime) -> None:
             app_data_root=runtime.root.parent.resolve(),
             app_version=str(runtime.manifest.get("app_version") or "0.5.0"),
             runtime_label="bundle",
+            maturity_store_dir=maturity_store_dir,
         )
     else:
         projection_api.USER_DB_PATH = runtime.user_db.resolve()
@@ -2513,7 +2516,8 @@ def build_handler(
                 if is_maturity_write:
                     if projection_api is None:
                         self.send_json(503, {"ok": False, "error": "maturity api unavailable"})
-                    elif parsed.path == "/api/v1/maturity/project" or projection_api.maturity_workspace.enabled():
+                    elif (parsed.path == "/api/v1/maturity/project" or projection_api.maturity_workspace.enabled()
+                          or "workspaceId" in payload):
                         self.send_json(200, projection_api.create_envelope(projection_api.maturity_command(parsed.path, payload)))
                     elif parsed.path == "/api/v1/maturity/calculate":
                         self.send_json(200, projection_api.create_envelope(projection_api.calculate_maturity_assessment(payload)))
@@ -2703,11 +2707,34 @@ def windows_packaged_mcp_roots() -> tuple[Path, Path]:
     return owner_root / "Runtime" / "app", owner_root / "Certificates" / "app"
 
 
+def desktop_maturity_store(root: Path, explicit: Path | None = None) -> Path | None:
+    """An installed store is inert until selected. Never create it during startup."""
+    config = root / "config" / "app-config.json"
+    options = json.loads(config.read_text(encoding="utf-8-sig"), object_pairs_hook=_closed_json_pairs) if config.is_file() else {}
+    if not isinstance(options, dict):
+        raise ValueError("应用配置格式错误。")
+    if "maturity_persistence_enabled" in options:
+        enabled = options["maturity_persistence_enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("maturity_persistence_enabled 必须为布尔值。")
+        configured = root / "data" / "user" / "maturity" if enabled else None
+        if explicit is not None and configured != explicit:
+            raise ValueError("成熟度持久化参数与应用配置冲突。")
+        explicit = configured
+    if explicit is not None:
+        owner = getattr(projection_api, "maturity_workspace", None)
+        if not hasattr(owner, "validate_store") or not hasattr(projection_api, "configure_runtime_paths"):
+            raise ValueError("桌面后端未包含成熟度持久化接口。")
+        owner.validate_store(explicit)
+    return explicit
+
+
 def run_server(
     bundle_root: Path,
     no_browser: bool = False,
     *,
     native_confirmation_capability: str | None = None,
+    maturity_store_dir: Path | None = None,
 ) -> int:
     root = bundle_root.resolve()
     log_path = root / "logs" / "runtime.log"
@@ -2715,13 +2742,19 @@ def run_server(
     if os.environ.get("SAPD_MATURITY_CANDIDATE_DIR", "").strip():
         logger.write("error", "maturity upgrade candidates cannot be mounted by a desktop bundle")
         return 2
+    try:
+        maturity_store_dir = desktop_maturity_store(root, maturity_store_dir)
+    except Exception as error:  # Fail closed before user-state initialization.
+        logger.write("error", "maturity store startup rejected", error=str(error))
+        print(f"maturity_store_error={error}", file=sys.stderr)
+        return 2
     logger.write("info", "starting SAPD Wiki ZIP alpha backend", bundle_root=str(root))
     result = perform_startup_check(root, logger)
     if not result["ok"]:
         return 2
 
     runtime = BundleRuntime(root, logger)
-    configure_projection_api(runtime)
+    configure_projection_api(runtime, maturity_store_dir=maturity_store_dir)
     host = str(runtime.config.get("host", "127.0.0.1")).strip() or "127.0.0.1"
     if not is_loopback_host(host):
         logger.write("error", "refusing to bind non-loopback host", host=host)
@@ -2833,6 +2866,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Run SAPD Wiki ZIP alpha local backend.")
     parser.add_argument("--bundle-root", type=Path, default=Path.cwd())
+    parser.add_argument("--maturity-store-dir", type=Path, help="Mount a prepared local maturity store.")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the default browser.")
     parser.add_argument("--check-only", action="store_true", help="Run runtime checks and exit.")
     parser.add_argument("--export-diagnostics", action="store_true", help="Export diagnostics and exit.")
@@ -2844,6 +2878,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.maturity_store_dir is not None and (args.export_diagnostics or args.export_user_notes):
+        parser.error("--maturity-store-dir requires server startup or --check-only")
     root = args.bundle_root.resolve()
     native_confirmation_capability = (
         read_electron_bootstrap()
@@ -2866,13 +2902,20 @@ def main() -> int:
             print(f"user_notes_export_error={error}")
             return 2
     if args.check_only:
+        try:
+            store = desktop_maturity_store(root, args.maturity_store_dir)
+        except Exception as error:
+            print(json.dumps({"ok": False, "maturity_store_error": str(error)}, ensure_ascii=False))
+            return 2
         result = perform_startup_check(root, logger)
+        result["maturity_persistence"] = "local_sqlite" if store else "disabled"
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["ok"] else 1
     return run_server(
         root,
         no_browser=args.no_browser,
         native_confirmation_capability=native_confirmation_capability,
+        maturity_store_dir=args.maturity_store_dir,
     )
 
 

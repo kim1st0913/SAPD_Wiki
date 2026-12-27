@@ -31,7 +31,7 @@ MCP 接口提供统一查询。
 
 当前开发版本为 **0.5.0**。Web 测试入口为 [127.0.0.1:5173](http://127.0.0.1:5173/)，桌面交付范围见[打包手册](docs/09-delivery/desktop-packaging-runbook.md)。
 
-0.4.2 已冻结。0.4.3 的现行 MCP、知识审批、用户工作区与跨模块回访已完成[首批开发和隔离验收](docs/06-implementation/four-group-acceptance-0.4.3.md)。第三批已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。全应用前端采用已确认的 R3.1 设计，包含工作概览、知识库、成熟度、工作台与设置。Web 用于本机测试。正式用户库迁移和桌面安装包单独验收。
+0.4.2 已冻结。0.4.3 的现行 MCP、知识审批、用户工作区与跨模块回访已完成[首批开发和隔离验收](docs/06-implementation/four-group-acceptance-0.4.3.md)。第三批已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。第四批 [3ba131d](https://github.com/kim1st0913/SAPD_Wiki/commit/3ba131d45c58cec7173cf1cb452f0c9aecf433b4) 包含 R3.1 共享前端和 R4.2 字典、表格与跨页回访优化，覆盖工作概览、知识库、成熟度、工作台与设置。Web 用于本机测试。正式用户库迁移和桌面安装包单独验收。
 
 详细状态见 [CURRENT_STATE.md](CURRENT_STATE.md) 和 [task_plan.md](task_plan.md)。
 

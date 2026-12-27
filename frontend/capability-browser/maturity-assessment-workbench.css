@@ -8228,7 +8228,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
   line-height: 1;
 }
 
-.maturity-v24-level-score > strong { min-width: 46px; color: #176fb9 !important; font-size: 28px !important; letter-spacing: -0.03em; }
+.maturity-v24-level-score > strong { min-width: 46px; color: #176fb9 !important; font-size: var(--maturity-l2-readout-size, 28px) !important; letter-spacing: -0.03em; }
 .maturity-v24-level-score > span { min-width: 0; display: grid !important; gap: 3px; color: inherit !important; font-size: inherit !important; }
 .maturity-v24-level-score > span > b { color: #33536d; font-size: 18px !important; font-weight: 800; font-variant-numeric: tabular-nums; }
 .maturity-v24-level-score > span > small { min-height: 0 !important; margin: 0 !important; color: #73879a !important; font-size: 8px !important; font-weight: 700; line-height: 1.2 !important; white-space: nowrap; }
@@ -8304,7 +8304,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
 .maturity-v2-result-views button.is-active { border-color: #1775c2; background: transparent; color: #176fb9; }
 
 .maturity-v22-maturity-summary .maturity-v24-level-score { gap: 8px; }
-.maturity-v22-maturity-summary .maturity-v24-level-score > strong { min-width: 42px; font-size: 26px !important; }
+.maturity-v22-maturity-summary .maturity-v24-level-score > strong { min-width: 42px; font-size: var(--maturity-l2-readout-size, 26px) !important; }
 .maturity-v22-maturity-summary .maturity-v24-level-score > span > b { font-size: 19px !important; }
 .maturity-v22-maturity-summary .maturity-v24-level-score > span > small { display: none; }
 
@@ -8792,7 +8792,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
 
 .maturity-v22-maturity-summary .maturity-v24-level-score > strong,
 .maturity-v22-maturity-summary .maturity-v24-level-score > span > b {
-  font-size: 26px !important;
+  font-size: var(--maturity-l2-readout-size, 26px) !important;
   line-height: 1;
 }
 
@@ -9498,7 +9498,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
 .maturity-v22-maturity-summary .maturity-v24-level-score > span > b,
 .maturity-v19-dimension-summary > div > strong,
 .maturity-v22-point-summary > div > strong {
-  font-size: 28px !important;
+  font-size: var(--maturity-l2-readout-size, 28px) !important;
   line-height: 1;
 }
 
@@ -9815,7 +9815,7 @@ tbody[data-radar-group="M"] > .maturity-v23-heat-group > th i { background: #4f8
 .maturity-v23-score-context > .maturity-v3-l2-summary .maturity-v19-dimension-summary > div > strong {
   align-self: end;
   color: #304d68;
-  font-size: 28px !important;
+  font-size: var(--maturity-l2-readout-size, 28px) !important;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
@@ -13590,7 +13590,7 @@ body.is-template-node-dragging .maturity-v41-mindmap-viewport * {
 
 .maturity-v17-l2-workbench > .maturity-v3-l2-summary > .maturity-v19-dimension-summary > div > strong,
 .maturity-v23-score-context > .maturity-v3-l2-summary > .maturity-v19-dimension-summary > div > strong {
-  font-size: 28px !important;
+  font-size: var(--maturity-l2-readout-size, 28px) !important;
 }
 
 .maturity-v17-l2-workbench > .maturity-v3-l2-summary > .maturity-v22-maturity-summary > div,

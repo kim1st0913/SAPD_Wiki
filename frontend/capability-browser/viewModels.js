@@ -5371,7 +5371,6 @@
 
   function buildLifecycleOriginalFieldRows(selectedStageRow, softwareDefinitionMap = new Map()) {
     if (!selectedStageRow) return [];
-    const technicalServices = list(selectedStageRow.technicalServices).map((service) => [service?.code, titleOf(service, "")].filter(Boolean).join(" "));
     const originalModuleFallback = [...list(selectedStageRow.technologyModules), ...list(selectedStageRow.technicalMeasures)];
     const typedSecurityTechnologyItems = canonicalLifecycleSecurityTechnologyItems(selectedStageRow, selectedStageRow.technologyModules, selectedStageRow.technicalMeasures);
     const developmentTypes = lifecycleOriginalField(selectedStageRow, "软件开发模式", selectedStageRow.developmentTypes);
@@ -5392,7 +5391,7 @@
         developmentModules: lifecycleOriginalField(selectedStageRow, "实际产品示例", selectedStageRow.developmentModules),
         threatScenarios: lifecycleOriginalField(selectedStageRow, "潜在安全威胁场景"),
         supplementalPolicies: lifecycleOriginalField(selectedStageRow, "补充安全策略"),
-        technicalServices: lifecycleOriginalField(selectedStageRow, "安全技术服务", technicalServices),
+        technicalServices: lifecycleOriginalField(selectedStageRow, "安全技术服务") || list(selectedStageRow.technicalServices),
         technologyModules: typedSecurityTechnologyItems,
       },
     ];
@@ -5666,11 +5665,20 @@
       .map((stage) => workbenchEntity(stage, "未命名阶段"))
       .filter((stage) => stage.lifecycleType === "application_security_development");
     const query = normalizeSearch(search);
-    const allNavigationTree = stages.map((stage) => ({
+    const softwareDefinitionMap = softwareDevelopmentTypeDefinitionMap(lifecycle);
+    const allNavigationTree = stages.map((stage) => {
+      const developmentTypes = workbenchTargets(lifecycleWorkbench, objectsById, stage.id, "applies_to_development_type", "software_development_type").map(compactLifecycleItem);
+      const developmentModeText = appendSoftwareDevelopmentTypeDefinitions(
+        lifecycleOriginalField(stage, "软件开发模式", developmentTypes), softwareDefinitionMap,
+      );
+      return {
         ...stage,
         order: stage.code,
-        searchText: lifecycleWorkbenchStageSearchText(lifecycleWorkbench, objectsById, stage),
-      }));
+        developmentTypes,
+        developmentModeText,
+        searchText: [lifecycleWorkbenchStageSearchText(lifecycleWorkbench, objectsById, stage), developmentModeText].join(" "),
+      };
+    });
     const navigationTree = allNavigationTree.filter((stage) => includesSearch(query, stage.searchText));
     const selection = resolveCurrentObjectSelection({
       rows: allNavigationTree,
@@ -5684,7 +5692,7 @@
     const stageActivities = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "contains_activity", "lifecycle_activity").map(compactLifecycleItem) : [];
     const securityActivities = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "contains_control", "lifecycle_control").map(compactLifecycleActivity) : [];
     const policyRequirements = selectedStage ? workbenchSources(lifecycleWorkbench, objectsById, selectedStage.id, "belongs_to", "lifecycle_requirement").map(compactLifecycleItem) : [];
-    const developmentTypes = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "applies_to_development_type", "software_development_type").map(compactLifecycleItem) : [];
+    const developmentTypes = selectedStage?.developmentTypes || [];
     const technicalServices = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "maps_to_service", "security_technical_service").map(compactLifecycleItem) : [];
     const stageModules = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "implemented_by_module", "security_technology_module").map((module) => ({ ...compactLifecycleItem(module), objectKind: "安全技术模块" })) : [];
     const technicalMeasures = selectedStage ? workbenchTargets(lifecycleWorkbench, objectsById, selectedStage.id, "uses_measure", "security_technical_measure").map((measure) => ({ ...compactLifecycleItem(measure), objectKind: "安全技术措施" })) : [];
@@ -5742,7 +5750,6 @@
           ],
         }
       : null;
-    const softwareDefinitionMap = softwareDevelopmentTypeDefinitionMap(lifecycle);
     const relationRows = buildLifecycleOriginalFieldRows(selectedStageRow, softwareDefinitionMap);
     return {
       dataState: dataSource.workbenchReady ? "ready" : "empty",

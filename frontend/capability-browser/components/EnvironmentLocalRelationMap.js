@@ -651,7 +651,7 @@
 
   function renderEnvironmentStatistics(viewModel) {
     const tree = scopedHierarchyTree(viewModel);
-    const environment = tree[0];
+    const environment = tree.find((item) => item.id && item.id === viewModel?.selectedEnvironment?.id);
     if (!environment) return `<div class="reference-empty">暂无信息化环境层级数据。</div>`;
     const segments = utils.list(environment.segments);
     const objects = aggregateEnvironmentObjects(segments);
@@ -662,7 +662,6 @@
         <div class="environment-statistics-head">
           <div>
             <h3>环境层级视图</h3>
-            <p>只表达环境、环境子类、信息化对象和安全技术模块 / 措施的统计覆盖。</p>
           </div>
           ${renderStatsBadges([
             { label: "环境", value: 1 },
@@ -727,8 +726,8 @@
 
   function renderSubcategoryStatistics(viewModel) {
     const tree = scopedHierarchyTree(viewModel);
-    const environment = tree[0];
-    const segment = utils.list(environment?.segments)[0];
+    const environment = tree.find((item) => item.id && item.id === viewModel?.selectedEnvironment?.id);
+    const segment = utils.list(environment?.segments).find((item) => item.id && item.id === viewModel?.selectedSegment?.id);
     if (!environment || !segment) return `<div class="reference-empty">暂无环境子类层级数据。</div>`;
     const objects = utils.list(segment.objects);
     const { modules, measures } = partitionObjectsCapability(objects);
@@ -738,7 +737,6 @@
         <div class="environment-statistics-head">
           <div>
             <h3>环境子类层级视图</h3>
-            <p>只表达当前环境子类、信息化对象和安全技术模块 / 措施，不展开服务级路由。</p>
           </div>
           ${renderStatsBadges([
             { label: "环境", value: 1 },
@@ -776,7 +774,7 @@
       <div class="environment-search-control page-search-control ${escape(extraClass || "")}" role="search" aria-label="信息化环境页面内搜索">
         <label class="page-search-input-shell" for="environmentSearchInput">
           <span class="capability-search-icon" aria-hidden="true">⌕</span>
-          <input id="environmentSearchInput" type="search" value="${escape(search || "")}" placeholder="搜索环境、对象、作用域、服务、模块、措施或系统" autocomplete="off" data-search-history-kind="environment" />
+          <input id="environmentSearchInput" type="search" value="${escape(search || "")}" placeholder="搜索环境或技术" title="搜索环境、对象、作用域、服务、模块、措施或系统" aria-label="搜索环境、对象、作用域、服务、模块、措施或系统" autocomplete="off" data-search-history-kind="environment" />
         </label>
         <span class="page-search-match-status" data-page-search-status="environment-mapping" aria-live="polite"></span>
         <button class="page-search-step" type="button" data-page-search-step="-1" data-page-search-scope="environment-mapping" title="上一个匹配" aria-label="上一个匹配">‹</button>

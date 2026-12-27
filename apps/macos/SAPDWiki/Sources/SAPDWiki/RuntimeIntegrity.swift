@@ -16,7 +16,9 @@ enum RuntimeIntegrity {
         var current = URL(fileURLWithPath: "/", isDirectory: true)
         for component in target.pathComponents.dropFirst() {
             current.appendPathComponent(component)
-            guard FileManager.default.fileExists(atPath: current.path) else { continue }
+            // fileExists follows links, so a dangling link needs a separate check.
+            guard FileManager.default.fileExists(atPath: current.path)
+                    || (try? FileManager.default.destinationOfSymbolicLink(atPath: current.path)) != nil else { continue }
             let attributes = try FileManager.default.attributesOfItem(atPath: current.path)
             if attributes[.type] as? FileAttributeType == .typeSymbolicLink {
                 throw RuntimeIntegrityError.invalid("Runtime install write path contains a symbolic link: \(current.path)")

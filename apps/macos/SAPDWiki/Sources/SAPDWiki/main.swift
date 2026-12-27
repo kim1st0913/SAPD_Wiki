@@ -510,13 +510,14 @@ final class RuntimeInstaller {
         try fileManager.createDirectory(at: runtimeRoot, withIntermediateDirectories: true)
         try RuntimeIntegrity.rejectSymbolicLinksInWritePath(runtimeRoot)
 
-        if runtimeIsCurrent(sourceRoot: sourceRuntime, targetRoot: runtimeRoot) {
+        let current = runtimeIsCurrent(sourceRoot: sourceRuntime, targetRoot: runtimeRoot)
+        try RuntimePreferences.prepareConfiguration(sourceRoot: sourceRuntime, runtimeRoot: runtimeRoot, refresh: !current)
+        if current {
             AppWrapperLogger.write("prepare-runtime reuse-current-runtime")
         } else {
             try copyReplacing("SAPD-Wiki-Backend", from: sourceRuntime, to: runtimeRoot)
             try copyReplacingIfPresent("_internal", from: sourceRuntime, to: runtimeRoot)
             try copyReplacing("app", from: sourceRuntime, to: runtimeRoot)
-            try copyReplacing("config", from: sourceRuntime, to: runtimeRoot)
             try copyReplacing("diagnostics", from: sourceRuntime, to: runtimeRoot)
             try copyReplacing("README-FIRST.md", from: sourceRuntime, to: runtimeRoot)
             try copyReplacing("start-macos.command", from: sourceRuntime, to: runtimeRoot)
@@ -601,7 +602,12 @@ final class RuntimeInstaller {
                 return true
             }
         ) {
+            let userData = root.appendingPathComponent("data/user").path
             for case let url as URL in enumerator {
+                if url.path == userData {
+                    enumerator.skipDescendants()
+                    continue
+                }
                 urls.append(url)
             }
         }
@@ -610,7 +616,7 @@ final class RuntimeInstaller {
         var failures = 0
         for url in urls {
             let result = url.path.withCString { path in
-                removexattr(path, "com.apple.quarantine", 0)
+                removexattr(path, "com.apple.quarantine", XATTR_NOFOLLOW)
             }
             if result == 0 {
                 removed += 1
@@ -710,8 +716,10 @@ final class RuntimeInstaller {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
-    private var window: NSWindow?
-    private var webView: WKWebView?
+    private(set) var window: NSWindow?
+    private(set) var webView: WKWebView?
+    private let workspace = DesktopWorkspace()
+    let dialogs = DesktopDialogs()
     private var backendProcess: Process?
     private var runtimeRoot: URL?
     private var isTerminating = false
@@ -803,12 +811,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        dialogs.setOrigin(nil)
+        workspace.remember(window)
         stopBackend()
     }
 
-    private func createWindow() {
+    func createWindow(dataStore: WKWebsiteDataStore = .default()) {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = dataStore
+        DesktopWorkspace.configure(configuration)
         for messageName in DesktopSettingsBridge.messageNames {
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: messageName)
         }
@@ -821,22 +832,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.pageZoom = 1
         self.webView = webView
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 920),
+            contentRect: NSRect(origin: .zero, size: DesktopGeometry.preferredContent),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.center()
         window.title = windowDisplayTitle()
         window.isReleasedWhenClosed = false
         window.animationBehavior = .documentWindow
-        window.delegate = self
         window.contentView = webView
+        window.initialFirstResponder = webView
         configureToolbar(for: window)
+        workspace.fit(window, restore: true)
         self.window = window
+        window.delegate = self
         showPrimaryWindow()
     }
 
@@ -849,7 +862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.toolbar = toolbar
     }
 
-    private func configureMainMenu() {
+    func configureMainMenu() {
         let mainMenu = NSMenu(title: "Main Menu")
 
         let appMenuItem = NSMenuItem()
@@ -861,12 +874,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         appMenu.addItem(.separator())
         addMenuItem(to: appMenu, title: "退出 SAPD Wiki", action: #selector(quitApp(_:)), keyEquivalent: "q")
 
+        DesktopWorkspace.addEditMenu(to: mainMenu)
         let windowMenuItem = NSMenuItem()
         mainMenu.addItem(windowMenuItem)
         let windowMenu = NSMenu(title: "窗口")
         windowMenuItem.submenu = windowMenu
         windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
         addMenuItem(to: windowMenu, title: "显示主窗口", action: #selector(showMainWindow(_:)), keyEquivalent: "0")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "切换全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .control]
         NSApp.windowsMenu = windowMenu
 
         NSApp.mainMenu = mainMenu
@@ -1312,11 +1329,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         process.terminationHandler = { terminated in
             AppWrapperLogger.write("backend-process terminated status=\(terminated.terminationStatus) reason=\(terminated.terminationReason.rawValue)")
             if terminated.terminationStatus != 0 {
+                let message = RuntimePreferences.backendError(status: terminated.terminationStatus, runtimeRoot: runtimeRoot)
                 DispatchQueue.main.async {
-                    if let delegate = NSApp.delegate as? AppDelegate {
-                        let logsPath = delegate.runtimeRoot?.appendingPathComponent("logs", isDirectory: true).path ?? "Runtime/logs"
-                        delegate.showStatus("本地服务已退出，退出码：\(terminated.terminationStatus)。请查看 \(logsPath)。")
-                    }
+                    guard let delegate = NSApp.delegate as? AppDelegate,
+                          delegate.backendProcess === terminated, !delegate.isTerminating else { return }
+                    delegate.showStatus(message)
                 }
             }
         }
@@ -1382,7 +1399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 return url
             }
             if !process.isRunning {
-                throw RuntimeError("本地服务启动失败，退出码：\(process.terminationStatus)。请查看 \(runtimeRoot.appendingPathComponent("logs", isDirectory: true).path)。")
+                throw RuntimeError(RuntimePreferences.backendError(status: process.terminationStatus, runtimeRoot: runtimeRoot))
             }
             Thread.sleep(forTimeInterval: 0.35)
         }
@@ -1417,22 +1434,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return result.isReady
     }
 
-    private func load(url: URL) {
+    func load(url: URL) {
+        dialogs.setOrigin(url)
         webView?.load(URLRequest(url: url))
         window?.title = windowDisplayTitle()
     }
 
-    private func showPrimaryWindow() {
+    func showPrimaryWindow() {
         guard let window else {
             return
         }
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
+        if !window.isVisible { workspace.fit(window) }
         webView?.isHidden = false
         window.contentView?.isHidden = false
         window.title = windowDisplayTitle()
         window.makeKeyAndOrderFront(nil)
+        if window.firstResponder == nil || window.firstResponder === window {
+            window.makeFirstResponder(webView)
+        }
         window.orderFrontRegardless()
         window.contentView?.needsDisplay = true
         webView?.needsDisplay = true
@@ -1441,6 +1463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func showStatus(_ message: String) {
+        dialogs.setOrigin(nil)
         let html = """
         <!doctype html>
         <html lang="zh-CN">
@@ -1557,7 +1580,26 @@ extension AppDelegate: NSToolbarDelegate {
 }
 
 extension AppDelegate: NSWindowDelegate {
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if let window { workspace.fit(window) }
+    }
+
+    func windowDidMove(_ notification: Notification) { workspace.remember(window) }
+    func windowDidEndLiveResize(_ notification: Notification) { workspace.remember(window) }
+    func windowDidResize(_ notification: Notification) { workspace.didResize(window) }
+    func windowWillEnterFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = true }
+    func windowWillExitFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = true }
+    func windowDidEnterFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = false }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { workspace.transitioningFullScreen = false }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { workspace.transitioningFullScreen = false }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        workspace.transitioningFullScreen = false
+        if let window { workspace.fit(window) }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        dialogs.cancel()
+        workspace.remember(sender)
         sender.orderOut(nil)
         NSApp.hide(nil)
         AppWrapperLogger.write("window close requested hide-instead-of-quit")
@@ -1627,6 +1669,10 @@ struct RuntimeError: LocalizedError {
 }
 
 let app = NSApplication.shared
+#if SAPD_DESKTOP_PROBE
+let delegate = DesktopProbe()
+#else
 let delegate = AppDelegate()
+#endif
 app.delegate = delegate
 app.run()

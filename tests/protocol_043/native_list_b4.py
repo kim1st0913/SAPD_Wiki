@@ -1,0 +1,79 @@
+"""Observe the installed list-only CLI through both full request deadlines. No client edits."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from time import monotonic
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from clients_050 import NAMES, endpoint, isolated_env, serve, stop, version
+
+
+async def probe(python, profile, package):
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node is required")
+    async with serve(python, profile) as ready:
+        url = endpoint(ready)
+        with tempfile.TemporaryDirectory(prefix="sapd-list-only-") as home:
+            env = {**isolated_env(home), "SAPD_TEST_PORT": str(url.port)}
+            started = monotonic()
+            client = await asyncio.create_subprocess_exec(
+                node, "--require", Path(__file__).with_name("loopback_only.cjs").resolve(),
+                package / "dist/client.js", ready["url"], "--transport", "http-only", "--host", "127.0.0.1",
+                cwd=home, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT)
+            marks = ("Connected successfully!", "Requesting tools list...", "Received message:",
+                     "Tools:", "Error requesting tools list:", "Requesting resource list...",
+                     "Error requesting resources list:", "Request timed out", "Resources:", "Exiting OK...")
+            log, milestones = [], []
+            try:
+                async with asyncio.timeout(140):
+                    async for data in client.stdout:
+                        line = data.decode()
+                        log.append(line)
+                        events = [m for m in marks if m in line]
+                        if events:
+                            entry = [round(monotonic() - started, 3), events]
+                            milestones.append(entry)
+                            print(json.dumps({"profile": profile, "event": entry}), flush=True)
+                    await client.wait()
+            finally:
+                await stop(client)
+            raw = "".join(log)
+            frames = []
+            for section in raw.split("Received message:")[1:]:
+                msg, _ = json.JSONDecoder().raw_decode(section.lstrip())
+                frames.append({"id": msg.get("id"), "error": msg.get("error", {}).get("code"),
+                               "tools": [t["name"] for t in msg.get("result", {}).get("tools", [])]})
+            passed = "Tools:" in raw and "Error requesting tools list:" not in raw and client.returncode == 0
+            print(json.dumps({"profile": profile, "exit": client.returncode,
+                              "response_contains_five": any(f["tools"] == NAMES for f in frames),
+                              "frames": frames, "list_cli_completed": passed,
+                              "duration_seconds": round(monotonic() - started, 3)}), flush=True)
+            return passed
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--bridge", type=Path, required=True)
+    opts = parser.parse_args()
+    package = opts.bridge.absolute()
+    meta = json.loads((package / "package.json").read_text())
+    if (meta["name"], meta["version"]) != ("mcp-remote", "0.1.38") or version("mcp") != "1.28.1":
+        parser.error("Expected the installed mcp-remote 0.1.38 and MCP 1.28.1")
+    passed = await asyncio.gather(probe(opts.candidate.absolute(), "candidate", package),
+                                  probe(Path(sys.executable), "legacy", package))
+    if not all(passed):
+        raise SystemExit("CLI tools/list did not complete on both profiles. Inspect the timeline above.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

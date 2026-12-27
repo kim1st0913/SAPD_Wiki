@@ -240,6 +240,7 @@ async function main() {
     "components/P2ProductWorkspace.js", "components/MaturityAssessmentWorkbench.js", "p2-product-workspace.css",
     "native-orbit.js", "native-workspace.css", "native-inspection.css", "native-assessment.css",
     "native-directory.css", "native-tables.css", "native-catalog.css", "native-groups.css", "native-reference.css",
+    "native-lifecycle.css", "native-environment.css", "native-objects.css", "native-network.css",
     "components/DirectoryWorkspace.js", "components/DirectoryTables.js", "components/DirectoryGroups.js", "components/ReferenceTables.js"];
   const indexed = assets.map((asset) => frontendIndexAsset(indexSource, asset));
 

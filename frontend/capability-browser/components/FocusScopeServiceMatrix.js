@@ -16,7 +16,7 @@
   }
 
   function serviceScopeAttrs(item, kind = "") {
-    if (!utils.text(kind).includes("服务")) return "";
+    if (display.inferredKindKey?.(item, kind) !== "security_technical_service") return "";
     return display.serviceScopeAttrs?.(utils, item) || "";
   }
 
@@ -50,15 +50,19 @@
     const more = rows.length - visible.length;
     return `${visible
       .map((item) => {
-        const kind = item.kind || item.objectKind || fallbackKind;
-        const label = utils.codeTitleOf(item);
-        const isService = utils.text(kind).includes("服务");
-        const annotationText = [isService ? "" : kind, label].filter(Boolean).join(" | ");
+        const declared = item.kind || item.objectKind || fallbackKind;
+        const key = display.inferredKindKey?.(item, declared);
+        const kind = key ? display.label(key, declared) : declared;
+        const isService = key === "security_technical_service" || utils.text(kind).includes("服务");
+        const label = isService && display.serviceText ? display.serviceText(item) : utils.codeTitleOf(item);
+        const annotationText = [isService ? "" : declared, label].filter(Boolean).join(" | ");
         const link = isService && context.focusId && context.relationType === "security_technical_service"
           && item.navigationId && item.id === item.navigationId;
         const tag = link ? "button" : "span";
         const action = link ? ` type="button" data-shell-service-id="${utils.escapeHtml(item.navigationId)}" data-shell-scope-id="${utils.escapeHtml(context.scopeId || "")}" title="查看服务详情"` : "";
-        return `<${tag}${action} class="relation-chip ${technicalChipClass(kind)}"${annotationAttrs(annotationText)}${serviceScopeAttrs(item, kind)} ${capabilityRelationAnchorAttrs(item, kind, context)}>${kind && !isService ? `<em>${utils.escapeHtml(kind)}</em>` : ""}<span class="relation-chip-text">${utils.escapeHtml(label)}</span></${tag}>`;
+        const content = display.technicalChipContent?.(utils, item, { kind, value: label, prefix: isService ? "" : kind })
+          || `<span class="relation-chip-text">${utils.escapeHtml(label)}</span>`;
+        return `<${tag}${action} class="relation-chip ${technicalChipClass(kind)}"${annotationAttrs(annotationText)}${serviceScopeAttrs(item, kind)} ${capabilityRelationAnchorAttrs(item, kind, context)}>${content}</${tag}>`;
       })
       .join("")}${more > 0 ? `<span class="relation-chip muted">+${more}</span>` : ""}`;
   }

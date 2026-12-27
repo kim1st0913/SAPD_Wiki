@@ -2,21 +2,23 @@
 
 > 状态：`active` · 0.5.0 开发中 · 0.4.2 已冻结
 >
-> 更新日期：2026-12-26
+> 更新日期：2026-12-27
 
 范围与执行顺序见 [task_plan.md](task_plan.md)，最近验证见 [progress.md](progress.md)。设计和实现依据从 [文档索引](docs/README.md) 进入，未解决问题见 [Open Issues](docs/06-implementation/open-issues.md)。
 
 ## 当前安排
 
-- 0.5.0 沿用 Web 测试入口 `http://127.0.0.1:5173/`。已在 R3.1 共享前端上实施 R4.2。可从[安全能力清单](http://127.0.0.1:5173/#/knowledge/capabilities)查看字典、分组、标准与回访效果。页面使用正式接口，不展示非业务来源、行号或预览信息。桌面端与安装包待独立验收。
-- 第二批已推送 GitHub main [`1989f84`](https://github.com/kim1st0913/SAPD_Wiki/commit/1989f84b9d0003882dc7f2d79d37c26ef7175fd5) 并核对远端。第三批按[分工和验收范围](task_plan.md)从同一提交分出并已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。65 条项目检查和 124 项合并回归通过，详见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。写入演练仅用隔离副本，协议实验使用本机合成对端。暂不调用真实客户端和代理。
+- 第四批 [3ba131d](https://github.com/kim1st0913/SAPD_Wiki/commit/3ba131d45c58cec7173cf1cb452f0c9aecf433b4) 已推送，远端 main 与本地提交一致。包含 R3.1 和 R4.2 共 88 个文件，提交前 66 条检查及 GitHub 数据边界检查通过。第四批开发从此提交分出，验收使用隔离存储。正式数据替换需用户确认。
+
+- 0.5.0 已按用户确认的 R5.2 更新共享前端。[5173 Web 测试版](http://127.0.0.1:5173/)使用正式接口。可查看[数据生命周期](http://127.0.0.1:5173/#/data-security)、[能力关系图谱入口](http://127.0.0.1:5173/#/capability-mapping)、[标准](http://127.0.0.1:5173/#/standards/mlps-level-3)和[成熟度](http://127.0.0.1:5173/#/workbench/maturity)。本轮未提交、未切换数据包、未替换安装版。
+- 第二批已推送 GitHub main [`1989f84`](https://github.com/kim1st0913/SAPD_Wiki/commit/1989f84b9d0003882dc7f2d79d37c26ef7175fd5) 并核对远端。第三批按[分工和验收范围](task_plan.md)从同一提交分出并已推送 [8993986](https://github.com/kim1st0913/SAPD_Wiki/commit/899398688aa214e73f5846ac77c77b914f5118c5)。65 条项目检查和 124 项合并回归通过，详见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。写入演练仅用隔离副本，协议实验使用本机合成对端。
 
 - 前置核对完成。评估时的源码集合指纹为 `e86f3fb90ce0`，基于 `f3973d7` 和当时工作树。它早于本轮提交准备和 Windows 检查修正。本地详单在 `artifacts/preflight-20261212/`，系统交接在 `artifacts/session-handoff-20261212/`。
 - 首批已推送 GitHub main [`a9f0df82`](https://github.com/kim1st0913/SAPD_Wiki/commit/a9f0df82a16289f7b84c8ea4234420084a57670c)。[首批验收](docs/06-implementation/four-group-acceptance-0.4.3.md)涵盖现行 MCP、审批、工作区和跨模块回访。第二批将已验收的 0.4.3 阶段成果纳入 0.5.0。
-- A 成熟度已按 A1–A8 和 D1–D5 接入[隔离工作区](docs/08-maturity/043-isolated-workspace-acceptance.md)。模板版本、评分文件预览、报告、归档和试用均有独立测试。第三批新增[离线副本迁移、核验和回退](docs/08-maturity/050-storage-rehearsal.md)。正式用户库和安装态仍待验。
-- C 协议及协作的[候选实现与复验](tests/protocol_043/README.md)单独使用 SDK 2.3.0，保留现行正式五工具入口。[第三批协议与任务恢复](docs/06-implementation/protocol-acp-acceptance-0.5.0.md)使用 ACP 合成子进程和 A2A 回环替身。第三方客户端与真实代理尚未接通。OI-200 维持退役。
-- B 第二批共享前端含 Dashboard，沿用 Apple Shell 和莫兰迪配色。用户确认的 R3.1 已在第三批推送后完成共享前端实施。当前为本地预览改动，尚未提交。三档窗口均实测 38 个页面。Web 供测试和看效果，正式交付仍是桌面应用。macOS 和 Windows 安装态各自验收，OI-138 继续暂停。
-- D [数据历史与核查](docs/06-implementation/data-quality-audit-0.4.3.md)确认沿用标准、职能、措施和策略行依据。[第三批隔离副本](docs/06-implementation/data-repair-rehearsal-0.5.0.md)补齐 223 个标准定位，按 46 对既有决定修正 OI-206 的正反查。受保护包未换，OI-207 的 26 项来源已确认，旧库的文件标识、哈希与逐项引用仍需修复。维护包、生命周期包及完整工作台导出预检仍阻断。
+- A 成熟度按 A1–A8 和 D1–D5 接入[本地工作区](docs/08-maturity/050-persistence.md)。Web 和桌面后端均须显式配置，默认保持原有保存方式。隔离环境已验迁入、重启、锁定、报告与另库恢复。真实用户项目未迁入。
+- C [隔离联调](docs/06-implementation/protocol-acp-b4-0.5.0.md)覆盖 SDK 1.28.1 和 2.3.0、合成图像、ACP 及 A2A 中断重接。两代 SDK 客户端和本机 mcp-remote 桥接通过。独立 mcp-remote-client 收到回包后超时。正式默认入口不变，未调用付费代理。OI-200 维持退役。
+- B R3.1 和 R4.2 保留 Apple Shell、字典和表格回访。Web 三档窗口均实测 38 个页面。[macOS 临时 App](apps/macos/SAPDWiki/README.md)已验证窗口、键盘、缩放与原生弹窗。安装态和 Windows 待验。R5.2 恢复 OI-138，四档 Web 几何验证通过，密集图人工可读性和新版 App 仍待验。
+- D [隔离候选](docs/06-implementation/data-publication-rehearsal-0.5.0.md)按[历史裁定](docs/06-implementation/data-quality-audit-0.4.3.md)补齐 26 项措施的 534 条来源，保留 46 对岗位关联，更新 223 个标准定位。维护、生命周期和完整工作台均在隔离目录导出。三份历史工作簿仍缺同哈希原件，常规发布预检保持阻断。正式替换前需用户另行确认。
 - 正式页面继续走 dataClient 和版本化 API，对象身份以显式选中 ID 或后端同粒度响应为准。共享组件和界面延续 [DESIGN.md](DESIGN.md) 与[前端约束](frontend/capability-browser/AGENTS.md)。
 - OI-201 安全运行 R2.1 维持独立本地 Demo，主版本不提供业务入口。恢复迁移另行决策。
 

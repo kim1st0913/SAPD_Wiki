@@ -577,8 +577,7 @@
     `;
   }
 
-  const compactNavigationMedia = "(max-width: 1280px)";
-  const compactNavigation = () => Boolean(window.matchMedia?.(compactNavigationMedia)?.matches);
+  const compactNavigation = () => document.documentElement?.dataset.sapdNavigation === "drawer";
 
   function setNavigationDrawer(open, { focus = true } = {}) {
     const app = document.getElementById("app");
@@ -613,12 +612,13 @@
       if (!collapsed) revealCurrentNavigationAfterExpansion(app?.dataset.shellRoute || "/");
     });
     const updateMode = () => {
-      const hadFocus = app?.classList.contains("navigation-open");
+      const hadFocus = document.activeElement?.closest?.(".app-sidebar, #openNavigation, .shell-compact-brand");
+      const target = compactNavigation() ? document.getElementById("openNavigation") : toggle;
       applySidebarState(!compactNavigation() && readSidebarCollapsed(), { persist: false });
       setNavigationDrawer(false, { focus: false });
-      if (hadFocus) toggle?.focus();
+      if (hadFocus) target?.focus({ preventScroll: true });
     };
-    window.matchMedia?.(compactNavigationMedia)?.addEventListener("change", updateMode);
+    document.addEventListener("sapd:navigation-layout", updateMode);
     updateMode();
     document.addEventListener("keydown", (event) => {
       const area = event.target.closest?.(".app-sidebar, .shell-catalogue, .dashboard-domains");

@@ -16,7 +16,7 @@ MAX_RESULT = 256 * 1024
 ACP = "acp-local"
 A2A = "a2a-loopback"
 IN_FLIGHT = {"dispatching", "running", "waiting_input", "waiting_auth", "cancelling"}
-TERMINAL = {"failed", "quarantined", "cancelled", "accepted_draft", "rejected"}
+TERMINAL = {"expired", "failed", "quarantined", "cancelled", "accepted_draft", "rejected"}
 
 
 class JobError(Exception):
@@ -69,6 +69,7 @@ def validate_request(action, data):
         "approve": {"manifest_sha256"},
         "cancel": set(),
         "reconcile": set(),
+        "retry": {"manifest_sha256"},
         "review": {"result_sha256", "decision"},
         "input": {"pending_id", "attempt_id", "pending_digest", "choice"},
     }[action] | {"request_id"}

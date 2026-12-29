@@ -262,12 +262,17 @@
       n.th = n.lines.length * 15 + 5;
     }
   }
-  function arrange(nodes, edges, root, w, h) {
+  function arrange(nodes, edges, root, w, h, extra) {
+    // Keep the dense router's desktop proportions when the drawer frees up space.
+    // The actual canvas still owns framing and can use the additional width.
+    const placement = components.CapabilityNetworkPlacement;
+    const dense = extra && placement.dense(Layout.family(nodes, edges, root), root, edges.length - nodes.length + 1);
+    const planWidth = dense ? Math.max(520, w - extra) : w;
     const hash = JSON.stringify([
       root.key,
       nodes.map((n) => [n.key, n.tw, n.th, n.r]),
       edges.map((e) => [e.a.key, e.b.key]),
-      w,
+      planWidth,
       h,
     ]);
     let result = layoutCache.get(hash);
@@ -275,7 +280,7 @@
       Layout.load(nodes, edges, result.state);
       return { ...result.plane };
     }
-    const plane = Layout.plan(nodes, edges, root, w, h);
+    const plane = Layout.plan(nodes, edges, root, planWidth, h);
     layoutCache.set(hash, { state: Layout.save(nodes, edges), plane: { ...plane } });
     if (layoutCache.size > 12) layoutCache.delete(layoutCache.keys().next().value);
     return plane;
@@ -594,7 +599,8 @@
       initGeometry(visible, local || root);
       const core = visible.filter((n) => n.kind !== "control"),
         basic = links.filter((e) => e.b.kind !== "control");
-      plane = arrange(core, basic, local || root, w, h);
+      const gained = local || box.classList.contains("net-full") ? 0 : components.AdaptiveUiScale?.navigationGain;
+      plane = arrange(core, basic, local || root, w, h, gained);
       if (visible.length > core.length) blossom(visible, links, plane, root, w, h);
       if (pins.size && !plane.branch && !local)
         for (const [key, v] of pins) {

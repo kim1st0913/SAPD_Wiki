@@ -221,7 +221,8 @@ class LocalStore(unittest.TestCase):
         self.assertIsNone(comparison["difference"])
         self.assertTrue(any(row["eligible"] for row in comparison["rows"]))
         self.assertTrue(any(not row["eligible"] and row["reason"] for row in comparison["rows"]))
-        for change in ({"result": None}, {"resultStale": True}, {"template": {}},
+        for change in ({"result": None}, {"result": ["无法确认的旧结果"]}, {"resultStale": True}, {"template": {}},
+                       {"project": {**prior["project"], "algorithmVersion": "未知旧版本"}},
                        {"project": {**prior["project"], "snapshotMissing": True}},
                        {"project": {**prior["project"], "organization": "乙企业"}}):
             unavailable = w._comparison(current, {**prior, **change})
@@ -264,6 +265,36 @@ class LocalStore(unittest.TestCase):
         self.assertNotIn("reportDiagnostic", restored)
         self.assertEqual(self.req("history", restored, artifactId=artifact)["markdown"].encode(), data)
         self.assertEqual(self.req("report", original, **formal)["project"]["revision"], restored["project"]["revision"])
+
+    def test_missing_report_cannot_replace_or_erase_locked_comparison_basis(self):
+        original, formal = self.formal_ready()
+        prior = self.req("report", original, **formal)
+        follow = self.req("create", id="two", project={**self.project, "name": "同口径复评"}, source=self.source,
+                          previousProjectId="one", previousRevision=prior["project"]["revision"])
+        rows = deepcopy(follow["scoreEntries"])
+        for row in rows:
+            row.update(elements=dict.fromkeys(m.ELEMENT_KEYS, "L3"),
+                       targetElements=dict.fromkeys(m.ELEMENT_KEYS, "L4"), status="scored")
+        active = self.req("complete", self.req("save", follow, scoreEntries=rows))
+        comparison = active["comparison"]
+        self.assertEqual((comparison["label"], comparison["difference"]), ("同口径", 0))
+        artifact = prior["currentReport"]["artifactId"]
+        path = self.live / "live" / artifact / "report.md"
+        displaced = self.root / "displaced.md"
+        path.rename(displaced)
+        try:
+            details = api.maturity_workspace_response()["projectDetails"]
+            self.assertIsNone(details["one"]["report"])
+            self.assertTrue(details["one"]["reportDiagnostic"])
+            self.assertEqual(details["two"]["comparison"], comparison)
+            self.req("history", prior, artifactId=artifact, ok=False)
+        finally:
+            displaced.rename(path)
+        details = self.mount(self.live)
+        self.assertEqual(details["two"]["comparison"], comparison)
+        self.assertEqual(details["one"]["report"]["markdown"], path.read_text())
+        missing = w._comparison(active, {**prior, "result": None})
+        self.assertEqual((missing["difference"], missing["rows"]), (None, []))
 
     def test_publication_interrupted_before_and_after_file_commit(self):
         d, formal = self.formal_ready()
@@ -748,6 +779,60 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(included["elements"], dict.fromkeys(m.ELEMENT_KEYS, "L3"))
         self.assertFalse(excluded["isApplicable"])
         self.assertEqual((excluded["note"], excluded["evidenceSummary"]), ("原备注", "保留证据"))
+
+    def test_legacy_manual_locks_and_old_name_partial_import(self):
+        store.init(self.live)
+        self.mount(self.live)
+        d = self.req("create", project={**self.project, "name": "合成  项目"}, source=self.source, intent="adjust")
+        d = self.req("activate", d, template=d["template"])
+        old_name = d["template"]["name"]
+        rows = deepcopy(d["scoreEntries"])
+        ids = [r["itemId"] for r in m._template_business_rows(d["template"])]
+        by_id = {r["scoreItemId"]: r for r in rows}
+        for item in ids[:3]:
+            by_id[item].update(elements=dict.fromkeys(m.ELEMENT_KEYS, "L3"), targetElements=dict.fromkeys(m.ELEMENT_KEYS, "L4"),
+                               dimensionNotes={"tool": "保留工具说明"}, evidenceReference="保留证据", lastUpdateScope="ITEM")
+        by_id[ids[1]].update(l2CurrentIndividuallyAdjusted=False, l2TargetIndividuallyAdjusted=True)
+        d = self.req("save", d, scoreEntries=rows)
+        package = self.req("score_export", d)["package"]
+        d = self.req("save", d, project={**self.project, "name": "更名后的评估"})
+        self.assertIn(old_name, d["project"]["aliases"])
+        book = load_workbook(BytesIO(base64.b64decode(package["workbookBase64"])))
+        sheet = book["评估模板"]
+        sheet["Y3"] = "核对后的备注"
+        sheet["H4"] = "不适用"
+        sheet["Q5"] = "L1"
+
+        def exchange():
+            stream = BytesIO()
+            book.save(stream)
+            return {"workbookBase64": base64.b64encode(stream.getvalue()).decode("ascii")}
+
+        options = dict(exchange=exchange(), partial=True)
+        preview = self.req("score_import", d, **options)
+        self.assertEqual(preview["batch"]["fileTemplateName"], old_name)
+        self.assertEqual(preview["batch"]["templateName"], d["template"]["name"])
+        self.assertFalse(preview["batch"]["sourceVerified"])
+        self.assertEqual([c["manual"] for c in preview["changes"]], [True, True])
+        self.assertEqual([e["row"] for e in preview["rowErrors"]], [5])
+        self.req("score_import", d, **options, preview=preview["preview"], confirm=True, ok=False)
+        saved = self.req("score_import", d, **options, preview=preview["preview"], confirm=True, confirmSource=True)
+        entries = {r["scoreItemId"]: r for r in saved["scoreEntries"]}
+        for item, flags in zip(ids[:2], [(True, True), (False, True)]):
+            self.assertEqual(tuple(entries[item][k] for k in ("l2CurrentIndividuallyAdjusted", "l2TargetIndividuallyAdjusted")), flags)
+            self.assertEqual(entries[item]["evidenceReference"], "保留证据")
+            self.assertEqual(entries[item]["dimensionNotes"]["tool"], "保留工具说明")
+        self.assertFalse(entries[ids[1]]["isApplicable"])
+        self.assertEqual(entries[ids[2]], by_id[ids[2]])
+        self.assertEqual(self.mount(self.live)[saved["project"]["id"]]["scoreEntries"], saved["scoreEntries"])
+        info = book["模板基础信息"]
+        self.assertIn("  ", old_name)
+        info["B2"] = old_name.replace("  ", " ")
+        other = self.req("score_import", saved, exchange=exchange(), partial=True, ok=False)
+        self.assertEqual(other["rowErrors"][0]["code"], "template_name_mismatch")
+        info["B2"], info["B4"] = old_name, "错误版本"
+        bad = self.req("score_import", saved, exchange=exchange(), partial=True, ok=False)
+        self.assertEqual(bad["rowErrors"][0]["code"], "template_version_mismatch")
 
     def test_score_exchange_preserves_literal_notes_and_rejects_stale_preview(self):
         store.init(self.live)

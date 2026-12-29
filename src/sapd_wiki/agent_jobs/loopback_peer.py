@@ -15,7 +15,7 @@ from .models import MAX_RESULT, decode, digest, uid
 class LoopbackPeer:
     def __init__(self, scenario="normal"):
         if scenario not in {"normal", "direct", "hold", "drop", "read_drop", "read_drop_input", "late", "bad_ref", "input", "auth",
-                            "bad_context", "bad_card", "bad_state", "attachment", "failed", "rejected"}:
+                            "supplement_drop", "bad_context", "bad_card", "bad_state", "attachment", "failed", "rejected"}:
             raise ValueError("Unknown A2A fixture")
         self.scenario = scenario
         self.tasks = {}
@@ -109,6 +109,11 @@ class LoopbackPeer:
                 if t["message"] == msg["messageId"] or decode(msg["parts"][0]["text"].encode()) != t["proof"]:
                     raise ValueError()
                 t["state"] = "COMPLETED"
+                if self.scenario == "supplement_drop":
+                    # The remote accepted the evidence but lost its HTTP reply.
+                    # The next read still sees the older input-required state.
+                    t["stale_input"] = True
+                    return None
                 return {"task": self._status(t)}
             if set(msg) != {"messageId", "role", "parts"}:
                 raise ValueError()
@@ -120,7 +125,8 @@ class LoopbackPeer:
             body = json.dumps(result, ensure_ascii=False)
             if self.scenario == "direct":
                 return {"message": {"messageId": uid(), "role": "ROLE_AGENT", "parts": [{"text": body}]}}
-            state = {"input": "INPUT_REQUIRED", "auth": "AUTH_REQUIRED", "failed": "FAILED",
+            state = {"input": "INPUT_REQUIRED", "supplement_drop": "INPUT_REQUIRED",
+                     "auth": "AUTH_REQUIRED", "failed": "FAILED",
                      "rejected": "REJECTED", "bad_state": "INVALID"}.get(self.scenario, "WORKING")
             t = {"id": uid(), "contextId": uid(), "body": body, "state": state, "proof": proof,
                  "message": msg["messageId"], "start": time.monotonic()}
@@ -137,6 +143,8 @@ class LoopbackPeer:
                 t["state"] = "COMPLETED" if self.scenario == "late" else "CANCELED"
         elif match[2] == "?historyLength=0" and data is None:
             self.counts["get"] += 1
+            if t.pop("stale_input", False):
+                return self._status({**t, "state": "INPUT_REQUIRED"})
             if self.scenario in ("read_drop", "read_drop_input") and t.get("dropped_reads", 0) < 3:
                 t["dropped_reads"] = t.get("dropped_reads", 0) + 1
                 if self.scenario == "read_drop_input":

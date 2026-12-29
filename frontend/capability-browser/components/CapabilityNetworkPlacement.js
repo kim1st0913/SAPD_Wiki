@@ -145,5 +145,94 @@
     if (left >= x - w / 2 && right <= x + w / 2 && top >= y - h / 2 && bottom <= y + h / 2) return centre;
     return { x: (left + right) / 2, y: (top + bottom) / 2, ww: right - left + 8, hh: bottom - top + 8 };
   }
-  components.CapabilityNetworkPlacement = { dense, refine, tidy, framing };
+
+  // Compact an oversized planar drawing without shrinking individual labels.
+  // Move overlapping boxes apart along their shallower axis, then push each
+  // obstructed segment and the blocking label in opposite directions.
+  function relax(points, segments, width, height) {
+    for (let round = 0; round < 160; round++) {
+      let error = 0;
+      for (const [i, a] of points.entries()) {
+        for (let j = 0; j < i; j++) {
+          const b = points[j];
+          const left = a.x + a.r - (b.x + b.l) + 7, right = b.x + b.r - (a.x + a.l) + 7;
+          if (left <= 0 || right <= 0) continue;
+          const up = a.y + a.b - (b.y + b.t) + 7, down = b.y + b.b - (a.y + a.t) + 7;
+          const overlap = Math.min(left, right, up, down);
+          if (overlap <= 0) continue;
+          error = Math.max(error, overlap);
+          const axis = overlap === left || overlap === right ? "x" : "y";
+          const shift = overlap === left || overlap === up ? -overlap / 2 : overlap / 2;
+          a[axis] += shift;
+          b[axis] -= shift;
+        }
+      }
+      for (const [a, b] of segments) {
+        const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy) || 1;
+        const x = -dy / length, y = dx / length;
+        const l = Math.min(a.x, b.x) - 3, t = Math.min(a.y, b.y) - 3;
+        const r = Math.max(a.x, b.x) + 3, bottom = Math.max(a.y, b.y) + 3;
+        for (const p of points) {
+          if (p === a || p === b || p.x + p.r < l || p.y + p.b < t || p.x + p.l > r || p.y + p.t > bottom) continue;
+          const cx = p.x + (p.l + p.r) / 2 - a.x, cy = p.y + (p.t + p.b) / 2 - a.y;
+          const side = x * cx + y * cy;
+          const depth = Math.abs(x) * ((p.r - p.l) / 2 + 2.6) + Math.abs(y) * ((p.b - p.t) / 2 + 2.6) - Math.abs(side);
+          if (depth <= 0) continue;
+          // Distribute the displacement by distance along the segment.
+          const v = Math.min(1, Math.max(0, (cx * dx + cy * dy) / (length * length))), u = 1 - v;
+          const shift = (side < 0 ? -depth : depth) / (1 + v * v + u * u);
+          error = Math.max(error, depth);
+          p.x += x * shift;
+          p.y += y * shift;
+          a.x -= x * shift * u;
+          a.y -= y * shift * u;
+          b.x -= x * shift * v;
+          b.y -= y * shift * v;
+        }
+      }
+      for (const p of points) {
+        const x = Math.max(6 - p.l, Math.min(p.x, width - 6 - p.r));
+        const y = Math.max(6 - p.t, Math.min(p.y, height - 6 - p.b));
+        error = Math.max(error, Math.abs(x - p.x), Math.abs(y - p.y));
+        p.x = x;
+        p.y = y;
+      }
+      if (error < 0.3) break;
+    }
+  }
+
+  function tighten(nodes, edges, plane, w, h, geometry) {
+    const frame = framing(nodes, edges, plane, w, h);
+    if (Math.min(w / frame.ww, h / frame.hh) >= 0.72 || edges.some((e) => e.path.length !== 2)) return plane;
+    const { pose, pierces, cut, meet } = geometry;
+    if (cut(edges).pairs) return plane;
+    const points = nodes.map(({ x, y, box }) => ({ l: box.l - x, r: box.r - x, t: box.t - y, b: box.b - y }));
+    const segments = edges.map(({ a, b }) => [points[nodes.indexOf(a)], points[nodes.indexOf(b)]]);
+    // Start in the original orientation, then try a shallow turn and two
+    // different spreads at each golden-angle sample for competing branches.
+    for (let step = -1; step < 24; step++) {
+      const scale = step < 0 ? 0.82 : 0.72;
+      const width = Math.round(w / scale), height = Math.round(h / scale);
+      const k = Math.ceil(step / 3), sample = Math.max(0, step % 3);
+      const angle = sample ? k * 2.399963 : -k * Math.PI / 18, spread = [1, 1.35, 1.2][sample];
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      nodes.forEach((n, i) => {
+        const x = (n.x - frame.x) / frame.ww, y = (n.y - frame.y) / frame.hh;
+        points[i].x = width * (0.5 + spread * (cos * x - sin * y));
+        points[i].y = height * (0.5 + spread * (sin * x + cos * y));
+      });
+      relax(points, segments, width, height);
+      // Candidate positions stay private until every edge and box is valid.
+      const poses = nodes.map((n, i) => pose(n, points[i].x, points[i].y, n.side));
+      if (poses.some(({ box }, i) => box.r > width || box.b > height ||
+          poses.some((p, j) => i < j && meet(box, p.box, 4)))) continue;
+      const lines = segments.map(([a, b]) => ({ path: [a, b] }));
+      if (cut(lines).pairs || segments.some(([a, b]) => poses.some(({ box }, i) =>
+          points[i] !== a && points[i] !== b && pierces(a, b, box, 1.8)))) continue;
+      nodes.forEach((n, i) => Object.assign(n, poses[i]));
+      return { ...plane, w: width, h: height };
+    }
+    return plane;
+  }
+  components.CapabilityNetworkPlacement = { dense, refine, tidy, framing, tighten };
 })();

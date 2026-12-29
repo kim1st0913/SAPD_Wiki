@@ -304,6 +304,8 @@ const suites = {
     description: "本地运行态 smoke",
     commands: [
       command("runtime:server", "本地项目服务状态和身份检查", "python3", (ctx) => ctx.guardArgs),
+      command("runtime:measure-sources", "OI-207 已确认措施原文与运行时来源逐条比对", ".venv-local-mcp-web/bin/python", (ctx) =>
+        withUrl(["-B", "scripts/verify_measure_sources_050.py"], ctx)),
       command("runtime:content", "本地内容和 API smoke", "node", (ctx) => withUrl(["scripts/frontend_content_smoke_check.mjs"], ctx)),
       command("runtime:search", "全局搜索页 HTTP/API smoke", "node", (ctx) =>
         withOptionalChrome(withUrl(["scripts/frontend_smoke_check.mjs", "--page", "search", "--route", "/search?q=M-PM.PR-00"], ctx), ctx),
@@ -358,6 +360,7 @@ const suites = {
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:agent-fixtures", "合成 ACP 子进程及 A2A 回环协作回归", ".venv-local-mcp-web/bin/python", [
         "-B", "-m", "unittest", "tests.agent_jobs.test_jobs",
+        "tests.protocol_043.test_jobs_b8", "tests.protocol_043.test_standalone_b8",
       ], { env: { PYTHONPATH: "src" } }),
       command("mcp:frontend-system-settings", "系统设置与 AI 集成前端契约", "node", [
         "scripts/audit_frontend_system_settings_contract.mjs",
@@ -423,6 +426,7 @@ const suites = {
         "tests.test_content_offline_bundle_t5",
         "tests.test_delivery_release_control",
         "tests.test_verify_mac_dmg_artifacts",
+        "tests.test_measure_sources_050",
         "tests.test_macos_release_050",
         "tests.test_macos_runtime_050",
       ], { env: { PYTHONPATH: "src" } }),

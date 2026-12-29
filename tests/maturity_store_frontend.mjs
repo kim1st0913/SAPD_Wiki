@@ -9,7 +9,7 @@ const componentPath = "frontend/capability-browser/components/MaturityAssessment
 const component = readFileSync(componentPath, "utf8");
 const source = readFileSync("scripts/audit_maturity_p2_regressions.mjs", "utf8");
 const harness = source.slice(source.indexOf("function maturityHarness("), source.indexOf("function deferred("))
-  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, publishReport, importTemplate, entryIsStarted, storageNotice, renderLifecycle, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
+  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, applyL2BatchDraftToChildren, renderImprovementRoadmap, updateImprovementRoadmapField, publishReport, importTemplate, entryIsStarted, storageNotice, renderLifecycle, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
 const setup = new Function("assert", "component", "componentPath", "vm", harness + "\nreturn maturityHarness();");
 const h = setup(assert, component, componentPath, vm);
 const workspaceId = "b".repeat(32);
@@ -820,6 +820,105 @@ for (const mode of ["accepted", "rejected", "stale-preview"]) {
   }
 }
 console.log("pre-publication auto-save drains delayed keystrokes, rejects stale previews and blocks failed saves");
+
+// A legacy child can use a single ITEM marker for both current and target.
+for (const persistence of ["local_sqlite", "browser_local_only"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  ui.model.workspace = { workspaceId, storageVersion: 2, persistence };
+  const items = [{ id: "only" }];
+  const dirty = { current: true, currentDimensions: new Set(["organization"]), targetDimensions: new Set(),
+    currentNoteDimensions: new Set(), targetNoteDimensions: new Set() };
+  for (const prior of ["legacy", "explicit", "notes"]) {
+    const entry = { scoreItemId: "only", lastUpdateScope: "ITEM", isApplicable: true,
+      elements: { data: "L2" }, targetElements: { data: "L4" }, dimensionNotes: { data: "独立现状说明" },
+      targetDimensionNotes: { data: "独立目标说明" } };
+    if (prior === "explicit") Object.assign(entry, { l2CurrentIndividuallyAdjusted: true, l2TargetIndividuallyAdjusted: true });
+    if (prior === "notes") Object.assign(entry, { elements: {}, targetElements: {} });
+    const d = { scoreEntries: [entry] };
+    ui.applyL2BatchDraftToChildren(d, "cap", items, { current: { organization: "L3" } }, dirty);
+    const locks = ui.capabilityL2SideLockState(d, items);
+    assert.ok(locks.target && locks.current, persistence + " " + prior);
+    assert.equal(entry.dimensionNotes.data, "独立现状说明");
+    assert.equal(entry.targetDimensionNotes.data, "独立目标说明");
+    assert.equal(entry.elements.data, prior === "notes" ? undefined : "L2");
+    assert.equal(entry.targetElements.data, prior === "notes" ? undefined : "L4");
+    const excluded = structuredClone({ ...entry, isApplicable: false });
+    d.scoreEntries = [excluded];
+    const before = JSON.stringify(excluded);
+    ui.applyL2BatchDraftToChildren(d, "cap", items, { current: { organization: "L2" } }, dirty);
+    assert.equal(JSON.stringify(excluded), before);
+  }
+}
+console.log("single-dimension saves preserve untouched manual values, explanations, locks and excluded entries");
+
+// Four new levels do not imply consent to replace the explanations.
+for (const side of ["current", "target"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const dims = ["organization", "process", "tool", "data"];
+  const items = [{ id: "A" }, { id: "B" }];
+  const notes = side === "current" ? "dimensionNotes" : "targetDimensionNotes";
+  const opposite = side === "current" ? "target" : "current";
+  for (const mode of ["levels", "partial", "replace", "clear", "empty"]) {
+    const d = { scoreEntries: items.map(({ id }) => ({
+      scoreItemId: id, isApplicable: true, lastUpdateScope: "ITEM",
+      elements: { organization: "L1" }, targetElements: { organization: "L5" },
+      [notes]: mode === "empty" ? {} : { process: "流程说明" + id, data: "数据说明" + id },
+      ...(id === "A" ? { l2CurrentIndividuallyAdjusted: true, l2TargetIndividuallyAdjusted: true } : {}),
+    })) };
+    const dirty = { currentDimensions: new Set(), targetDimensions: new Set(), currentNoteDimensions: new Set(),
+      targetNoteDimensions: new Set(), [side]: true, [side + "Dimensions"]: new Set(dims) };
+    if (mode === "partial") dirty[side + "NoteDimensions"].add("process");
+    if (["replace", "clear"].includes(mode)) dirty[side + "NoteDimensions"] = new Set(["process", "data"]);
+    const draft = { [side]: Object.fromEntries(dims.map(key => [key, "L3"])),
+      [side + "Notes"]: mode === "clear" ? {} : { process: "统一流程", data: "统一数据" } };
+    ui.applyL2BatchDraftToChildren(d, "cap", items, draft, dirty);
+    const protectedNote = mode === "levels" || mode === "partial";
+    for (const entry of d.scoreEntries) {
+      const locks = ui.capabilityL2SideLockState(d, [{ id: entry.scoreItemId }]);
+      assert.equal(locks[side], protectedNote, [side, mode, entry.scoreItemId].join("/"));
+      assert.equal(locks[opposite], true);
+      if (protectedNote) assert.equal(entry[notes].data, "数据说明" + entry.scoreItemId);
+      if (mode === "replace") assert.equal(entry[notes].data, "统一数据");
+      if (mode === "clear") assert.equal(Object.keys(entry[notes]).length, 0);
+    }
+  }
+}
+console.log("full level edits keep untouched current and target explanations protected until explicit replacement or clearing");
+
+// A note entered after a uniform batch overrides its explicit false marker,
+// even when the score itself is unchanged.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  const entry = { scoreItemId: "only", isApplicable: true, elements: {}, targetElements: {},
+    l2CurrentIndividuallyAdjusted: false, l2TargetIndividuallyAdjusted: false };
+  const d = { project: { ...project, status: "scoring" }, scoreEntries: [entry],
+    template: { scoreItems: [{ id: "only" }] } };
+  Object.assign(ui.model, { route: "/workbench/maturity/p", details: { p: d },
+    workspace: { workspaceId, storageVersion: 2, persistence: "local_sqlite" } });
+  ui.window.sapdDataClient = { maturityProject: () => ({ data: { ok: true, unchanged: true } }) };
+  for (const [selector, field] of [["[data-score-dimension-note]", "scoreDimensionNote"], ["[data-score-target-dimension-note]", "scoreTargetDimensionNote"]]) {
+    ui.handleInput({ target: { matches: rule => rule === selector,
+      dataset: { scoreItemId: "only", [field]: "data" }, value: "补充说明" } });
+    await ui.flushWrites(d);
+    assert.equal(entry.l2CurrentIndividuallyAdjusted, true);
+    assert.equal(entry.l2TargetIndividuallyAdjusted, field === "scoreTargetDimensionNote");
+  }
+}
+
+// Tracking keeps past actions, but must not misrepresent their saved levels as today's result.
+{
+  const ui = setup(assert, component, componentPath, vm);
+  ui.model.workspace = { workspaceId, storageVersion: 2, persistence: "local_sqlite" };
+  const d = { project, result: { gapItems: [], capabilityResults: [
+    { id: "A", name: "本次能力", code: "A", currentLevel: "L4", targetLevel: "L4", gapIndex: 0 }] },
+    improvementRoadmap: [{ capabilityId: "A", currentLevel: "L1", targetLevel: "L3", owner: "原负责人", priority: "P1", priorityScore: 85 },
+      { capabilityId: "B", capabilityName: "移出范围", currentLevel: "L2", targetLevel: "L4", action: "保留历史行动" }] };
+  const original = JSON.stringify(d);
+  const markup = ui.renderImprovementRoadmap(d);
+  for (const value of ["本次能力", "原负责人", "L4 → L4", "差距 0.00", "移出范围", "保留历史行动", "— → —"]) assert.ok(markup.includes(value), value);
+  assert.doesNotMatch(markup, /L1 → L3|L2 → L4|85\.0/);
+  assert.equal(JSON.stringify(d), original);
+}
 
 // The first publication completed on the server but its HTTP response was lost.
 // A second preview at the obsolete revision would fail before recovering it.

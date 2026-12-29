@@ -884,12 +884,12 @@
     if (!nodes.length || !root || w <= 0 || h <= 0) throw Error("No visible network surface");
     let g = layout(nodes, links, root, w, h);
     if (g.w > w || g.h > h) g = compact(nodes, links, g, w, h);
-    return g;
+    return withinBudget(nodes, links) ? components.CapabilityNetworkPlacement.tighten(nodes, links, g, w, h, api) : g;
   }
 
   Object.assign(api, {
     plan, layout, pack, family, moveClear, save, load,
-    pose, vacant, pierces, intersects, crossing, segmentHitsBox, len,
+    pose, vacant, meet, pierces, intersects, crossing, segmentHitsBox, len,
     solve, route, cut, fragments,
   });
   components.CapabilityNetworkLayout = api;

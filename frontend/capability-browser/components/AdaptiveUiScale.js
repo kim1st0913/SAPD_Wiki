@@ -4,6 +4,7 @@
   const MAX_SCALE = 1.6;
   const BASE_VIEWPORT_WIDTH = 1920;
   const COMPACT_VIEWPORT_WIDTH = 1280;
+  const MIN_SIDEBAR_WIDTH = 238;
   const WIDE_LAYOUT_WIDTH = 1800;
   const MIN_LOGICAL_HEIGHT = 700;
   let frameId = 0;
@@ -43,7 +44,20 @@
     root.style.setProperty("--sapd-ui-logical-viewport-width", `${logicalWidth}px`);
     root.style.setProperty("--sapd-ui-logical-viewport-height", `${logicalHeight}px`);
     root.dataset.sapdUiScale = String(scale);
-    root.dataset.sapdUiLayout = layoutForViewport(viewportWidth);
+    root.dataset.sapdUiLayout = layoutForViewport(logicalWidth);
+    // Dock the full sidebar only once the compact workspace fits beside it.
+    const spare = logicalWidth - COMPACT_VIEWPORT_WIDTH;
+    const navigation = spare < MIN_SIDEBAR_WIDTH ? "drawer" : "docked";
+    const preferred = clamp(logicalWidth * 0.169, MIN_SIDEBAR_WIDTH, 266);
+    root.style.setProperty("--sapd-ui-sidebar-width", `${clamp(spare, MIN_SIDEBAR_WIDTH, preferred)}px`);
+    // Ease in the routing reserve so a single pixel above compact cannot
+    // suddenly deprive a dense graph of a full sidebar of usable width.
+    const reserve = Math.max(0, spare) ** 2 / preferred;
+    components.AdaptiveUiScale.navigationGain = Math.max(0, Math.round(Math.min(reserve, preferred - spare)));
+    if (root.dataset.sapdNavigation !== navigation) {
+      root.dataset.sapdNavigation = navigation;
+      document.dispatchEvent?.(new Event("sapd:navigation-layout"));
+    }
     return scale;
   }
 

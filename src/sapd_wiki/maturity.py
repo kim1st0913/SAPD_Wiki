@@ -2456,7 +2456,7 @@ def _load_maturity_workbook(exchange: dict[str, Any]) -> tuple[Any | None, list[
 def _workbook_metadata(workbook: Any) -> dict[str, str]:
     sheet = workbook[MATURITY_INFO_SHEET]
     return {
-        _business_cell(sheet.cell(row, 1).value): _business_cell(sheet.cell(row, 2).value)
+        _business_cell(sheet.cell(row, 1).value): _text(sheet.cell(row, 2).value)
         for row in range(1, min(sheet.max_row, 30) + 1)
         if _business_cell(sheet.cell(row, 1).value) and _business_cell(sheet.cell(row, 2).value)
     }
@@ -2521,13 +2521,30 @@ def _read_assessment_rows(workbook: Any) -> tuple[list[dict[str, Any]], list[dic
                 header_checks[2, start + offset] = label
     if max_column > 26 or max_row > 10000:
         return [], [{"row": 0, "code": "header_invalid", "message": "工作表超出约定的行列范围。"}]
-    for merged in sheet.merged_cells.ranges:
-        if merged.max_row > 2 and (merged.min_row < 3 or merged.max_col > 5 or merged.min_col != merged.max_col):
+    spans = sorted((span for span in sheet.merged_cells.ranges if span.max_row > 2),
+                   key=lambda span: (span.min_col, span.min_row, span.max_row))
+    ends = {}
+    for merged in spans:
+        if merged.min_row < 3 or merged.max_col > 5 or merged.min_col != merged.max_col:
             return [], [{"row": merged.min_row, "code": "merge_invalid", "message": "数据区域只能在前五列按业务层级纵向合并。"}]
+        if merged.min_row <= ends.get(merged.min_col, 0):
+            return [], [{"row": merged.min_row, "code": "merge_overlap", "message": f"合并区域 {merged} 与其他区域重叠，请拆分后重试。"}]
+        ends[merged.min_col] = merged.max_row
     for (row, column), expected in header_checks.items():
         if _business_cell(sheet.cell(row, column).value) != expected:
             return [], [{"row": row, "code": "header_invalid", "message": f"评估模板第 {column} 列表头应为“{expected}”。"}]
     merged_values = _merged_value_map(sheet)
+    # D and E identify one focus together. Neither may span a different
+    # parent or counterpart, even when that cell is repeated unmerged.
+    for span in spans:
+        columns = range(1, 6 if span.min_col >= 4 else span.min_col)
+        def context(row):
+            return tuple(_business_cell(merged_values.get((row, col), sheet.cell(row, col).value)) for col in columns)
+        parent = context(span.min_row)
+        for row in range(span.min_row + 1, span.max_row + 1):
+            if context(row) != parent:
+                return [], [{"row": row, "code": "merge_hierarchy_invalid",
+                             "message": f"合并区域 {span} 在第 {row} 行跨越了不同上级或关注点，请按业务层级拆分。"}]
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     for row_number in range(3, max_row + 1):
@@ -3255,9 +3272,16 @@ def import_maturity_score_exchange(payload: dict[str, Any]) -> dict[str, Any]:
                        for k in ("elements", "dimensionNotes", "targetElements", "targetDimensionNotes")}}
         before, after = comparable(previous), comparable(entry)
         if before != after:
+            # Preserve a legacy individual edit when an import replaces the
+            # shared ITEM marker, even for notes-only or N/A changes.
+            if previous.get("lastUpdateScope") == "ITEM":
+                for flag, fields in (("l2CurrentIndividuallyAdjusted", ("elements", "reviewElements", "dimensionNotes")),
+                                     ("l2TargetIndividuallyAdjusted", ("targetElements", "targetDimensionNotes"))):
+                    if flag not in previous and any(_text(value) for key in fields for value in _dict(previous.get(key)).values()):
+                        entry[flag] = True
             changes.append({"row": row["row"], "itemInstanceId": expected["itemId"],
                             "path": " / ".join(filter(None, _business_row_key(expected))),
-                            "manual": bool(previous.get("l2CurrentIndividuallyAdjusted") or previous.get("l2TargetIndividuallyAdjusted")),
+                            "manual": bool(entry.get("l2CurrentIndividuallyAdjusted") or entry.get("l2TargetIndividuallyAdjusted")),
                             "before": before, "after": after})
             entry["lastUpdatedAt"] = _now()
         else:

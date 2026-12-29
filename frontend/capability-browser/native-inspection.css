@@ -50,12 +50,11 @@
 #app .shell-nav-link:is([data-app-route="/development-security"],[data-app-route="/data-security"]) { gap:7px }
 #app:not(.sidebar-collapsed) .shell-nav-link em { flex:none }
 #app:not(.sidebar-collapsed) .shell-nav-link span { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.35 }
-@media(max-width:1280px) {
-  #app #openNavigation, #app .shell-compact-brand { display:flex }
-  #app .shell-compact-brand { gap:7px; white-space:nowrap; margin-right:8px }
-  #app .shell-compact-brand b { font-size:17px; letter-spacing:-.4px }
-  html[data-sapd-ui-layout="compact"] #app .shell-nav-link { min-height:44px }
-}
+html[data-sapd-navigation="drawer"] #app #openNavigation,
+html[data-sapd-navigation="drawer"] #app .shell-compact-brand { display:flex }
+#app .shell-compact-brand { flex:none; gap:7px; white-space:nowrap; margin-right:8px }
+#app .shell-compact-brand b { font-size:17px; letter-spacing:-.4px }
+html[data-sapd-navigation="drawer"] #app .shell-nav-link { min-height:44px }
 @media(max-width:1279px) {
   /* One continuous inspector underneath the local toolbar. Preserve the
      table's scroll owner and geometry while it is out of the tab sequence. */

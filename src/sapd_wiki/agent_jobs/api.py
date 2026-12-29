@@ -63,7 +63,7 @@ class AgentJobApi:
                     raise JobError("INVALID_QUERY")
                 data = self.service.recent(owner, url.query.removeprefix("before=") or None)
                 return 200, {"contract_version": CONTRACT, "data": data}
-            route = re.fullmatch(ROOT + r"(?:/([0-9a-f]{32})(?:/(approve|cancel|review|input|reconcile))?)?", url.path)
+            route = re.fullmatch(ROOT + r"(?:/([0-9a-f]{32})(?:/(approve|cancel|review|input|reconcile|retry))?)?", url.path)
             if not route or url.netloc or url.scheme or url.fragment:
                 raise JobError("NOT_FOUND", 404)
             job_id, action = route.groups()

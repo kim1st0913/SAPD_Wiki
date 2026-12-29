@@ -1,7 +1,7 @@
 /* R3.1 shared Web and desktop shell. AdaptiveUiScale owns the logical viewport.
    Preserve the live status controls and the compact navigation drawer. */
 #app.app-shell-integrated {
-  --app-sidebar-expanded-width: clamp(238px, 16.9vw, 266px);
+  --app-sidebar-expanded-width: var(--sapd-ui-sidebar-width, 238px);
   --shell-table-head: linear-gradient(#f8fafd, #eff4f9);
   --shell-pressable: linear-gradient(#fff, #f6f9fc);
   --shell-mono: "SF Mono", ui-monospace, Menlo, monospace;

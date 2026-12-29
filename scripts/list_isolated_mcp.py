@@ -1,9 +1,9 @@
-"""List SAPD's synthetic tools via an installed mcp-remote stdio bridge. No external URL option."""
+"""List SAPD synthetic tools via a standalone MCP SDK client or an installed stdio bridge."""
 from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from hashlib import sha256
 import json
 import os
@@ -23,6 +23,7 @@ GUARD = ROOT / "tests" / "protocol_043" / "loopback_only.cjs"
 NAMES = ["search_knowledge", "get_knowledge_object", "get_related_knowledge",
          "get_source_evidence", "get_knowledge_version"]
 LEGACY = "2025-11-25"
+MODERN = "2026-07-28"
 VERSION_FIELDS = ("knowledge_version", "policy_version", "identity_version", "grant_version")
 OUTPUT_FIELDS = {"contract_version", "source_channel", "content_trust", "data", "page",
                  "warnings", "correlation_id", *VERSION_FIELDS}
@@ -186,6 +187,72 @@ async def bridge_session(ready, package, timeout=12):
             await stop(proxy)
 
 
+class Standalone:
+    """Public SDK calls only. The SDK owns the transport, callbacks and request IDs."""
+
+    def __init__(self, client, version, negotiated, loaded, handshake, timeout):
+        self.client, self.version, self.negotiated = client, version, negotiated
+        self.loaded, self.handshake, self.timeout = loaded, handshake, timeout
+
+    async def list_tools(self):
+        async with asyncio.timeout(self.timeout):
+            result = (await self.client.list_tools()).model_dump(by_alias=True, exclude_none=True)
+        checked_directory(result)
+        return result, self.handshake, perf_counter()
+
+    async def rpc(self, method, *, name, arguments):
+        if method != "tools/call" or name not in NAMES:
+            raise ValueError("Unexpected standalone operation")
+        async with asyncio.timeout(self.timeout):
+            reply = await self.client.call_tool(name, arguments=arguments)
+        return reply.model_dump(by_alias=True, exclude_none=True)
+
+
+@asynccontextmanager
+async def sdk_lifetime(close_timeout=5):
+    # Enter the timeout outside the SDK's own async contexts so cancellation
+    # unwinds on the original task, including when opening the session fails.
+    async with asyncio.timeout(None) as deadline, AsyncExitStack() as stack:
+        try:
+            yield stack
+        finally:
+            deadline.reschedule(asyncio.get_running_loop().time() + close_timeout)
+    if deadline.expired():
+        raise TimeoutError("Standalone client shutdown timed out")
+
+
+@asynccontextmanager
+async def standalone_session(ready, timeout):
+    endpoint(ready)
+    from importlib.metadata import version
+    sdk = version("mcp")
+    async with sdk_lifetime() as stack:
+        if sdk == "2.3.0" and version("mcp-types") == sdk:
+            from mcp.client import Client
+            loaded = perf_counter()
+            async with asyncio.timeout(timeout):
+                instance = Client(ready["url"], mode="auto", read_timeout_seconds=timeout)
+                client = await stack.enter_async_context(instance)
+                negotiated = client.protocol_version
+        elif sdk == "1.28.1":
+            import httpx
+            from mcp import ClientSession
+            from mcp.client.streamable_http import streamable_http_client
+            loaded = perf_counter()
+            async with asyncio.timeout(timeout):
+                http = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
+                read, write, _ = await stack.enter_async_context(
+                    streamable_http_client(ready["url"], http_client=http, terminate_on_close=False))
+                client = await stack.enter_async_context(ClientSession(read, write))
+                negotiated = (await client.initialize()).protocolVersion
+        else:
+            raise ValueError("Unsupported standalone SDK")
+        expected = MODERN if sdk == "2.3.0" and ready["profile"] == "candidate" else LEGACY
+        if negotiated != expected:
+            raise ValueError("Unexpected standalone protocol version")
+        yield Standalone(client, sdk, negotiated, loaded, perf_counter(), timeout)
+
+
 def checked_first_query(result):
     """Require the exact business object for the fixed common/limit=1 fixture query."""
     if (result.get("isError", False) is not False or "error" in result
@@ -217,7 +284,7 @@ def verify_observation(first, observation, *, mode="bridge"):
         raise ValueError("Connection or audit did not match the first query")
 
 
-def checked_five(results, observation):
+def checked_five(results, observation, *, mode="bridge"):
     """Tie every fixture result to its own successful, anonymous audit record."""
     if list(results) != NAMES:
         raise ValueError("Incomplete call sequence")
@@ -232,9 +299,11 @@ def checked_five(results, observation):
     if not isinstance(calls, list) or len(calls) != 5:
         raise ValueError("Expected five audited calls")
     connections = {k: v for k, v in observation.items() if k != "calls"}
+    n = {"bridge": 2, "discover": 0, "initialize": 1}[mode]
     if (type(connections.get("initializations")) is not int or type(connections.get("bridge_probes")) is not int
-            or connections != {"initializations": 2, "bridge_probes": 1, "protocols": [LEGACY, LEGACY]}):
-        raise ValueError("Unexpected bridge connection records")
+            or connections != {"initializations": n, "bridge_probes": int(mode == "bridge"),
+                               "protocols": [LEGACY] * n}):
+        raise ValueError("Unexpected client connection records")
     identities, data = set(), []
     for name, count, event in zip(NAMES, (1, 1, 2, 1, 1), calls):
         reply = results[name]
@@ -287,8 +356,14 @@ async def run(args, interpreter=None):
     async with serve(interpreter or sys.executable, args.profile, with_previews=False,
                      observation=observation, verify_five=args.verify_five) as ready:
         started = perf_counter()
-        async with bridge_session(ready, args.bridge.absolute(), args.timeout) as proxy:
+        standalone = args.client == "standalone"
+        session = (standalone_session(ready, args.timeout) if standalone else
+                   bridge_session(ready, args.bridge.absolute(), args.timeout))
+        async with session as proxy:
             result, handshake, listed = await proxy.list_tools()
+            protocol = proxy.negotiated if standalone else LEGACY
+            mode = ("discover" if protocol == MODERN else "initialize") if standalone else "bridge"
+            client_name = f"standalone MCP SDK {proxy.version}" if standalone else "mcp-remote 0.1.38 stdio"
             if args.first_query:
                 reply = await proxy.rpc("tools/call", name=NAMES[0], arguments={"query": "common", "limit": 1})
                 received = perf_counter()
@@ -296,24 +371,34 @@ async def run(args, interpreter=None):
                 verified = perf_counter()
                 if args.verify_five:
                     replies = {NAMES[0]: reply}
+                    tool_ms = {NAMES[0]: round((received - listed) * 1000, 3)}
                     for name in NAMES[1:]:
                         params = {} if name == NAMES[-1] else {"canonical_ref": first["canonical_ref"]}
+                        begin_call = perf_counter()
                         replies[name] = await proxy.rpc("tools/call", name=name, arguments=params)
+                        tool_ms[name] = round((perf_counter() - begin_call) * 1000, 3)
                     received_all = perf_counter()
-    receipt = {"profile": args.profile, "sdk": ready["sdk"], "client": "mcp-remote 0.1.38 stdio",
-               "negotiated": LEGACY, "tools": [t["name"] for t in result["tools"]],
+            finished = perf_counter()
+        closed = perf_counter()
+    stopped = perf_counter()
+    receipt = {"profile": args.profile, "sdk": ready["sdk"], "client": client_name,
+               "negotiated": protocol, "tools": [t["name"] for t in result["tools"]],
                "server_ready_ms": round((started - start) * 1000, 3),
                "client_to_handshake_ms": round((handshake - started) * 1000, 3),
                "list_ms": round((listed - handshake) * 1000, 3)}
+    if standalone:
+        receipt.update(imports_ms=round((proxy.loaded - started) * 1000, 3),
+                       connect_and_negotiate_ms=round((handshake - proxy.loaded) * 1000, 3))
     if args.first_query:
         if args.verify_five:
-            receipt.update(data_sha256=checked_five(replies, observation),
+            receipt.update(data_sha256=checked_five(replies, observation, mode=mode),
+                           tool_roundtrip_ms=tool_ms,
                            versions={key: reply["structuredContent"][key] for key in VERSION_FIELDS},
                            client_to_five_ms=round((received_all - started) * 1000, 3))
             if args.full:
                 receipt["tool_results"] = replies
         else:
-            verify_observation(first, observation)
+            verify_observation(first, observation, mode=mode)
         receipt.update(first_query=first, observation=observation,
                        query_roundtrip_ms=round((received - listed) * 1000, 3),
                        validate_ms=round((verified - received) * 1000, 3),
@@ -323,6 +408,12 @@ async def run(args, interpreter=None):
             receipt["query_result"] = reply
     if args.full:
         receipt["result"] = result
+    if standalone or args.verify_five:
+        checked = perf_counter()
+        receipt.update(client_close_ms=round((closed - finished) * 1000, 3),
+                       server_close_and_observe_ms=round((stopped - closed) * 1000, 3),
+                       receipt_check_ms=round((checked - stopped) * 1000, 3),
+                       total_ms=round((checked - start) * 1000, 3))
     return receipt
 
 
@@ -358,13 +449,16 @@ async def rehearse(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--profile", choices=["candidate", "legacy", "rehearsal"], required=True)
-    parser.add_argument("--bridge", type=Path, required=True, help="Local mcp-remote 0.1.38 package directory")
+    parser.add_argument("--client", choices=["standalone", "bridge"], default="bridge")
+    parser.add_argument("--bridge", type=Path, help="Local mcp-remote 0.1.38 package directory")
     parser.add_argument("--timeout", type=float, default=12, help="Per-request deadline in seconds (0 to 30)")
     parser.add_argument("--candidate", type=Path, help="SDK 2 interpreter for an isolated legacy/candidate/legacy rehearsal")
     parser.add_argument("--verify-five", action="store_true", help="Check all five synthetic results and audit rows")
     parser.add_argument("--first-query", action="store_true", help="Verify one synthetic search and its local audit")
     parser.add_argument("--full", action="store_true", help="Include the unmodified tools/list result")
     args = parser.parse_args()
+    if (args.client == "bridge") != bool(args.bridge):
+        parser.error("Use --client standalone without a bridge, or provide --bridge for the stdio client")
     if args.profile == "rehearsal" and not (args.candidate and args.verify_five):
         parser.error("Rehearsal requires --candidate and --verify-five")
     if args.candidate and args.profile != "rehearsal":
@@ -373,9 +467,18 @@ if __name__ == "__main__":
     if not 0 < args.timeout <= 30:
         parser.error("Expected 0 < timeout <= 30")
     try:
-        receipt = asyncio.run(rehearse(args) if args.profile == "rehearsal" else run(args))
+        if args.client == "standalone":
+            # This command owns its process. Isolate SDK imports as well as the transport.
+            with tempfile.TemporaryDirectory(prefix="sapd-standalone-") as home:
+                os.environ.clear()
+                os.environ.update(isolated_env(home))
+                receipt = asyncio.run(rehearse(args) if args.profile == "rehearsal" else run(args))
+        else:
+            receipt = asyncio.run(rehearse(args) if args.profile == "rehearsal" else run(args))
     except TimeoutError:
         sys.exit("Isolated MCP request or cleanup timed out")
-    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError) as exc:
+    except ExceptionGroup:
+        sys.exit("Isolated MCP operation failed or timed out during an SDK session")
+    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError, ImportError) as exc:
         sys.exit(f"Isolated MCP listing failed: {exc}")
     print(json.dumps(receipt, ensure_ascii=False))

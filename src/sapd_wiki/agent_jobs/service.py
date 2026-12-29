@@ -34,14 +34,43 @@ class JobService:
                 check_result(parent, parent["result"])
             except (JobError, ProtocolViolation) as exc:
                 raise JobError("PARENT_CHANGED", 409) from exc
-        return manifest(job, self.profiles[job["target_profile_id"]], self.evidence, parent)
+        result = manifest(job, self.profiles[job["target_profile_id"]], self.evidence, parent)
+        if job.get("retry_of_job_id"):
+            result["retry_of_job_id"] = job["retry_of_job_id"]
+        return result
 
     def _check(self, db, job):
         if self.clock() >= job["expires_at"]:
             raise JobError("EXPIRED", 409)
+        self._check_manifest(db, job)
+
+    def _check_manifest(self, db, job):
         if (digest(job["manifest"]) != job["manifest_sha256"]
                 or digest(self._manifest(db, job)) != job["manifest_sha256"]):
             raise JobError("MANIFEST_CHANGED", 409)
+
+    def _check_retry(self, db, job):
+        # An expired preview may be replaced. An attempt that might already
+        # have reached a process must never get a new dispatch through retry.
+        if (job["target_profile_id"] != ACP or self.clock() < job["expires_at"]
+                or job["state"] not in ("awaiting_approval", "queued", "failed")
+                or job["cancelled_by_user"] or job.get("attempt_id") or job["remote"]
+                or db.execute("SELECT 1 FROM dispatch WHERE id=?", (job["job_id"],)).fetchone()):
+            raise JobError("RETRY_UNAVAILABLE", 409)
+        if job["state"] == "failed" and not db.execute(
+            "SELECT 1 FROM events WHERE id=? AND seq=? AND reason_code='EXPIRED'",
+            (job["job_id"], job["revision"]),
+        ).fetchone():
+            raise JobError("RETRY_UNAVAILABLE", 409)
+        approval = db.execute("SELECT * FROM approvals WHERE id=?", (job["job_id"],)).fetchone()
+        if job["state"] == "awaiting_approval":
+            if approval:
+                raise JobError("APPROVAL_CONFLICT", 409)
+        elif (not approval or approval["consumed_by"] is not None or approval["owner"] != job["owner"]
+              or approval["digest"] != job["manifest_sha256"] or approval["expires_at"] != job["expires_at"]
+              or approval["revision"] != job["manifest"]["approval_revision"]):
+            raise JobError("APPROVAL_CONFLICT", 409)
+        self._check_manifest(db, job)
 
     def _check_lookup(self, db, job):
         if (job["state"] != "unknown" or not job.get("lookup_available")
@@ -80,6 +109,18 @@ class JobService:
                     raise JobError("RESULT_CHANGED", 409)
             except JobError as exc:
                 data.update(allowed_actions=["cancel"], blocked_reason=exc.code)
+        for link in ("retry_of_job_id", "retry_job_id"):
+            if link in job:
+                data[link] = job[link]
+        if (job["target_profile_id"] == ACP and job["state"] in ("awaiting_approval", "queued", "failed")
+                and self.clock() >= job["expires_at"]):
+            try:
+                self._check_retry(db, job)
+            except JobError as exc:
+                data["blocked_reason"] = exc.code
+            else:
+                data["blocked_reason"] = "EXPIRED"
+                data["allowed_actions"] = ["retry"] + (["cancel"] if job["state"] != "failed" else [])
         return data
 
     def get(self, owner, job_id, after=0):
@@ -104,6 +145,24 @@ class JobService:
             return {"items": [dict(row) for row in rows[:25]],
                     "next_before": rows[24]["job_id"] if len(rows) > 25 else None}
 
+    def _prepare(self, db, owner, data, *, retry_of=None):
+        parent = data.get("parent_job_id")
+        job = {
+            "job_id": uid(), "owner": owner, "revision": 0, "operation": data["operation"],
+            "target_profile_id": data["target_profile_id"], "knowledge_version": data["knowledge_version"],
+            "refs": data["refs"], "expires_at": int(self.clock()) + 600,
+            "parent_job_id": parent, "parent_result_sha256": (
+                self.store.load(db, parent, owner)["result_sha256"] if parent else None),
+            "epoch": 0, "cancelled_by_user": False, "pending": None,
+            "result": None, "result_sha256": None, "remote": None, "answer": None,
+        }
+        if retry_of:
+            job["retry_of_job_id"] = retry_of
+        job["manifest"] = self._manifest(db, job)
+        job["manifest_sha256"] = digest(job["manifest"])
+        self.store.transition(db, job, "awaiting_approval", "PREVIEW_READY")
+        return job
+
     def change(self, owner, action, job_id, data):
         validate_request(action, data)
         signature = digest([action, job_id, data])
@@ -115,19 +174,7 @@ class JobService:
                     raise JobError("IDEMPOTENCY_CONFLICT", 409)
                 return row["status"], json.loads(row["receipt"])
             if action == "prepare":
-                parent = data.get("parent_job_id")
-                job = {
-                    "job_id": uid(), "owner": owner, "revision": 0, "operation": data["operation"],
-                    "target_profile_id": data["target_profile_id"], "knowledge_version": data["knowledge_version"],
-                    "refs": data["refs"], "expires_at": int(self.clock()) + 600,
-                    "parent_job_id": parent, "parent_result_sha256": (
-                        self.store.load(db, parent, owner)["result_sha256"] if parent else None),
-                    "epoch": 0, "cancelled_by_user": False, "pending": None,
-                    "result": None, "result_sha256": None, "remote": None, "answer": None,
-                }
-                job["manifest"] = self._manifest(db, job)
-                job["manifest_sha256"] = digest(job["manifest"])
-                self.store.transition(db, job, "awaiting_approval", "PREVIEW_READY")
+                job = self._prepare(db, owner, data)
                 status = 201
             else:
                 job = self.store.load(db, job_id, owner)
@@ -135,6 +182,15 @@ class JobService:
                     raise JobError("REVISION_CONFLICT", 409)
                 if action == "cancel" and job["state"] in TERMINAL | {"cancelling", "unknown"}:
                     status = 200
+                elif action == "retry":
+                    self._check_retry(db, job)
+                    if data["manifest_sha256"] != job["manifest_sha256"]:
+                        raise JobError("MANIFEST_CHANGED", 409)
+                    previous = job
+                    job = self._prepare(db, owner, previous, retry_of=job_id)
+                    previous["retry_job_id"] = job["job_id"]
+                    self.store.transition(db, previous, "expired", "REPLACEMENT_PREVIEW_CREATED")
+                    status = 201
                 elif action == "reconcile":
                     self._check_lookup(db, job)
                     job["lookup_available"] = False
@@ -219,10 +275,17 @@ class JobService:
                 self.store.transition(db, job, "failed", exc.code)
                 return None
             attempt = uid()
+            # Source verification can cross the deadline. Use one post-check
+            # instant to classify expiry and to consume the matching approval.
+            now = self.clock()
+            if now >= job["expires_at"]:
+                self.store.transition(db, job, "failed", "EXPIRED")
+                return None
             consumed = db.execute("UPDATE approvals SET consumed_by=? WHERE id=? AND owner=? "
-                                  "AND digest=? AND revision=? AND expires_at>? AND consumed_by IS NULL",
+                                  "AND digest=? AND revision=? AND expires_at=? AND expires_at>? "
+                                  "AND consumed_by IS NULL",
                                   (attempt, job["job_id"], job["owner"], job["manifest_sha256"],
-                                   job["revision"] - 1, self.clock()))
+                                   job["revision"] - 1, job["expires_at"], now))
             if consumed.rowcount != 1:
                 self.store.transition(db, job, "failed", "APPROVAL_MISSING")
                 return None
@@ -370,7 +433,11 @@ class JobService:
                         state, reason = "quarantined", "UNVERIFIED_RESULT"
                     else:
                         job.update(result=result, result_sha256=digest(result))
-            job["lookup_available"] = bool(state == "unknown" and reason == "DELIVERY_UNCONFIRMED"
+            # A supplement with a lost reply can still finish later. Reopen
+            # GET only; the durable supplement_id continues to forbid a resend.
+            read_only = (reason == "DELIVERY_UNCONFIRMED"
+                         or (reason == "RECOVERY_UNCONFIRMED" and job.get("supplement_id")))
+            job["lookup_available"] = bool(state == "unknown" and read_only
                                            and job["target_profile_id"] == A2A and job["remote"]
                                            and not job["cancelled_by_user"])
             job.update(answer=None, pending=None)
@@ -388,8 +455,6 @@ class JobService:
                     job.update(pending=None, answer=None)
                     self.store.transition(db, job, "quarantined", "DISPATCH_CONFLICT")
                     continue
-                job.update(epoch=job["epoch"] + 1, pending=None, answer=None, lookup_available=False)
-                db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
                 reason = "RECOVERY_READ_ONLY"
                 can_read = bool(job["remote"]) and job["target_profile_id"] == A2A
                 if can_read:
@@ -397,6 +462,15 @@ class JobService:
                         self._check(db, job)
                     except JobError as exc:
                         can_read, reason = False, exc.code
+                if (not can_read and job["state"] == "unknown" and not job.get("lookup_available")
+                        and not job["pending"] and not job["answer"]
+                        and db.execute("SELECT 1 FROM events WHERE id=? AND seq=? AND reason_code=?",
+                                       (job["job_id"], job["revision"], reason)).fetchone()):
+                    # No readable peer or live worker remains. A subsequent
+                    # restart must not manufacture another state change.
+                    continue
+                job.update(epoch=job["epoch"] + 1, pending=None, answer=None, lookup_available=False)
+                db.execute("UPDATE dispatch SET epoch=? WHERE attempt=?", (job["epoch"], job["attempt_id"]))
                 self.store.transition(db, job, "unknown", reason)
                 if can_read:
                     # This marker never enters the journal or a web response.

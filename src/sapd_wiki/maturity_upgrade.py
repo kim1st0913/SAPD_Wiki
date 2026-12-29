@@ -216,7 +216,9 @@ def _input_matches(detail, run):
 def _locked_result_matches(detail, *, browser=False):
     """Verify the original calculation envelope without running the scoring engine."""
     p, t = detail["project"], detail["template"]
-    result = detail.get("result") or {}
+    result = detail.get("result")
+    if not isinstance(result, dict) or not isinstance(t, dict):
+        return False
     run, summary = result.get("calculationRun") or {}, result.get("summary") or {}
     knowledge = p.get("knowledgeSnapshotId")
     if (detail.get("resultStale") or p.get("resultStale") or result.get("ok") is not True

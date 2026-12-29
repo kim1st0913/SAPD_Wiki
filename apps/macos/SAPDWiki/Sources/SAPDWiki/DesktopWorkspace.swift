@@ -1,6 +1,54 @@
 import AppKit
 import WebKit
 
+// Close never releases the WebView. Only a successful exit may hide a
+// full-screen window, including when Close arrives during an animation.
+struct DesktopCloseState {
+    enum Transition: String { case idle, entering, exiting }
+    enum Action { case wait, exitFullScreen, hide }
+
+    private(set) var transition: Transition = .idle
+    private(set) var pending = false
+
+    mutating func request(fullScreen: Bool) -> Action {
+        guard !pending else { return .wait }
+        pending = true
+        guard transition == .idle else { return .wait }
+        return advance(fullScreen: fullScreen)
+    }
+
+    mutating func begin(_ phase: Transition) { transition = phase }
+
+    mutating func completed(_ phase: Transition, fullScreen: Bool) -> Action {
+        guard transition == phase, phase != .idle else { return .wait }
+        transition = .idle
+        guard pending else { return .wait }
+        // If AppKit still reports the old state, never hide that Space.
+        guard (phase == .entering) == fullScreen else {
+            cancel()
+            return .wait
+        }
+        return advance(fullScreen: fullScreen)
+    }
+
+    mutating func failed(_ phase: Transition) {
+        guard transition == phase else { return }
+        transition = .idle
+        cancel()
+    }
+
+    mutating func cancel() { pending = false }
+
+    private mutating func advance(fullScreen: Bool) -> Action {
+        if fullScreen {
+            transition = .exiting
+            return .exitFullScreen
+        }
+        pending = false
+        return .hide
+    }
+}
+
 // All dimensions are screen points. The shared frontend owns reading density.
 enum DesktopGeometry {
     static let preferredContent = CGSize(width: 1440, height: 920)
@@ -44,7 +92,8 @@ enum DesktopGeometry {
 final class DesktopWorkspace {
     private static let frameKey = "SAPDWiki.MainWindowFrame.v1"
     private var applyingFrame = false
-    var transitioningFullScreen = false
+    var closeState = DesktopCloseState()
+    var transitioningFullScreen: Bool { closeState.transition != .idle }
 
     static func configure(_ configuration: WKWebViewConfiguration) {
         configuration.preferences.tabFocusesLinks = true
@@ -69,7 +118,11 @@ final class DesktopWorkspace {
     func fit(_ window: NSWindow, restore: Bool = false) {
         guard !applyingFrame, !transitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         var screens = NSScreen.screens.map(\.visibleFrame)
-        if let main = NSScreen.main { screens.insert(main.visibleFrame, at: 0) }
+        let preferred = restore ? NSScreen.main : (window.screen ?? NSScreen.main)
+        if let preferred, screens.contains(preferred.visibleFrame) {
+            screens.removeAll { $0 == preferred.visibleFrame }
+            screens.insert(preferred.visibleFrame, at: 0)
+        }
         let saved = restore ? UserDefaults.standard.string(forKey: Self.frameKey).map(NSRectFromString) : window.frame
         let frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: DesktopGeometry.preferredContent))
         let chrome = CGSize(width: max(0, frame.width - DesktopGeometry.preferredContent.width),

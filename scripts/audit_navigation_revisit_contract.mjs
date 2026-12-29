@@ -611,3 +611,36 @@ test("keyboard pan survives a local or service round trip, but stationary focus 
   focus(-298, 144);
   assert.deepEqual(pane.viewport(), explicit);
 });
+
+test("wide planar graphs use available space without losing readable captions or changing links", () => {
+  const layout = c.CapabilityNetworkLayout;
+  const { tighten, framing } = c.CapabilityNetworkPlacement;
+  const nodes = [[850, 450], [200, 160], [1510, 160], [1510, 740], [200, 740]].map(([x, y], i) => {
+    const node = { key: String(i), r: i ? 16 : 27, tw: 116, th: 35, kind: i ? "service" : "root" };
+    return Object.assign(node, layout.pose(node, x, y, 0));
+  });
+  const edges = nodes.slice(1).map((b) => ({ a: nodes[0], b, path: [nodes[0], b] }));
+  const old = { w: 1700, h: 900, scale: 1 };
+  const fit = (plane) => {
+    const bounds = framing(nodes, edges, plane, 948, 402);
+    return Math.min(948 / bounds.ww, 402 / bounds.hh);
+  };
+  assert.ok(fit(old) < 0.72);
+  const plane = tighten(nodes, edges, old, 948, 402, layout);
+  assert.ok(fit(plane) >= 0.72);
+  assert.equal(layout.cut(edges).pairs, 0);
+  for (const [i, e] of edges.entries()) {
+    assert.equal(e.path[0], nodes[0]);
+    assert.equal(e.path[1], nodes[i + 1]);
+    for (const n of nodes) {
+      if (n !== e.a && n !== e.b) assert.equal(layout.pierces(e.a, e.b, n.box, 1.8), false);
+      assert.equal(n.tw, 116);
+      assert.equal(n.th, 35);
+    }
+  }
+  const pose = JSON.stringify(nodes);
+  assert.equal(tighten(nodes, edges, plane, 948, 402, layout), plane, "do not move a readable drawing");
+  edges[0].path.splice(1, 0, { x: 2100, y: 35 });
+  assert.equal(tighten(nodes, edges, old, 948, 402, layout), old, "routed paths must retain their bends");
+  assert.equal(JSON.stringify(nodes), pose);
+});

@@ -120,21 +120,27 @@ final class DesktopProbe: NSObject, NSApplicationDelegate {
     private func perform(_ action: String, _ input: [String: Any]) async throws -> Any {
         guard let window = shell.window, let web = shell.webView else { throw RuntimeError("No window") }
         func rect(_ r: NSRect) -> [String: CGFloat] { ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height] }
+        func windowState() -> [String: Any] {
+            let state = shell.probeCloseState
+            return ["fullScreen": window.styleMask.contains(.fullScreen),
+                    "transition": state.transition.rawValue, "closePending": state.pending,
+                    "isMiniaturized": window.isMiniaturized, "isOnActiveSpace": window.isOnActiveSpace,
+                    "isVisible": window.isVisible, "isHidden": NSApp.isHidden, "isActive": NSApp.isActive,
+                    "isKey": window.isKeyWindow, "recoveryVisible": shell.recoveryPrompt?.window.isVisible == true,
+                    "frame": rect(window.frame), "visibleFrame": rect(window.screen?.visibleFrame ?? .zero)]
+        }
         switch action {
+        case "windowState": return windowState()
         case "state":
             let js = "({focus:document.activeElement?.id || document.activeElement?.tagName || '', history:history.length, width:innerWidth, height:innerHeight, scale:document.documentElement.dataset.sapdUiScale || '', layout:document.documentElement.dataset.sapdUiLayout || '',ready:document.readyState})"
             var result = (try? await web.evaluateJavaScript(js)) as? [String: Any] ?? [:]
-            result["frame"] = rect(window.frame)
+            result.merge(windowState()) { _, current in current }
             result["bounds"] = rect(web.bounds)
             result["content"] = rect(window.contentLayoutRect)
-            result["visibleFrame"] = rect(window.screen?.visibleFrame ?? .zero)
             result["pageZoom"] = web.pageZoom
             result["url"] = web.url?.absoluteString ?? ""
             result["firstResponder"] = window.firstResponder.map { String(describing: type(of: $0)) } ?? ""
-            result["isVisible"] = window.isVisible
-            result["isKey"] = window.isKeyWindow
             result["contentMinSize"] = ["width": window.contentMinSize.width, "height": window.contentMinSize.height]
-            result["isActive"] = NSApp.isActive
             result["windowNumber"] = window.windowNumber
             result["keyWindowNumber"] = NSApp.keyWindow?.windowNumber ?? -1
             result["editTargets"] = NSApp.mainMenu?.items.first { $0.title == "编辑" }?.submenu?.items.compactMap { item -> [String: Any]? in
@@ -182,9 +188,33 @@ final class DesktopProbe: NSObject, NSApplicationDelegate {
                 field.currentEditor()?.string = value
             }
             sheet.buttons[accept ? 0 : 1].performClick(nil)
+        case "fullScreen": window.toggleFullScreen(nil)
+        case "requestClose":
+            _ = shell.windowShouldClose(window)
+            return windowState()
+        case "toggleAndRequestClose":
+            window.toggleFullScreen(nil)
+            _ = shell.windowShouldClose(window)
+            return windowState()
+        case "closeAndReopen":
+            _ = shell.windowShouldClose(window)
+            let before = windowState()
+            _ = shell.applicationShouldHandleReopen(NSApp, hasVisibleWindows: window.isVisible)
+            return ["before": before, "after": windowState()]
+        case "reopen":
+            _ = shell.applicationShouldHandleReopen(NSApp, hasVisibleWindows: window.isVisible)
+        case "interruptWebContent":
+            // Inject the callback only. Never terminate a system process.
+            shell.webViewWebContentProcessDidTerminate(web)
+        case "respondRecovery":
+            guard let prompt = shell.recoveryPrompt, let accept = input["accept"] as? Bool else {
+                throw RuntimeError("No recovery prompt or missing accept flag")
+            }
+            prompt.buttons[accept ? 1 : 0].performClick(nil)
         case "close":
-            if shell.dialogs.active != nil || shell.files.panel != nil { _ = shell.windowShouldClose(window) }
-            else { window.performClose(nil) }
+            if shell.dialogs.active != nil || shell.files.panel != nil || shell.recoveryPrompt != nil {
+                _ = shell.windowShouldClose(window)
+            } else { window.performClose(nil) }
         case "show": shell.showPrimaryWindow()
         case "minimize": window.miniaturize(nil)
         case "key":

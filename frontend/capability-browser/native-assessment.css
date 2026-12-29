@@ -31,7 +31,7 @@
   background:white; border-radius:15px; box-shadow:var(--shell-shadow); overflow:clip;
 }
 #app #workbenchWorkspace :is(.maturity-v60-project-control-header,.maturity-v60-template-control-header) {
-  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; height:auto;
+  display:flex; align-items:center; justify-content:space-between; flex-flow:row wrap; gap:12px; height:auto;
   min-height:0; padding:14px 16px; border:0; background:linear-gradient(#fff,#fbfdff);
 }
 #app #workbenchWorkspace .maturity-v26-home-grid h2 { margin:0; font:650 16px/1.4 var(--r3font); white-space:nowrap }

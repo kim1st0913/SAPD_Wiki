@@ -4,10 +4,10 @@
 
 ## 摘要
 
-- 更新日期：2026-12-27
+- 更新日期：2026-12-29
 - 问题总数：204
-- 当前未关闭问题数：10
-- 当前文件另保留 1 项已退役记录和 1 项已关闭记录。
+- 当前未关闭问题数：8
+- 当前文件另保留 1 项已退役记录和 3 项已关闭记录。
 - 已关闭归档问题数：192
 - 当前入口：`docs/06-implementation/open-issues.md`
 - 已关闭归档：`docs/05-archive/open-issues-history/2026-06.md`
@@ -16,16 +16,14 @@
 
 | 状态 | 数量 |
 |---|---:|
-| 本机来源已补齐，待安装态验收 | 1 |
 | 已修复 | 127 |
 | 业务接受 | 6 |
 | 已修复，后续可继续优化 | 1 |
 | 已回退 | 1 |
 | 已关闭 | 56 |
-| 已关闭 / 自动验收通过 | 2 |
+| 已关闭 / 自动验收通过 | 4 |
 | 隔离已实施，正式环境待验 | 1 |
 | 隔离验收通过，正式环境待验 | 3 |
-| 本机 Web 已验，安装态待验 | 1 |
 | 独立 Demo，待迁移裁定 | 1 |
 | 本机限定路径部分接收，性能与跨端待验 | 1 |
 | 已退役 / 不执行 | 1 |
@@ -238,8 +236,8 @@
 | OI-190 | 业务接受 | macOS DMG 外部分发签名公证、安装与更新机制待确认 | macOS 交付 / 签名公证 / 安装更新机制 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-192 | 已关闭 | 成熟度评分工作台服务、评分定义与主动作契约未按截图落地 | 前端 / 成熟度评分 / 产品设计 / 防回归审计 | docs/05-archive/open-issues-history/2026-06.md |
 | OI-191 | 已关闭 | 全局共享标题区视觉 token 偏离旧 DMG 基线 | 前端 / 共享 App Shell / 设计 / 审计 | docs/05-archive/open-issues-history/2026-06.md |
-| OI-206 | 本机 Web 已验，安装态待验 | 岗位关联在三个导出视图回退为候选 | 字典 / 导出 / 人工裁定 | docs/06-implementation/open-issues.md |
-| OI-207 | 本机来源已补齐，待安装态验收 | 核对交付包与已确认的查询库、前端数据是否一致 | 来源 / 审批 / 发布 | docs/06-implementation/open-issues.md |
+| OI-206 | 已关闭 / 自动验收通过 | 岗位关联在三个导出视图回退为候选 | 字典 / 导出 / 人工裁定 | docs/06-implementation/open-issues.md |
+| OI-207 | 已关闭 / 自动验收通过 | 核对交付包与已确认的查询库、前端数据是否一致 | 来源 / 审批 / 发布 | docs/06-implementation/open-issues.md |
 | OI-205 | 隔离验收通过，正式环境待验 | 跨模块定位与证据回看可能落到错误分支 | shared runtime / 标准 / 环境 / 生命周期 | docs/06-implementation/open-issues.md |
 | OI-204 | 隔离验收通过，正式环境待验 | 草稿保护、批量结果与 Issue 回到原对象 | shared runtime / 用户状态 / 导航 | docs/06-implementation/open-issues.md |
 | OI-203 | 隔离验收通过，正式环境待验 | 重导可能覆盖人工裁定，阻断批次仍能批准 | ETL / 数据治理 / 审批与发布 | docs/06-implementation/open-issues.md |

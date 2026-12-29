@@ -101,6 +101,36 @@ def main() -> int:
     custom_import = import_maturity_template_exchange({"exchange": custom_export["package"]})
     require(custom_import["ok"], "valid custom business workbook must import")
     require(custom_import["template"]["stats"]["scoreItems"] == template["stats"]["scoreItems"], "custom template round-trip must preserve assessment-point grain")
+    def edit_focus_merge(book, variant):
+        sheet = book["评估模板"]
+        outer, inner = focus_ranges
+        col, first, last = outer.min_col, outer.min_row, outer.max_row
+        if variant == "overlap":
+            sheet.merge_cells(start_column=col, end_column=col, start_row=last, end_row=inner.max_row)
+            return
+        sheet.unmerge_cells(outer.coord)
+        if variant == "repeat":
+            for row in range(first + 1, last + 1):
+                sheet.cell(row, col).value = sheet.cell(first, col).value
+            return
+        sheet.unmerge_cells(inner.coord)
+        sheet.merge_cells(start_column=col, end_column=col, start_row=first, end_row=inner.max_row)
+
+    for column in (4, 5):
+        spans = sorted((span for span in custom_book["评估模板"].merged_cells.ranges
+                        if span.min_col == column and span.min_row >= 3), key=lambda span: span.min_row)
+        focus_ranges = next((a, b) for a, b in zip(spans, spans[1:]) if a.max_row + 1 == b.min_row)
+        for variant, code, where in (("repeat", None, None), ("overlap", "merge_overlap", focus_ranges[0].max_row),
+                                    ("cross", "merge_hierarchy_invalid", focus_ranges[1].min_row)):
+            changed = mutate(custom_export["package"], lambda book: edit_focus_merge(book, variant))
+            checked = import_maturity_template_exchange({"exchange": changed})
+            if code:
+                require(not checked["ok"] and any(e.get("code") == code and e.get("row") == where for e in checked["rowErrors"]),
+                        "ambiguous focus merges must identify the affected workbook row")
+            else:
+                require(checked["ok"] and checked["template"]["stats"] == custom_import["template"]["stats"],
+                        "explicit repetition of the same focus must preserve service grain")
+
     scored_template = mutate(custom_export["package"], lambda value: setattr(value["评估模板"]["I3"], "value", "L3"))
     scored_template_result = import_maturity_template_exchange({"exchange": scored_template})
     require(any(error.get("code") == "template_contains_scores" for error in scored_template_result["rowErrors"]), "template import must reject score data")

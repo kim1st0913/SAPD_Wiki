@@ -715,6 +715,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var backendProcess: Process?
     private var runtimeRoot: URL?
     private var isTerminating = false
+    private var interruptedOrigin: URL?
+    private(set) var recoveryPrompt: NSAlert?
+    #if SAPD_DESKTOP_PROBE
+    var probeCloseState: DesktopCloseState { workspace.closeState }
+    #endif
     private var settings: AppSettings?
     #if SAPD_DESKTOP_PROBE
     func configureProbeWorkspace(_ root: URL) throws {
@@ -829,6 +834,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        workspace.closeState.cancel()
+        dismissRecoveryPrompt()
         files.cancelOpenPanel()
         dialogs.setOrigin(nil)
         workspace.remember(window)
@@ -1310,6 +1317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         AppWrapperLogger.write("webview reload requested url=\(webView.url?.absoluteString ?? "unknown")")
+        if let origin = interruptedOrigin { load(url: origin); return }
         webView.reload()
     }
 
@@ -1318,6 +1326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         AppWrapperLogger.write("webview reload-from-origin requested url=\(webView.url?.absoluteString ?? "unknown")")
+        if let origin = interruptedOrigin { load(url: origin); return }
         webView.reloadFromOrigin()
     }
 
@@ -1464,6 +1473,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func load(url: URL) {
+        dismissRecoveryPrompt()
+        if interruptedOrigin != nil { window?.subtitle = "" }
+        interruptedOrigin = nil
         files.cancelOpenPanel()
         dialogs.setOrigin(url)
         webView?.load(URLRequest(url: url))
@@ -1471,9 +1483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func showPrimaryWindow() {
-        guard let window else {
-            return
-        }
+        guard let window, !isTerminating else { return }
+        workspace.closeState.cancel()
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
@@ -1490,9 +1501,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView?.needsDisplay = true
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
+        showRecoveryIfNeeded()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView, !isTerminating, let origin = dialogs.origin,
+              DesktopDialogs.accepts(origin: origin, page: origin, frame: origin, main: true) else { return }
+        files.cancelOpenPanel()
+        dialogs.cancel()
+        interruptedOrigin = origin
+        window?.subtitle = "页面已中断，可点击刷新重新打开。"
+        AppWrapperLogger.write("web content process terminated; waiting for user recovery")
+        showRecoveryIfNeeded()
+    }
+
+    private func dismissRecoveryPrompt() {
+        guard let prompt = recoveryPrompt else { return }
+        recoveryPrompt = nil
+        prompt.window.sheetParent?.endSheet(prompt.window, returnCode: .cancel)
+    }
+
+    private func showRecoveryIfNeeded() {
+        guard let window, let origin = interruptedOrigin, dialogs.origin == origin, !isTerminating,
+              window.isVisible, !window.isMiniaturized, !NSApp.isHidden, window.attachedSheet == nil,
+              recoveryPrompt == nil, !workspace.closeState.pending, !workspace.transitioningFullScreen else { return }
+        let prompt = NSAlert()
+        prompt.messageText = "页面已中断"
+        prompt.informativeText = "尚未保存的输入可能丢失。重新打开本地工作台后，请先核对项目和保存状态。也可以稍后点击刷新。"
+        prompt.addButton(withTitle: "稍后处理").keyEquivalent = "\u{1b}"
+        prompt.addButton(withTitle: "重新打开")
+        recoveryPrompt = prompt
+        prompt.beginSheetModal(for: window) { [weak self, weak prompt] response in
+            guard let self, let prompt, self.recoveryPrompt === prompt else { return }
+            self.recoveryPrompt = nil
+            guard response == .alertSecondButtonReturn, !self.isTerminating,
+                  self.interruptedOrigin == origin, self.dialogs.origin == origin else { return }
+            self.load(url: origin)
+        }
     }
 
     private func showStatus(_ message: String) {
+        dismissRecoveryPrompt()
+        interruptedOrigin = nil
         files.cancelOpenPanel()
         dialogs.setOrigin(nil)
         let html = """
@@ -1616,26 +1666,86 @@ extension AppDelegate: NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) { workspace.remember(window) }
-    func windowDidEndLiveResize(_ notification: Notification) { workspace.remember(window) }
+    func windowDidEndLiveResize(_ notification: Notification) { workspace.didResize(window) }
     func windowDidResize(_ notification: Notification) { workspace.didResize(window) }
-    func windowWillEnterFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = true }
-    func windowWillExitFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = true }
-    func windowDidEnterFullScreen(_ notification: Notification) { workspace.transitioningFullScreen = false }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { workspace.transitioningFullScreen = false }
-    func windowDidFailToExitFullScreen(_ window: NSWindow) { workspace.transitioningFullScreen = false }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let window, notification.object as? NSWindow === window, !window.isMiniaturized,
+              !window.inLiveResize, NSEvent.pressedMouseButtons == 0 else { return }
+        workspace.fit(window)
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { return }
+        workspace.remember(window)
+        workspace.closeState.begin(.entering)
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { return }
+        workspace.closeState.begin(.exiting)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        finishTransition(notification, .entering)
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
-        workspace.transitioningFullScreen = false
-        if let window { workspace.fit(window) }
+        finishTransition(notification, .exiting)
+    }
+
+    private func finishTransition(_ notification: Notification, _ phase: DesktopCloseState.Transition) {
+        guard let window, notification.object as? NSWindow === window else { return }
+        // Leave AppKit's delegate callback before toggling or hiding. A reopen
+        // before this turn cancels the intent but still completes the transition.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window, !self.isTerminating,
+                  self.workspace.closeState.transition == phase else { return }
+            let action = self.workspace.closeState.completed(phase, fullScreen: window.styleMask.contains(.fullScreen))
+            if phase == .exiting { self.workspace.fit(window) }
+            self.performCloseAction(action, window: window)
+            self.showRecoveryIfNeeded()
+        }
+    }
+
+    func windowDidFailToEnterFullScreen(_ sender: NSWindow) {
+        guard sender === window else { return }
+        workspace.closeState.failed(.entering)
+        showRecoveryIfNeeded()
+    }
+
+    func windowDidFailToExitFullScreen(_ sender: NSWindow) {
+        guard sender === window else { return }
+        workspace.closeState.failed(.exiting)
+        showRecoveryIfNeeded()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window else { return true }
+        guard !isTerminating, !workspace.closeState.pending,
+              sender.isVisible || workspace.transitioningFullScreen || sender.styleMask.contains(.fullScreen)
+        else { return false }
         files.cancelOpenPanel()
         dialogs.cancel()
-        workspace.remember(sender)
-        sender.orderOut(nil)
-        NSApp.hide(nil)
-        AppWrapperLogger.write("window close requested hide-instead-of-quit")
+        dismissRecoveryPrompt()
+        let action = workspace.closeState.request(fullScreen: sender.styleMask.contains(.fullScreen))
+        performCloseAction(action, window: sender)
         return false
+    }
+
+    private func performCloseAction(_ action: DesktopCloseState.Action, window: NSWindow) {
+        switch action {
+        case .wait:
+            return
+        case .exitFullScreen:
+            window.toggleFullScreen(nil)
+        case .hide:
+            guard !window.styleMask.contains(.fullScreen), !workspace.transitioningFullScreen else { return }
+            workspace.remember(window)
+            window.orderOut(nil)
+            NSApp.hide(nil)
+            AppWrapperLogger.write("window close requested hide-instead-of-quit")
+        }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {

@@ -12,9 +12,11 @@
 
 ## 窗口和键盘
 
-主窗口按屏幕可见范围安放，初始内容区为 1440 × 920 点，通常最小为 960 × 700 点。可见空间不足时优先保留标题栏和工具栏。关闭或退出前记录普通窗口位置，重开时优先恢复原屏幕，外接显示器断开后回到可见屏幕。关闭主窗口会隐藏应用，⌘0 可再次显示。⌘M 最小化，⌃⌘F 切换全屏。
+主窗口按屏幕可见范围安放，初始内容区为 1440 × 920 点，通常最小为 960 × 700 点。可见空间不足时优先保留标题栏和工具栏。关闭或退出前记录普通窗口位置，重开时优先恢复原屏幕，外接显示器断开后回到可见屏幕。普通窗口关闭或按 ⌘W 会隐藏应用。若处于全屏，先退出全屏，成功后才隐藏。转场期间重复关闭只处理一次，点击 Dock 图标或按 ⌘0 可取消待执行的关闭。全屏切换失败时保留窗口。⌘M 最小化，⌃⌘F 切换全屏。
 
 页面使用系统字体和前端共享的自适应布局。WKWebView 保持 100% 页面缩放，Web 和桌面按同一可用宽度切换紧凑、普通和宽屏布局。⌘K、Tab、回车和 Esc 由当前页面处理。编辑菜单把撤销、重做、剪切、拷贝、粘贴和全选交给当前焦点所在的原生控件或 WebKit。原生网页对话框只接收当前本地服务同源主框架的请求，取消、Esc、关窗都不会自动确认。
+
+仅隐藏窗口会保留当前网页和本机服务。未提交的输入仍在当前页面中，退出应用前请另行保存。页面进程异常中断时，应用会提示可能丢失未保存的输入，不自动刷新或重发操作。选择“稍后处理”可保留现状，点击刷新或“重新打开”可返回本机工作台。请先核对项目保存状态再继续编辑。
 
 ## 构建
 
@@ -182,7 +184,16 @@ python3 -B apps/macos/SAPDWiki/script/desktop_acceptance.py --check-session "$D"
 
 `--check-session` 先核对本次宿主回执、进程、地址、运行标签及应用、导入、导出和持久化用户库路径。可在后面加 `--issue "$issueId" "$route" "$targetRef"`，按保存时的三个值检查重启后记录唯一且目标一致。它只读取隔离服务，不输出会话令牌或批注正文。仍须在页面核对实际选中行与可视位置。
 
-读取 `ready.json` 校验进程和 bundle ID。逐条原子写入 `command.json`，每条都使用新的整数 `id` 和 `action`，等待同一 `id` 的 `response.json`。`state` 可查窗口、缩放和焦点，`resize` 接受 `width`、`height`，`position` 接受 `x`、`y`，`key` 接受 `key` 与 `modifiers` 数组。`snapshot` 保存 WebKit 页面截图。窗口动作包括 `minimize`、`close`、`show`。
+读取 `ready.json` 校验进程和 bundle ID。逐条原子写入 `command.json`，每条都使用新的整数 `id` 和 `action`，等待同一 `id` 的 `response.json`。`state` 可查窗口、缩放和焦点，`resize` 接受 `width`、`height`，`position` 接受 `x`、`y`，`key` 接受 `key` 与 `modifiers` 数组。`snapshot` 保存 WebKit 页面截图。窗口动作包括 `minimize`、`close`、`show`、`fullScreen` 和 `reopen`。使用 `windowState` 可独立查询当前全屏、转场、待关闭和活动空间状态，无需等待网页响应。`requestClose` 直接调用关窗委托，`toggleAndRequestClose`、`closeAndReopen` 复验同一轮中的转场与取消。它们不能替代正常关窗和键盘操作。`interruptWebContent` 仅模拟页面进程结束回调，`respondRecovery` 的 `accept` 决定是否确认重开。不得据此声称实际崩溃时能恢复未保存输入。
+
+无需启动应用的窗口状态测试可从仓库根目录运行。
+
+```bash
+mac=apps/macos/SAPDWiki
+mkdir -p "$mac/.build"
+swiftc -swift-version 6 "$mac/Sources/SAPDWiki/DesktopWorkspace.swift" "$mac/script/WindowLifecycleTests.swift" -o "$mac/.build/window-lifecycle-tests" &&
+  "$mac/.build/window-lifecycle-tests"
+```
 
 `eval` 的 `script` 仅供隔离页测试。触发原生对话框时先用 `setTimeout` 延迟动作并让脚本返回。弹窗期间使用 `sheet` 查看状态，`respond` 读取布尔值 `accept` 和可选的 `value`，也可用 `key` 发送原生 Enter 或 Escape。验完发送 `quit`，确认进程退出并停止独立后端。跨次验证窗口恢复要复用同一宿主和会话目录，启动前移走上一轮控制文件。
 

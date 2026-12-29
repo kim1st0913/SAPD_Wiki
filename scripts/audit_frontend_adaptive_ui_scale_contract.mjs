@@ -56,9 +56,14 @@ const documentElement = {
   },
 };
 const documentEvents = new Map();
+const navigationChanges = [];
 const browserContext = {
+  Event,
   document: {
     documentElement, visibilityState: "visible",
+    dispatchEvent(event) {
+      if (event.type === "sapd:navigation-layout") navigationChanges.push(documentElement.dataset.sapdNavigation);
+    },
     addEventListener(name, listener) { documentEvents.set(name, listener); },
   },
   window: {
@@ -107,5 +112,39 @@ viewportMatrix.forEach(({ width, height, expectedScale, expectedLayout }) => {
 
 assert(adaptiveScale.scaleForViewport(2561, 1440) > adaptiveScale.scaleForViewport(2560, 1440), "fluid scale must not snap at 2560px");
 assert(adaptiveScale.scaleForViewport(3007, 1692) < adaptiveScale.scaleForViewport(3008, 1692), "fluid scale must not snap at 3008px");
+
+
+// The desktop density tier and a docked sidebar are independent decisions.
+// A 1px resize must never cost the previous workspace a whole sidebar.
+navigationChanges.length = 0;
+let previousWidth = 0, previousGain = 0;
+for (let width = 960; width <= 1728; width++) {
+  browserContext.window.innerWidth = width;
+  browserContext.window.innerHeight = 900;
+  adaptiveScale.apply();
+  const drawer = documentElement.dataset.sapdNavigation === "drawer";
+  const sidebar = parseFloat(rootStyle.get("--sapd-ui-sidebar-width"));
+  assert.equal(drawer, width < 1518, "navigation must leave room for the 1280px workspace");
+  assert.ok(sidebar >= 238 && sidebar <= 266);
+  const main = drawer ? Math.min(width, 1280) : width - sidebar;
+  assert.ok(main >= previousWidth && main >= Math.min(1280, width), "workspace width regressed at " + width);
+  assert.ok(Math.abs(adaptiveScale.navigationGain - previousGain) <= 2, "routing width jumped at " + width);
+  if (width <= 1281) assert.equal(adaptiveScale.navigationGain, 0);
+  previousGain = adaptiveScale.navigationGain;
+  previousWidth = main;
+}
+assert.deepEqual(navigationChanges, ["docked"], "resizing within the same mode must not close an active drawer");
+browserContext.window.innerWidth = 1440;
+adaptiveScale.apply();
+assert.equal(documentElement.dataset.sapdUiLayout, "desktop");
+assert.equal(adaptiveScale.navigationGain, 83);
+assert.deepEqual(navigationChanges, ["docked", "drawer"]);
+assert.match(scaleCss, /data-sapd-navigation="drawer"[^{}]+\{[^}]*min\(100%, 1280px\)/);
+assert.match(shellJs, /document\.addEventListener\("sapd:navigation-layout", updateMode\)/);
+const inspection = await readFile(resolve(root, "frontend/capability-browser/native-inspection.css"), "utf8");
+assert.match(inspection, /#app \.shell-compact-brand\s*\{[^}]*flex:\s*none/);
+const assessment = await readFile(resolve(root, "frontend/capability-browser/native-assessment.css"), "utf8");
+assert.match(assessment, /\.maturity-v60-project-control-header[^{}]*\{[^}]*flex-flow:\s*row wrap/,
+  "the filter width must not become a vertical flex basis at 960px");
 
 console.log("frontend adaptive UI scale contract: pass");

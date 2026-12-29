@@ -7,6 +7,7 @@
 完整本地日志保存在 `docs/05-archive/progress-history/local/`，历史索引见[文档归档](docs/05-archive/README.md)。
 
 ## 2026-12-29
+- 第八批已推送 [a0ecdf0](https://github.com/kim1st0913/SAPD_Wiki/commit/a0ecdf0bda94c5d045fc6b11a7a121bab12556be)，收录第七批 44 个开发文件。提交前 66 条检查和 [GitHub Data Boundary](https://github.com/kim1st0913/SAPD_Wiki/actions/runs/52498347017) 通过。四组已合入本机。工程回归 91 条、打包前 82 条和产物核验 2 条均通过，三套检查有重合。0.5.0 ARM64 单版通过独立目录新装、升级、重启和备份回退。26 项技术措施的 534 条来源及 46 对岗位职能映射，在 Web、Mac 新装及升级后均与批准版本一致。本机记录见 `artifacts/050/batch8-20261229/CLOSEOUT.md`，见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。
 - 第七批已推送 GitHub main [e1681e1](https://github.com/kim1st0913/SAPD_Wiki/commit/e1681e1b0dfcc77591e22826dfe24898b549056b)，收录第六批开发和图谱节点简化等 81 个文件。提交前 66 条检查和 [GitHub Data Boundary](https://github.com/kim1st0913/SAPD_Wiki/actions/runs/52133801473) 通过。四组在本机集成，九套 90 条工程检查、81 条打包前检查和 2 条产物检查通过。Mac 单版候选在独立目录通过新装、从 0.4.2 升级、重启、中断恢复和备份回退。各环境结果见[验收矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)，本机记录见 `artifacts/050/batch7-20261227/CLOSEOUT.md`。
 
 ## 2026-12-27

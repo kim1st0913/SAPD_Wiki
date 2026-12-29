@@ -5218,22 +5218,29 @@
     return values.every((value) => value === values[0]) ? values[0] : "";
   }
 
-  function capabilityL2SideLockState(detail, items) {
-    const applicableItems = list(items).filter((item) => scoreEntry(detail, item.id).isApplicable !== false);
-    const hasSideValue = (entry, kind) => {
-      const values = kind === "target" ? entry.targetElements : entry.reviewElements && Object.keys(entry.reviewElements).length ? entry.reviewElements : entry.elements;
-      return DIMENSIONS.some(([dimension]) => LEVELS.includes(values?.[dimension]));
-    };
-    const manuallyAdjusted = (entry, kind) => {
-      const explicit = kind === "target" ? entry.l2TargetIndividuallyAdjusted : entry.l2CurrentIndividuallyAdjusted;
-      if (explicit === true) return true;
-      if (explicit === false) return false;
-      return entry.lastUpdateScope === "ITEM" && hasSideValue(entry, kind);
-    };
+  // Older records have one ITEM marker. Capture each side before an action
+  // replaces it, including explanations saved before the first level.
+  function manualScoreSides(entry) {
+    const legacy = entry.lastUpdateScope === "ITEM";
+    const filled = (...sets) => sets.some(values => Object.values(values || {}).some(value => text(value).trim()));
     return {
-      current: applicableItems.some((item) => manuallyAdjusted(scoreEntry(detail, item.id), "current")),
-      target: applicableItems.some((item) => manuallyAdjusted(scoreEntry(detail, item.id), "target")),
+      current: entry.l2CurrentIndividuallyAdjusted ?? (legacy && filled(entry.elements, entry.reviewElements, entry.dimensionNotes)),
+      target: entry.l2TargetIndividuallyAdjusted ?? (legacy && filled(entry.targetElements, entry.targetDimensionNotes)),
     };
+  }
+
+  function capabilityL2SideLockState(detail, items) {
+    const sides = list(items).map(item => scoreEntry(detail, item.id)).filter(entry => entry.isApplicable !== false).map(manualScoreSides);
+    return { current: sides.some(side => side.current), target: sides.some(side => side.target) };
+  }
+
+  function retainManualSides(entry, prior) {
+    if (prior.current) entry.l2CurrentIndividuallyAdjusted ??= true;
+    if (prior.target) entry.l2TargetIndividuallyAdjusted ??= true;
+  }
+
+  function hasUntouchedNotes(notes, edited = []) {
+    return Object.entries(notes || {}).some(([key, value]) => text(value).trim() && !edited.includes(key));
   }
 
   function capabilityL2SideHasValue(detail, capabilityId, items, kind) {
@@ -7559,8 +7566,15 @@
     const rows = improvementRoadmapRows(detail);
     if (isolated()) {
       const current = new Set(rows.map((item) => item.capabilityId));
+      const results = new Map(list(detail.result?.capabilityResults).map(row => [row.id, row]));
+      const gaps = new Map(list(detail.result?.gapItems).map(row => [row.capabilityId, row]));
       for (const item of list(detail.improvementRoadmap)) {
-        if (!current.has(item.capabilityId)) rows.push({ ...item, rank: "历史" });
+        if (current.has(item.capabilityId)) continue;
+        const result = results.get(item.capabilityId);
+        const gap = gaps.get(item.capabilityId);
+        rows.push({ ...item, rank: "历史", capabilityName: result?.name || item.capabilityName,
+          capabilityCode: result?.code || item.capabilityCode, priority: gap?.priority, priorityScore: gap?.priorityScore,
+          currentLevel: result?.currentLevel, targetLevel: result?.targetLevel, gapIndex: result?.gapIndex });
       }
     }
     if (!rows.length) return renderCollapsibleResultSection({ className: "maturity-v35-improvement-roadmap", eyebrow: "行动规划", title: "改进路线图", meta: "0 项", body: `<div class="maturity-v1-empty-inline">当前没有可转化为行动计划的成熟度差距。</div>`, open });
@@ -10884,6 +10898,7 @@
       }
       if (dimensionNote && text(entry.dimensionNotes?.[dimensionNote]) !== control.value) {
         entry.dimensionNotes = { ...(entry.dimensionNotes || {}), [dimensionNote]: control.value };
+        currentChanged = true;
         changed = true;
       }
       if (targetDimensionNote && text(entry.targetDimensionNotes?.[targetDimensionNote]) !== control.value) {
@@ -10975,6 +10990,7 @@
     list(items).forEach((item) => {
       const entry = scoreEntry(detail, item.id);
       if (entry.isApplicable === false) return;
+      const manual = manualScoreSides(entry);
       const before = JSON.stringify({
         elements: entry.elements || {},
         reviewElements: entry.reviewElements || {},
@@ -10989,7 +11005,6 @@
         entry.elements = { ...(entry.elements || {}) };
         currentDimensions.forEach((dimension) => { entry.elements[dimension] = draft.current[dimension]; });
         entry.reviewElements = {};
-        if (currentDimensions.length === DIMENSIONS.length || !isolated()) entry.l2CurrentIndividuallyAdjusted = false;
       }
       if (currentNoteDimensions.length) {
         entry.dimensionNotes = { ...(entry.dimensionNotes || {}) };
@@ -11002,7 +11017,6 @@
       if (targetDimensions.length) {
         entry.targetElements = { ...(entry.targetElements || {}) };
         targetDimensions.forEach((dimension) => { entry.targetElements[dimension] = draft.target[dimension]; });
-        if (targetDimensions.length === DIMENSIONS.length || !isolated()) entry.l2TargetIndividuallyAdjusted = false;
       }
       if (targetNoteDimensions.length) {
         entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}) };
@@ -11024,6 +11038,9 @@
         targetConfirmed: entry.targetConfirmed === true,
       });
       if (before === after) return;
+      retainManualSides(entry, manual);
+      if (currentDimensions.length === DIMENSIONS.length && !hasUntouchedNotes(entry.dimensionNotes, currentNoteDimensions)) entry.l2CurrentIndividuallyAdjusted = false;
+      if (targetDimensions.length === DIMENSIONS.length && !hasUntouchedNotes(entry.targetDimensionNotes, targetNoteDimensions)) entry.l2TargetIndividuallyAdjusted = false;
       entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
       entry.lastUpdateScope = dirty.current ? "CAPABILITY_BATCH" : "CAPABILITY_TARGET_BATCH";
       entry.capabilityBatchSourceId = capabilityId;
@@ -11299,7 +11316,9 @@
     const scoreItems = list(detail.template?.scoreItems).filter((item) => item.focusId === focusId);
     scoreItems.forEach((item) => {
       const entry = scoreEntry(detail, item.id);
+      const manual = manualScoreSides(entry);
       updater(entry, item);
+      retainManualSides(entry, manual);
       entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
       entry.lastUpdateScope = scope;
       entry.lastUpdatedAt = nowLabel();
@@ -11319,9 +11338,11 @@
     let changed = false;
     capabilityScoreItems(detail, capabilityId).forEach((item) => {
       const entry = scoreEntry(detail, item.id);
+      const manual = manualScoreSides(entry);
       const before = JSON.stringify({
         elements: entry.elements || {},
         reviewElements: entry.reviewElements || {},
+        dimensionNotes: entry.dimensionNotes || {},
         targetElements: entry.targetElements || {},
         targetDimensionNotes: entry.targetDimensionNotes || {},
         targetLevel: entry.targetLevel || "",
@@ -11333,6 +11354,7 @@
       const after = JSON.stringify({
         elements: entry.elements || {},
         reviewElements: entry.reviewElements || {},
+        dimensionNotes: entry.dimensionNotes || {},
         targetElements: entry.targetElements || {},
         targetDimensionNotes: entry.targetDimensionNotes || {},
         targetLevel: entry.targetLevel || "",
@@ -11343,10 +11365,11 @@
       if (before === after) return;
       if (updatesApplicability || entry.isApplicable !== false) {
         entry.status = entry.isApplicable === false ? "not_applicable" : entryIsComplete(entry) ? "scored" : "incomplete";
+        retainManualSides(entry, manual);
         entry.lastUpdateScope = scope;
         entry.lastUpdatedAt = nowLabel();
-        if (["CAPABILITY_BATCH", "CAPABILITY_CLEAR"].includes(scope)) entry.l2CurrentIndividuallyAdjusted = false;
-        if (["CAPABILITY_TARGET_BATCH", "CAPABILITY_TARGET_CLEAR"].includes(scope)) entry.l2TargetIndividuallyAdjusted = false;
+        if (["CAPABILITY_BATCH", "CAPABILITY_CLEAR"].includes(scope) && !hasUntouchedNotes(entry.dimensionNotes)) entry.l2CurrentIndividuallyAdjusted = false;
+        if (["CAPABILITY_TARGET_BATCH", "CAPABILITY_TARGET_CLEAR"].includes(scope) && !hasUntouchedNotes(entry.targetDimensionNotes)) entry.l2TargetIndividuallyAdjusted = false;
         if (scope === "CAPABILITY_CLEAR" || scope === "CAPABILITY_TARGET_CLEAR") delete entry.capabilityBatchSourceId;
         else entry.capabilityBatchSourceId = capabilityId;
       }
@@ -11398,22 +11421,6 @@
         if (activeDetail() === detail) render();
       });
       return;
-    }
-    // Clearing one side updates the shared entry timestamp/scope. Promote the
-    // legacy ITEM marker on the opposite side before that happens, otherwise
-    // its independent lock would be lost even though its values remain.
-    const sideLocks = capabilityL2SideLockState(detail, items);
-    const oppositeKind = kind === "target" ? "current" : "target";
-    const oppositeFlag = oppositeKind === "target" ? "l2TargetIndividuallyAdjusted" : "l2CurrentIndividuallyAdjusted";
-    if (sideLocks[oppositeKind]) {
-      items.forEach((item) => {
-        const entry = scoreEntry(detail, item.id);
-        if (entry.isApplicable === false || entry[oppositeFlag] !== undefined || entry.lastUpdateScope !== "ITEM") return;
-        const values = oppositeKind === "target"
-          ? entry.targetElements
-          : entry.reviewElements && Object.keys(entry.reviewElements).length ? entry.reviewElements : entry.elements;
-        if (DIMENSIONS.some(([dimension]) => LEVELS.includes(values?.[dimension]))) entry[oppositeFlag] = true;
-      });
     }
     clearCapabilityL2DraftSide(detail, capabilityId, kind);
     setCapabilityL2UniformMode(detail, capabilityId, kind, false);
@@ -12983,6 +12990,7 @@
       const detail = activeDetail();
       if (!detail || detail.project.readOnly) return;
       const entry = scoreEntry(detail, event.target.dataset.scoreItemId);
+      entry.l2CurrentIndividuallyAdjusted = true;
       entry.dimensionNotes = { ...(entry.dimensionNotes || {}), [event.target.dataset.scoreDimensionNote]: event.target.value };
       entry.lastUpdateScope = "ITEM";
       entry.lastUpdatedAt = nowLabel();
@@ -12992,6 +13000,7 @@
       const detail = activeDetail();
       if (!detail || detail.project.readOnly) return;
       const entry = scoreEntry(detail, event.target.dataset.scoreItemId);
+      entry.l2TargetIndividuallyAdjusted = true;
       entry.targetDimensionNotes = { ...(entry.targetDimensionNotes || {}), [event.target.dataset.scoreTargetDimensionNote]: event.target.value };
       syncLegacyTargetProjection(entry);
       entry.lastUpdateScope = "ITEM";
@@ -13004,6 +13013,7 @@
       const focusId = event.target.dataset.focusId;
       const itemIds = new Set(list(detail.template?.scoreItems).filter((item) => item.focusId === focusId).map((item) => item.id));
       list(detail.scoreEntries).filter((entry) => itemIds.has(entry.scoreItemId) && entry.isApplicable === false).forEach((entry) => {
+        retainManualSides(entry, manualScoreSides(entry));
         entry.naReason = event.target.value;
         entry.status = "not_applicable";
         entry.lastUpdateScope = "FOCUS_BATCH";

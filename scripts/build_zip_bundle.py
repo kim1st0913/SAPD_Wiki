@@ -213,6 +213,72 @@ def prepare_frontend_asset_runtime(
     return removed
 
 
+def build_mac_demo_seed(frontend: Path) -> dict[str, bytes]:
+    """Reproduce the fixed example from this delivery's standard and scores, never user files."""
+    from sapd_wiki.maturity import build_maturity_workspace, create_maturity_report_snapshot
+
+    source = frontend / "public/data/capability-workbench.json"
+    workspace = build_maturity_workspace(json.loads(source.read_bytes()), project_profile="delivery")
+    details = workspace["projectDetails"]
+    project = "demo-project-002"
+    if ({key: item["project"]["status"] for key, item in details.items()}
+            != {"demo-project-001": "scoring", project: "completed"}):
+        raise ValueError("invalid delivery maturity examples")
+    completed = details[project]
+    summary = completed["result"]["summary"]
+    narrative = {
+        "executiveSummary": "固定示例，仅供演示。受控测试组织已完成全部适用项的评分，不代表实际客户的评估结论。",
+        "keyFindings": (f"示例的当前成熟度为 {summary['currentLevel']}，目标为 {summary['targetLevel']}。"
+                        "可在能力结果表中核对各项差距和支撑证据。"),
+        "managementRecommendations": "从改进路线图中选择差距较大的能力，核对评分依据，并为改进事项指定责任人。",
+        "nextSteps": "在临时试用副本中核对评分明细，记录改进措施和复核日期。正式评估请另建项目。",
+    }
+    report = create_maturity_report_snapshot({**completed, "narrative": narrative, "operation": "create", "formal": True})
+    model = report.get("reportModel", {})
+    run = completed["result"]["calculationRun"]
+    if (report.get("ok") is not True or report.get("formal") is not True
+            or model["project"]["id"] != project or model["resultSnapshot"]["calculationRun"] != run
+            or model["resultVersion"]["resultHash"] != run["resultHash"]
+            or model["resultVersion"]["templateSnapshotId"] != completed["template"]["snapshotId"]):
+        raise ValueError("fixed maturity example does not match the current delivery scores")
+
+    # The example has a fixed assessment date. Neither wall-clock values nor
+    # production report directories participate in its reproducible identity.
+    date = "2026-12-27T00:00:00Z"
+    report["html"] = report["html"].replace(report["generatedAt"][:10], date[:10])
+    report["generatedAt"] = model["generatedAt"] = model["resultSnapshot"]["calculatedAt"] = date
+    artifact = report["id"] + "-demo-050"
+    relative = f"{project}/artifacts/{artifact}"
+    receipt = {"schemaVersion": "sapd-maturity-report-artifact-v1", "mode": "local_user_artifact",
+               "projectId": project, "reportId": report["id"], "artifactId": artifact,
+               "createdAt": date, "relativePath": f"maturity-reports/{relative}"}
+    report["persistence"] = receipt
+    html = report["html"].encode()
+    markdown = report["markdown"].encode()
+    manifest = {"schemaVersion": receipt["schemaVersion"], "projectId": project, "artifacts": [
+        {**receipt, "operation": "create", "generatedAt": date, "formal": True, "fileNames": report["fileNames"],
+         "htmlBytes": len(html), "markdownBytes": len(markdown)}]}
+    return {f"{project}/manifest.json": json.dumps(manifest, ensure_ascii=False, indent=2).encode(),
+            f"{relative}/report.json": json.dumps(report, ensure_ascii=False, indent=2).encode(),
+            f"{relative}/report.html": html, f"{relative}/report.md": markdown}
+
+
+def verify_mac_demo_seed(runtime: Path, expected: dict[str, bytes] | None = None) -> None:
+    """Only the packaged program owns this copy. Never examine a live user's report directory."""
+    if expected is None:
+        expected = build_mac_demo_seed(runtime / "app/frontend-dist")
+    root = runtime / "app/maturity-reports"
+    reject_symbolic_links(root)
+    paths = {p.relative_to(root).as_posix(): p for p in root.rglob("*") if not p.is_dir()}
+    if paths.keys() != expected.keys() or any(
+        not path.is_file() or path.stat().st_nlink != 1 or path.read_bytes() != expected[key]
+        for key, path in paths.items()
+    ):
+        raise ValueError("invalid or unexpected macOS maturity example content")
+    _validated_maturity_report_seed_artifact(root, root / "demo-project-002", "demo-project-002",
+                                           next((root / "demo-project-002/artifacts").iterdir()).name)
+
+
 def _validated_maturity_report_seed_artifact(
     source: Path,
     project_source: Path,
@@ -565,6 +631,12 @@ def readme_content(platform_name: str, app_version: str, placeholder: bool = Fal
     if platform_name.startswith("win"):
         return windows_readme_content(app_version, placeholder=placeholder)
 
+    if platform_name.startswith("mac-") and app_version == "0.5.0":
+        note = "本目录仅供结构检查，不能运行或分发。" if placeholder else "请从安装的 SAPD Wiki 应用启动。"
+        return (f"# SAPD Wiki {app_version} macOS 运行目录\n\n{note}\n\n"
+                "程序运行在所选父级位置下的 SAPDWiki/Runtime，升级前请退出应用并完整备份 SAPDWiki。"
+                "固定示例只读，试用时请创建临时副本。旧项目可在系统设置中选择兼容模式，重启后查看。\n")
+
     start_file = "start-windows.bat" if platform_name.startswith("win") else "start-macos.command"
     security_note = (
         "\n- Windows alpha 如遇安全软件拦截，请记录软件名称和提示截图。"
@@ -714,6 +786,10 @@ def build_bundle(args: argparse.Namespace) -> Path:
     confirmed_mac = is_mac and getattr(args, "app_version", None) == "0.5.0"
     if confirmed_mac and (not review or review.artifact_db_sha256 != QUERY_SHA):
         raise ValueError("IMPORT_PUBLICATION_BLOCKED: macOS requires the confirmed query and role review")
+    if confirmed_mac and (args.maturity_report_seed or args.maturity_report_seed_artifact):
+        raise ValueError("macOS 0.5.0 accepts only the built-in maturity example, never external reports")
+    if confirmed_mac and (args.skip_user_db or args.user_schema_version != "user_schema_0.3"):
+        raise ValueError("macOS 0.5.0 requires the clean user_schema_0.3 template")
     _require_new_output(args, bundle_root)
     bundle_root.mkdir(parents=True, exist_ok=False)
     (bundle_root / "app" / "frontend-dist").mkdir(parents=True)
@@ -773,6 +849,16 @@ def build_bundle(args: argparse.Namespace) -> Path:
         )
     if not args.skip_user_db:
         initialize_user_db(bundle_root / "data" / "user" / "sapd_wiki_user.sqlite3", args.user_schema_version)
+    if confirmed_mac:
+        example = build_mac_demo_seed(bundle_root / "app/frontend-dist")
+        for relative, content in example.items():
+            destination = bundle_root / "app/maturity-reports" / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(content)
+        verify_mac_demo_seed(bundle_root, example)
+        report_path = next(name for name in example if name.endswith("/report.json"))
+        demo_receipt = {"artifact": Path(report_path).parent.name,
+                        "sha256": hashlib.sha256(example[report_path]).hexdigest()}
     if args.maturity_report_seed:
         seed_root = args.maturity_report_seed.resolve()
         if not seed_root.is_dir():
@@ -839,6 +925,7 @@ def build_bundle(args: argparse.Namespace) -> Path:
         "backend": {"version": args.app_version},
         "package": {
             "placeholder_backend": bool(args.allow_placeholder and not args.backend_binary),
+            **({"maturity_example": demo_receipt} if confirmed_mac else {}),
             "frontend_original_assets_removed": removed_frontend_originals,
             "frontend_source_artifacts_excluded": excluded_frontend_sources,
         },

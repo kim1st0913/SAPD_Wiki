@@ -57,32 +57,24 @@ SAPD_WIKI_MAC_BACKEND="/path/to/SAPD-Wiki-Backend" \
 apps/macos/SAPDWiki/script/build_and_run.sh
 ```
 
-## 打 DMG
+## 制作并检查 0.5.0 内测镜像
+
+本次仅制作 `no-license` 版。制作过程不启动应用。请在仓库根目录使用同一个新建的 UTC 时间戳。临时镜像目录应位于仓库外，已有同名镜像会阻止制作。
 
 ```bash
-apps/macos/SAPDWiki/script/package_dmg.sh
+export SAPD_WIKI_APP_VERSION=0.5.0
+export SAPD_WIKI_DMG_VARIANT=no-license
+export SAPD_WIKI_BUILD_STAMP="$(date -u +%Y%m%d-%H%M%SZ)"
+export PYTHON_BIN="$PWD/apps/macos/SAPDWiki/.build/pyinstaller-venv/bin/python"
+SAPD_WIKI_ALLOW_EXTERNAL_BACKEND=0 SAPD_WIKI_REBUILD_BACKEND=1 apps/macos/SAPDWiki/script/package_dmg.sh &&
+  "$PYTHON_BIN" scripts/verify_mac_dmg_artifacts.py --variant no-license
 ```
 
-只生成无授权版：
+默认输出到 `apps/macos/SAPDWiki/dist/releases/0.5.0/no-license/SAPD-Wiki-0.5.0-no-license-<timestamp>-mac-arm64.dmg`。校验器沿用制作时的 `SAPD_WIKI_RELEASES_DIR` 或 `SAPD_WIKI_DIST_DIR`。它只读挂载镜像，在临时副本核对启动和本机接口，不打开已安装的应用。安装时把 `SAPD Wiki.app` 拖到镜像内的 `Applications`，推出镜像后从“应用程序”启动。
 
-```bash
-SAPD_WIKI_DMG_VARIANT=no-license \
-SAPD_WIKI_APP_VERSION=0.5.0 \
-apps/macos/SAPDWiki/script/package_dmg.sh
-```
+本版不读取开发机报告目录。不要设置 `SAPD_WIKI_MATURITY_REPORT_SEED` 或 `SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT`。打包时以交付版固定示例和本版算法生成报告，校验时独立重算并比对全部四件。两个固定示例均只读，已完成示例有一份演示报告，进行中示例不带报告。试用时创建临时副本。
 
-历史版本 `0.4.2` 的发布范围仅包含 `no-license` 单变体。
-
-产物：
-
-```text
-apps/macos/SAPDWiki/dist/releases/<version>/license/SAPD-Wiki-<version>-license-<timestamp>-mac-arm64.dmg
-apps/macos/SAPDWiki/dist/releases/<version>/no-license/SAPD-Wiki-<version>-no-license-<timestamp>-mac-arm64.dmg
-```
-
-从下一次构建开始，DMG 根目录会同时包含 `SAPD Wiki.app` 和指向
-`/Applications` 的 `Applications` 图标。用户将 App 拖到该图标即可完成安装，
-随后从 macOS“应用程序”启动。
+程序自带报告位于 `Runtime/app/maturity-reports`。镜像中的 `Runtime/data/user` 仅含空库模板。用户首次安装且报告目录不存在时，应用会复制示例报告。升级保留已有报告目录，固定示例按本版评分读取程序自带报告。0.4.2 自带报告采用旧算法，不能替代本版示例。
 
 ## 内测分发与 Gatekeeper
 
@@ -104,7 +96,7 @@ SAPDWiki/
 └── Runtime/
     └── data/user/
         ├── sapd_wiki_user.sqlite3
-        ├── maturity/  （仅在单独初始化后启用）
+        ├── maturity/  （默认首次正常启动时初始化）
         └── maturity-reports/<projectId>/artifacts/<artifactId>/
 ```
 
@@ -140,7 +132,7 @@ apps/macos/SAPDWiki/script/package_dmg.sh
 
 macOS 正式装配入口沿用 `script/build_and_run.sh` 调用的 `scripts/build_zip_bundle.py`。0.5.0 候选核对已批准的查询库、岗位审定文件、资产库和前端数据。原始海报由资产库提供，三个 `dashboard-home-demo` 文件排除在外。临时占位目录验证只覆盖装配和核验逻辑，不能代替签名、挂载或安装验收。
 
-更新前先退出正在运行的应用，并为用户数据另做独立备份。安装器仅暂存程序所有的组件，逐文件验证上版副本，核对新数据后再替换。应用中明确选择的上传、下载位置优先。早期仅写在旧配置里的自定义目录在升级时继承。已存在的用户库、成熟度工作区、报告和本机集成状态不随程序文件交换。
+更新前请退出正在运行的应用，保留旧应用，另行备份完整的 SAPDWiki 和自选的导入、导出目录。回到 0.4.2 前应先另存新版期间的项目和报告，再配套恢复旧应用与升级前备份。程序副本不含用户库，不能代替个人资料备份。安装器仅暂存程序所有的组件，逐文件验证上版副本，核对新数据后再替换。应用中明确选择的上传、下载位置优先。早期仅写在旧配置里的自定义目录在升级时继承。已存在的用户库、成熟度工作区、报告和本机集成状态不随程序文件交换。
 
 成功后，上版程序文件和校验记录保存在 `Runtime` 同级的 `.sapd-runtime-previous-*`。替换期间失败则自动复原。若应用中断，下次启动会先核对 `.sapd-runtime-pending` 中的前版副本，再恢复原组件。已恢复的事务保留在 `.sapd-runtime-recovered-*`。内容不匹配时保留现场并停止启动。不要手动抹除待处理目录或用程序备份覆盖用户库。程序切换完成后若后端拒绝既有工作区，应核查 `Runtime/logs/runtime.log`，按数据备份流程另行恢复。
 

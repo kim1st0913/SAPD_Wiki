@@ -88,5 +88,62 @@
       if (winner) Object.assign(node, winner);
     }
   }
-  components.CapabilityNetworkPlacement = { dense, refine };
+  // The initial router sees only earlier edges. Recheck simple detours against
+  // the complete drawing, preserving node positions and distinct link identities.
+  function tidy(nodes, edges, w, h, geometry) {
+    const { cut, fragments, intersects, len, solve } = geometry;
+    const length = (segments) => segments.reduce((s, { a, b }) => s + len(a, b), 0);
+    const crossings = (segments, other) => {
+      const seen = new Set();
+      for (const { a, b } of segments)
+        for (const s of other) if (intersects(a, b, s.a, s.b)) seen.add(s.edge);
+      return seen.size;
+    };
+    const current = new Map(edges.map((e) => [e, fragments(e)]));
+    for (const edge of cut(edges).crossed) {
+      const segments = current.get(edge);
+      const lines = [], separate = [];
+      for (const [e, parts] of current) {
+        if (e === edge) continue;
+        lines.push(...parts);
+        if (e.a !== edge.a && e.b !== edge.a && e.a !== edge.b && e.b !== edge.b) separate.push(...parts);
+      }
+      const before = crossings(segments, separate);
+      // Limit expensive rerouting to short detours on lightly crossed edges.
+      if (!before || before > 6) continue;
+      const labels = [edge.a.tag, edge.b.tag].filter(Boolean);
+      const path = solve(edge, nodes, lines, w, h, true, false, labels);
+      if (!path) continue;
+      const candidate = fragments({ path });
+      if (length(candidate) <= length(segments) * 1.3 + 20 && crossings(candidate, separate) < before
+          && crossings(candidate, lines) < crossings(segments, lines)) {
+        edge.path = path;
+        current.set(edge, fragments(edge));
+      }
+    }
+  }
+
+  // A packing plane can contain unused routing margins. When the drawing fits
+  // at its original centre, leave its exact position and type size untouched.
+  function framing(nodes, edges, plane, w, h) {
+    const x = plane.w / 2, y = plane.h / 2;
+    const centre = { x, y, ww: w, hh: h };
+    if (plane.w <= w && plane.h <= h) return centre;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const { box } of nodes) {
+      left = Math.min(left, box.l);
+      top = Math.min(top, box.t);
+      right = Math.max(right, box.r);
+      bottom = Math.max(bottom, box.b);
+    }
+    for (const { path } of edges) for (const p of path) {
+      left = Math.min(left, p.x);
+      top = Math.min(top, p.y);
+      right = Math.max(right, p.x);
+      bottom = Math.max(bottom, p.y);
+    }
+    if (left >= x - w / 2 && right <= x + w / 2 && top >= y - h / 2 && bottom <= y + h / 2) return centre;
+    return { x: (left + right) / 2, y: (top + bottom) / 2, ww: right - left + 8, hh: bottom - top + 8 };
+  }
+  components.CapabilityNetworkPlacement = { dense, refine, tidy, framing };
 })();

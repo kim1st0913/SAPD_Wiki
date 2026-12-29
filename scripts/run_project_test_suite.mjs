@@ -373,7 +373,7 @@ const suites = {
         env: { PYTHONPATH: "src" },
       }),
       command("user:notes-integrity", "用户批注完整性审计", "node", (ctx) => withUrl(["scripts/audit_user_notes_integrity.mjs"], ctx)),
-      command("user:db-migration-smoke", "用户库 / stable key 迁移临时库 smoke", "node", ["scripts/smoke_db_migration_contracts.mjs"]),
+      command("user:db-migration-smoke", "合成用户库与基础库副本迁移回归", "node", ["scripts/smoke_db_migration_contracts.mjs", "--synthetic-user"]),
       command("user:data-basket-smoke", "用户数据篮和导出 API 临时 Runtime smoke", "node", ["scripts/smoke_user_data_basket_api.mjs"]),
       command("user:local-directory-contract", "用户本地目录与分类导出契约审计", ".venv-local-mcp-web/bin/python", ["-m", "scripts.audit_local_file_directory_contract"], {
         env: { PYTHONPATH: "src" },
@@ -418,11 +418,13 @@ const suites = {
         "tests.mcp_integration.test_ephemeral_web_user_state",
         "tests.mcp_integration.test_user_notes_export_security",
       ], { env: { PYTHONPATH: "src" } }),
-      command("delivery:bundle-artifact-regressions", "离线前端包边界与 macOS 产物验收行为回归", "python3", [
+      command("delivery:bundle-artifact-regressions", "离线前端包边界与 macOS 产物验收行为回归", ".venv-local-mcp-web/bin/python", [
         "-m", "unittest",
         "tests.test_content_offline_bundle_t5",
         "tests.test_delivery_release_control",
         "tests.test_verify_mac_dmg_artifacts",
+        "tests.test_macos_release_050",
+        "tests.test_macos_runtime_050",
       ], { env: { PYTHONPATH: "src" } }),
     ],
   },

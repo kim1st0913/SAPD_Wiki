@@ -8,7 +8,7 @@ import re
 import rfc8785
 
 from .loopback_peer import LoopbackPeer
-from .models import MAX_RESULT, JobError, ProtocolViolation, UnknownDelivery, decode, digest
+from .models import A2A, MAX_RESULT, JobError, ProtocolViolation, UnknownDelivery, decode, digest
 
 
 class A2AClient:
@@ -122,6 +122,8 @@ class A2AClient:
             if task is None:
                 for i in range(3):
                     try:
+                        # Authorization can lapse during card verification or retry backoff.
+                        service.check_continuation(job, A2A, remote)
                         task = self._request(path + "?historyLength=0")
                         break
                     except UnknownDelivery:
@@ -161,6 +163,7 @@ class A2AClient:
                     if updated["cancelled_by_user"]:
                         break
                     if updated["answer"] and not need_auth:
+                        service.check_continuation(job, A2A, remote)
                         self._verify_card()
                         mid = service.reserve_supplement(job)
                         if mid and not stopping.is_set():

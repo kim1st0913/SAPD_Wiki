@@ -1,6 +1,8 @@
 // Isolated VM and component tests. No API requests, saved state or knowledge files.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import vm from "node:vm";
 import test from "node:test";
 import { hasSearchEntryScripts, hasVersionedAsset } from "./search_entry_scripts.mjs";
 
@@ -524,4 +526,88 @@ test("oversized graphs keep all routes and label clearance without the dense pla
       for (const n of nodes) if (n !== edge.a && n !== edge.b) assert.equal(layout.pierces(a, b, n.box), false);
     }
   }
+});
+
+test("framing preserves a readable centred graph and includes offscreen labels and bends", () => {
+  const { framing } = c.CapabilityNetworkPlacement;
+  const plane = { w: 1200, h: 800 };
+  const nodes = [{ box: { l: 205, r: 990, t: 120, b: 680 } }];
+  const edge = { path: [{ x: 300, y: 240 }, { x: 620, y: 180 }] };
+  assert.deepEqual(framing(nodes, [edge], plane, 800, 600), { x: 600, y: 400, ww: 800, hh: 600 });
+  nodes[0].box.r = 1050;
+  edge.path.push({ x: 150, y: 730 });
+  const frame = framing(nodes, [edge], plane, 800, 600);
+  assert.equal(frame.x, 600);
+  assert.equal(frame.y, 425);
+  assert.ok(frame.ww > 900 && frame.hh > 610);
+});
+
+test("an avoidable crossing can be cleared without moving nodes or changing any endpoint", () => {
+  const point = (x, y) => ({ x, y, box: { l: x - 8, r: x + 8, t: y - 8, b: y + 8 } });
+  const nodes = [point(20, 160), point(320, 160), point(175, 135), point(175, 185)];
+  const route = (a, b) => ({ a, b, path: [a, b] });
+  const edges = [route(nodes[0], nodes[1]), route(nodes[2], nodes[3])];
+  const before = JSON.stringify(nodes);
+  const layout = c.CapabilityNetworkLayout;
+  assert.equal(layout.cut(edges).pairs, 1);
+  c.CapabilityNetworkPlacement.tidy(nodes, edges, 360, 320, layout);
+  assert.equal(layout.cut(edges).pairs, 0);
+  assert.equal(JSON.stringify(nodes), before);
+  for (const e of edges) {
+    assert.equal(e.path[0], e.a);
+    assert.equal(e.path.at(-1), e.b);
+    for (const s of layout.fragments(e)) {
+      for (const n of nodes) if (n !== e.a && n !== e.b) assert.equal(layout.pierces(s.a, s.b, n.box), false);
+    }
+  }
+});
+
+test("keyboard pan survives a local or service round trip, but stationary focus keeps automatic fitting", () => {
+  // Exercise the mounted component's own viewport functions with a fixed 948 × 402 pane.
+  const source = readFileSync(require.resolve("../frontend/capability-browser/components/CapabilityNetwork.js"), "utf8");
+  const functions = ["focusNode", "viewport", "restoreView", "centre"].map((name) => {
+    const start = source.indexOf("    function " + name + "(");
+    assert.notEqual(start, -1);
+    return source.slice(start, source.indexOf("\n    }", start) + 6);
+  });
+  const box = { left: 0, top: 0, right: 948, bottom: 402, width: 948, height: 402 };
+  const pane = {
+    area: { clientWidth: box.width, clientHeight: box.height, getBoundingClientRect: () => box },
+    size: [box.width, box.height], plane: { w: 2400, h: 990 }, local: null, active: null, gesture: null,
+    components: c, visible: [{ box: { l: 12, t: 12, r: 2388, b: 978 } }], links: [],
+    at: (node) => node, peerOf() {}, highlight() {}, transform() {},
+  };
+  vm.runInNewContext(functions.join("\n"), pane);
+  const focus = (x, y) => pane.focusNode({ el: {
+    matches: () => true,
+    getBoundingClientRect: () => ({ left: x - 32, right: x + 32, top: y - 20, bottom: y + 20 }),
+  } });
+  pane.centre("auto");
+  const initial = pane.viewport();
+  focus(200, 144);
+  assert.deepEqual(pane.viewport(), initial);
+  pane.gesture = {};
+  focus(-298, 144);
+  assert.deepEqual(pane.viewport(), initial);
+  pane.gesture = null;
+  focus(-298, 144);
+  const panned = pane.viewport();
+  assert.equal(panned.zoom, initial.zoom);
+  assert.equal(panned.ty, initial.ty);
+  assert.equal(-298 + panned.tx - initial.tx, 40);
+  pane.centre("auto");
+  pane.restoreView(panned);
+  assert.deepEqual(pane.viewport(), panned);
+  pane.centre("auto");
+  focus(300, 512);
+  const vertical = pane.viewport();
+  assert.equal(vertical.tx, initial.tx);
+  assert.equal(512 + vertical.ty - initial.ty, 374);
+  pane.centre("auto");
+  pane.restoreView(vertical);
+  assert.deepEqual(pane.viewport(), vertical);
+  pane.centre(true);
+  const explicit = pane.viewport();
+  focus(-298, 144);
+  assert.deepEqual(pane.viewport(), explicit);
 });

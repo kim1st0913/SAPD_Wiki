@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager
 from types import SimpleNamespace
 import secrets
 import sys
+import tempfile
 import threading
 import unittest
 import uuid
@@ -20,15 +21,37 @@ from sapd_wiki.agent_lab import attach_isolated_lab
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 from scripts import run_local_server as bundle  # noqa: E402
+from scripts.create_user_db import DEFAULT_SCHEMA_VERSION, initialize_user_db  # noqa: E402
 
 
 @contextmanager
 def listener(local_bundle):
+    # Both the agent lab and the maturity profile tests exercise the real
+    # bundle handler, including any delivery-specific workspace projection.
+    with tempfile.TemporaryDirectory(prefix="sapd-http-fixture-") as temp:
+        runtime = None
+        if local_bundle:
+            root = Path(temp).resolve() / "Runtime"
+            (root / "data/base").mkdir(parents=True)
+            (root / "config").mkdir()
+            (root / "config/app-config.json").write_text("{}")
+            (root / "data/base/base-manifest.json").write_text(json.dumps({
+                "app_version": "0.5.0", "platform": "mac-arm64",
+                "base_database": {}, "user_database": {},
+            }))
+            initialize_user_db(root / "data/user/sapd_wiki_user.sqlite3", DEFAULT_SCHEMA_VERSION)
+            runtime = bundle.BundleRuntime(root, Mock())
+        with _serve(runtime) as session:
+            yield session
+
+
+@contextmanager
+def _serve(runtime):
     token = secrets.token_urlsafe(32)
     state = {"host": "127.0.0.1"}
     handler = api_server.SapdWikiRequestHandler
-    if local_bundle:
-        handler = bundle.build_handler(SimpleNamespace(logger=Mock()), state, token)
+    if runtime is not None:
+        handler = bundle.build_handler(runtime, state, token)
     with api_server.LocalWebServer(("127.0.0.1", 0), handler) as server:
         server.sapd_session_token = token
         state["port"] = server.server_port

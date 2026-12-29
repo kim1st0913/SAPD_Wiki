@@ -240,7 +240,7 @@ def _store(db, d, action="retain"):
             "revision": p.get("revision", 0) + 1})
     p.update(revision=p.get("revision", 0) + 1, updatedAt=now(), statusLabel=LABELS.get(p["status"], p["status"]),
              readOnly=p["status"] in LOCKED or p["status"] == "template_ready")
-    saved = {k: value for k, value in d.items() if k not in {"report", "comparison", "reportHistory", "reportPending", "available"}}
+    saved = {k: value for k, value in d.items() if k not in {"report", "comparison", "reportHistory", "reportPending", "reportDiagnostic", "available"}}
     if d.get("template"):
         t = d["template"]
         body = template_body(t)
@@ -309,6 +309,21 @@ def _blank(template, project):
              "targetElements": {}, "targetDimensionNotes": {}, "targetConfirmed": False,
              "note": "", "naReason": "", "evidenceSummary": "", "evidenceLevel": "E0", "status": "not_scored"}
             for i in template["scoreItems"]]
+
+
+def _has_assessment_input(d):
+    # A restored revision can predate the sticky hasInput flag. Inspect the
+    # actual entries before any structural replacement, even without scores.
+    if d["project"].get("hasInput"):
+        return True
+    for row in d.get("scoreEntries", []):
+        if (row.get("isApplicable") is False or row.get("evidenceLevel") not in (None, "", "E0")
+                or any(row.get(field) for field in ("lastUpdateScope", "note", "naReason", "targetLevel", "targetReason",
+                                                     "evidenceSummary", "evidenceReference", "evidenceRef", "evidenceNotes"))
+                or any(any((row.get(field) or {}).values()) for field in
+                       ("elements", "reviewElements", "dimensionNotes", "targetElements", "targetDimensionNotes"))):
+            return True
+    return False
 
 
 def _calculate(d):
@@ -764,7 +779,10 @@ def _report_read(root, job):
     for ext in ("html", "md", "json"):
         path = folder / ("report." + ext)
         require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1, "报告文件不全，请找回原件。")
-        raw[ext] = path.read_text(encoding="utf-8")
+        try:
+            raw[ext] = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("原报告内容已变化，请核对文件。") from None
     require(digest(raw) == job.get("fileHash"), "原报告内容已变化，请核对文件。")
     report = json.loads(raw["json"])
     require(report.get("formal") and report["persistence"]["artifactId"] == key, "原报告身份不一致。")
@@ -779,7 +797,12 @@ def _publish_job(db, job):
     db.execute("UPDATE reports SET job=? WHERE id=? AND edition=?", (pack(job), job["projectId"], job["edition"]))
 
 
-def _recover_confirmed(db, root, d):
+def _report_diagnostic(error):
+    from .maturity_store import user_message
+    return user_message(error)
+
+
+def _recover_confirmed(db, root, d, *, history_only=False):
     """Finish an interrupted receipt only when all files match the persisted manifest."""
     p = d["project"]
     if (not p.get("binding") or p.get("snapshotMissing") or p.get("deleted")
@@ -792,18 +815,21 @@ def _recover_confirmed(db, root, d):
     for job in pending:
         folder = root / job["artifactId"]
         live = basis == job["basis"]
-        if not folder.exists():
-            if not live:
-                # The user has since revised the inputs. Never build that abandoned
-                # edition with newer information, nor block their new publication.
-                _publish_job(db, {**job, "state": "superseded"})
+        if live and history_only:
             continue
         try:
+            try:
+                folder.lstat()
+            except FileNotFoundError:
+                if not live:
+                    # Do not rebuild an abandoned edition with newer inputs.
+                    _publish_job(db, {**job, "state": "superseded"})
+                continue
             report = _report_read(root, job)
             require(report["contentHash"] == digest([p["id"], job["basis"], job["edition"]])
                     and report["edition"] == job["edition"], "原报告与待办版本不一致。")
         except (KeyError, TypeError, OSError, ValueError) as error:
-            d["reportDiagnostic"] = "待恢复的正式报告文件尚未核实，请找回原件。" + str(error)
+            d["reportDiagnostic"] = "待恢复的正式报告文件尚未核实。" + _report_diagnostic(error)
             continue
         job["state"] = "ready"
         key = job.pop("pendingKey", None)
@@ -838,8 +864,11 @@ def _report(db, root, d, args):
         return {"ok": True, "preview": fingerprint, "edition": edition, "narrative": payload["narrative"]}
     require(args.get("operation") == "formal" and args.get("preview") == fingerprint, "请先预览并确认当前版本。")
     require(m._text(args.get("requestId")), "请提供本次提交的请求标识。")
+    if any(j["state"] == "pending" and j["basis"] != basis for j in jobs):
+        _recover_confirmed(db, root, d, history_only=True)
     job = pending or {"edition": edition, "artifactId": "maturity-report-" + fingerprint,
-                      "basis": basis, "state": "pending", "projectId": p["id"], "createdAt": now()}
+                      "basis": basis, "state": "pending", "projectId": p["id"], "createdAt": now(),
+                      "pendingKey": args["requestId"], "pendingRequest": digest(args)}
     if not pending:
         db.execute("INSERT INTO reports VALUES(?,?,?,?)", (p["id"], edition, fingerprint, pack(job)))
         db.commit()
@@ -935,7 +964,7 @@ def _present(db, root, d):
         try:
             d["report"] = _report_read(root, d["currentReport"])
         except (OSError, ValueError) as error:
-            d.update(report=None, reportDiagnostic=str(error))
+            d.update(report=None, reportDiagnostic=_report_diagnostic(error))
     if p.get("previousProjectId"):
         previous = _read(db, p["previousProjectId"], p["previousRevision"])
         d["comparison"] = _comparison(d, previous)
@@ -1037,7 +1066,7 @@ def _change(db, root, d, args, base):
         return _activate(d, base)
     if kind == "replace":
         _editable(d)
-        require(not p.get("hasInput") and args.get("confirmed") is True and not d.get("currentReport"),
+        require(not _has_assessment_input(d) and args.get("confirmed") is True and not d.get("currentReport"),
                 "只有从未录入的空白评估可更换模板，请另建项目。")
         replacement = _create(db, {"action": "create", "project": p, "source": args["source"]}, base, {})
         if replacement.get("ok") is False:
@@ -1053,7 +1082,7 @@ def _change(db, root, d, args, base):
         d.update(replacement)
         return None
     if kind in {"candidate", "activate"}:
-        require(p["status"] == "template_configuring" and not p.get("binding") and not p.get("hasInput"),
+        require(p["status"] == "template_configuring" and not p.get("binding") and not _has_assessment_input(d),
                 "评估已绑定。为保护评分，请另建空白项目调整范围。")
         candidate = args["template"]
         require(candidate.get("type") == "custom" and candidate.get("id") == p["templateId"], "候选身份不匹配。")
@@ -1143,6 +1172,12 @@ def _execute(db, root, args, standard):
             receipt = unpack(prior[1])
             return {"ok": True, "repeated": True, "detail": _present(db, root, _read(db, *receipt)),
                     "summary": dashboard(db)}
+        # A report reserves its request before writing files. Its receipt is
+        # committed later, so a different mutation cannot claim the same key.
+        for body, in db.execute("SELECT job FROM reports"):
+            job = unpack(body)
+            if job.get("pendingKey") == key:
+                require(job.get("pendingRequest") == fingerprint, "请求标识已用于不同内容，请重新核对。")
     if kind in {"create", "draft", "trial", "workspace", "template_import"}:
         w = standard()
         d = _create(db, args, w["template"], w["projectDetails"])

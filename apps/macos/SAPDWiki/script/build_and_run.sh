@@ -127,7 +127,11 @@ runtime_bundle_name_version() {
 FRONTEND_DIST="${SAPD_WIKI_FRONTEND_DIST:-$REPO_ROOT/frontend/capability-browser}"
 BASE_DB="${SAPD_WIKI_BASE_DB:-$REPO_ROOT/data/database/sapd_wiki.sqlite3}"
 CONTENT_ASSET_DB="${SAPD_WIKI_CONTENT_ASSET_DB:-$REPO_ROOT/data/database/sapd_content_assets.sqlite3}"
-MATURITY_REPORT_SEED="${SAPD_WIKI_MATURITY_REPORT_SEED:-$REPO_ROOT/data/user/maturity-reports}"
+MATURITY_REPORT_SEED="${SAPD_WIKI_MATURITY_REPORT_SEED:-}"
+if [[ "$DISPLAY_VERSION" == "0.5.0" && ( -n "$MATURITY_REPORT_SEED" || -n "${SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT:-}" ) ]]; then
+  echo "macOS 0.5.0 rejects external maturity report seeds" >&2
+  exit 1
+fi
 MATURITY_REPORT_SEED_ARTIFACT="${SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT:-demo-project-002=maturity-report-216c744b314ff70e8cfd-20260718-102008Z-9af11352}"
 DEFAULT_PYINSTALLER_PYTHON="$APP_ROOT/.build/pyinstaller-venv/bin/python"
 if [[ -z "${PYTHON_BIN:-}" && -x "$DEFAULT_PYINSTALLER_PYTHON" ]]; then
@@ -314,6 +318,7 @@ include_roots = [
     root / "start-macos.command",
     root / "stop-macos.command",
     root / "app" / "frontend-dist",
+    root / "app" / "maturity-reports",
     root / "config",
     root / "data" / "base",
     root / "diagnostics",

@@ -767,6 +767,7 @@
   // Keep ambiguous writes in memory only. A lost HTTP response is not a
   // rejection: the server may already have committed the exact request.
   const unconfirmed = new WeakMap();
+  const publications = new WeakMap();
   let creationSession = {};
 
   function advanceRevision(detail, saved) {
@@ -886,7 +887,7 @@
 
   function hasServerDraft(detail) {
     const id = detail.project.id;
-    return detail.localSaveState === "pending" || detail.saveError || model.pendingPersistenceDetail === detail
+    return publications.has(detail) || detail.localSaveState === "pending" || detail.saveError || model.pendingPersistenceDetail === detail
       || model.projectInfoEditId === id || hasBatchDraft(id);
   }
 
@@ -1049,12 +1050,15 @@
   }
 
   async function flushWrites(detail) {
-    if (model.pendingPersistenceDetail === detail) flushScheduledDetailPersistence();
+    if (!detail) return;
+    if (publications.has(detail)) throw new Error("请先在评估报告页核对上次出具回执。");
     let pending;
     do {
+      // New edits can enter the debounce timer while a previous save is awaiting its receipt.
+      if (model.pendingPersistenceDetail === detail) flushScheduledDetailPersistence();
       pending = writes.get(detail);
       if (pending && !(await pending)) throw new Error(detail.saveError || "未保存的修改仍保留在本页，请核对后再试。");
-    } while (pending !== writes.get(detail));
+    } while (pending !== writes.get(detail) || model.pendingPersistenceDetail === detail);
     if (detail?.project && model.details[detail.project.id] !== detail) throw new Error("当前项目已变化，请重新选择。");
     if (detail?.saveError) throw new Error(detail.saveError);
   }
@@ -1192,14 +1196,20 @@
     finally { model.submitting = false; }
   }
 
+  function reportEdits(detail) {
+    return { reportNarrative: detail.reportNarrative || {}, reportV2Conclusions: detail.reportV2Conclusions || {},
+      improvementRoadmap: detail.improvementRoadmap || [] };
+  }
+
   function saveIsolated(detail) {
     if (immutable(detail)) return false;
+    if (publications.has(detail)) {
+      detail.localSaveState = "pending";
+      return true;
+    }
     if (detail.project.status === "template_configuring") return queueWrite(detail, "candidate", { template: clone(detail.template) });
     if (canScore(detail)) return queueWrite(detail, "save", { scoreEntries: clone(detail.scoreEntries) });
-    if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)) return queueWrite(detail, "save", {
-      reportNarrative: clone(detail.reportNarrative || {}), reportV2Conclusions: clone(detail.reportV2Conclusions || {}),
-      improvementRoadmap: clone(detail.improvementRoadmap || []),
-    });
+    if (LOCKED_ASSESSMENT_STATUSES.has(detail.project.status)) return queueWrite(detail, "save", clone(reportEdits(detail)));
     return false;
   }
 
@@ -3011,7 +3021,7 @@
     const p = detail.project;
     const history = list(detail.reportHistory).map((job) => `<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="history" data-artifact-id="${escapeHtml(job.artifactId)}">历史第 ${job.edition} 版 · ${escapeHtml(job.createdAt.slice(0, 10))}</button>`).join("");
     const comparison = detail.comparison;
-    const alternatives = canScore(detail) && !p.hasInput && !p.temporaryTrial
+    const alternatives = canScore(detail) && !hasAssessmentInput(detail) && !p.temporaryTrial
       ? templateLibraryRecords().filter(({ template }) => template.id !== p.templateId && sourceFor(template.id)
         && (template.type === "base" || template.status === "validated")) : [];
     return `<section class="maturity-v43-lifecycle"><div class="maturity-v1-toolbar">
@@ -3330,7 +3340,7 @@
       model.toast = "";
       saveIsolated(detail);
       render();
-    } else if (action === "replace-empty" && canScore(detail) && !detail.project.hasInput) {
+    } else if (action === "replace-empty" && canScore(detail) && !hasAssessmentInput(detail)) {
       const id = model.root.querySelector("[data-replace-source]")?.value;
       const next = templateLibraryRecords().find(({ template }) => template.id === id);
       const source = sourceFor(id);
@@ -3400,10 +3410,12 @@
 
   async function publishReport(detail, operation, format = "html") {
     if (model.reportGenerating || immutable(detail) || detail.project.temporaryTrial) return;
+    if (operation === "draft" && publications.has(detail)) return showToast("请先核对上次出具回执。", "info");
     model.reportGenerating = true;
     const route = normalizedRoute();
+    let pending = publications.get(detail);
     try {
-      await flushWrites(detail);
+      if (!pending) await flushWrites(detail);
       if (activeDetail() !== detail || route !== normalizedRoute()) return;
       if (operation === "draft") {
         if (await saveConfiguredReport(detail, format, operation)) return;
@@ -3411,15 +3423,44 @@
         if (activeDetail() === detail && receipt.formal === false) saveReportFile(receipt, format);
         return;
       }
-      const revision = detail.project.revision;
-      const preview = await command(detail, "report", { operation: "preview" });
-      if (activeDetail() !== detail || revision !== detail.project.revision || model.activeTab !== "report") return;
-      const sections = reportNarrativeSections().map(({ key, label }) => label + " · " + preview.narrative[key]).join("\n\n");
-      if (!window.confirm("确认生成第 " + preview.edition + " 版正式报告？\n" + detail.project.organization + " · " + detail.project.name + "\n\n" + sections)) return;
-      const receipt = await command(detail, "report", { operation: "formal", preview: preview.preview });
-      if (replaceDetail(detail, receipt.detail) && activeDetail() === detail) showToast("已生成第 " + preview.edition + " 版正式报告", "success");
-    } catch (error) { if (activeDetail() === detail) showToast(error.message, "error"); }
-    finally { model.reportGenerating = false; if (activeDetail() === detail) render(); }
+      // A lost reply may already have advanced the revision. Retry only the
+      // confirmed request, never a fresh preview against the old revision.
+      if (!pending) {
+        const context = JSON.stringify(projectRequest(detail));
+        const input = JSON.stringify(reportEdits(detail));
+        const preview = await command(detail, "report", { operation: "preview" });
+        if (activeDetail() !== detail || model.activeTab !== "report") return;
+        const fields = reportNarrativeSections();
+        if (context !== JSON.stringify(projectRequest(detail)) || input !== JSON.stringify(reportEdits(detail))
+            || fields.some(({ key }) => text(preview.narrative?.[key]) !== text(detail.reportNarrative?.[key])))
+          throw new Error("预览内容与当前输入不一致，请重新核对。");
+        const sections = fields.map(({ key, label }) => label + " · " + preview.narrative[key]).join("\n\n");
+        if (!window.confirm("确认生成第 " + preview.edition + " 版正式报告？\n" + detail.project.organization + " · " + detail.project.name + "\n\n" + sections)) return;
+        pending = { context, input, edition: preview.edition, request: { operation: "formal", preview: preview.preview, requestId: uid("request") } };
+        publications.set(detail, pending);
+      }
+      if (pending.context !== JSON.stringify(projectRequest(detail))) throw new Error("项目版本已变化，请核对报告历史。");
+      render();
+      const receipt = await command(detail, "report", pending.request);
+      publications.delete(detail);
+      if (pending.context !== JSON.stringify(projectRequest(detail))) return;
+      const edits = reportEdits(detail);
+      const changed = pending.input !== JSON.stringify(edits);
+      if (changed) {
+        const before = JSON.parse(pending.input);
+        const dirty = ["reportNarrative", "improvementRoadmap"].some(key => JSON.stringify(before[key]) !== JSON.stringify(edits[key]));
+        Object.assign(receipt.detail, edits, { reportNarrativeDirty: dirty });
+      }
+      if (!replaceDetail(detail, receipt.detail)) return;
+      if (changed && model.pendingPersistenceDetail !== detail) saveIsolated(detail);
+      if (activeDetail() === detail) showToast("已生成第 " + pending.edition + " 版正式报告" + (changed ? "，后续修改未包含在该版中。" : ""), "success");
+    } catch (error) {
+      if (pending && !error.unconfirmed) {
+        publications.delete(detail);
+        if (model.details[detail.project.id] === detail && detail.localSaveState === "pending") saveIsolated(detail);
+      }
+      if (activeDetail() === detail) showToast(publications.has(detail) ? "尚未收到正式版回执，后续输入已保留在本页。请核对上次出具回执。" : error.message, "error");
+    } finally { model.reportGenerating = false; if (activeDetail() === detail) render(); }
   }
 
   function renderOverviewTab(detail) {
@@ -4962,11 +5003,15 @@
   function entryIsStarted(entry) {
     if (!entry) return false;
     if (entry.isApplicable === false) return true;
-    normalizeTargetFields(entry);
-    return DIMENSIONS.some(([key]) => LEVELS.includes(entry.elements?.[key]) || LEVELS.includes(entry.reviewElements?.[key]) || Boolean(text(entry.dimensionNotes?.[key]).trim()) || LEVELS.includes(entry.targetElements?.[key]) || Boolean(text(entry.targetDimensionNotes?.[key]).trim()))
-      || Boolean(text(entry.evidenceSummary).trim())
-      || Boolean(text(entry.note).trim())
-      || (entry.evidenceLevel && entry.evidenceLevel !== "E0");
+    return [entry.elements, entry.reviewElements, entry.dimensionNotes, entry.targetElements, entry.targetDimensionNotes]
+      .some(values => Object.values(values || {}).some(value => text(value).trim()))
+      || [entry.note, entry.naReason, entry.targetReason, entry.targetLevel, entry.evidenceSummary, entry.evidenceReference,
+        entry.evidenceRef, entry.evidenceNotes].some(value => text(value).trim())
+      || Boolean(entry.evidenceLevel && entry.evidenceLevel !== "E0");
+  }
+
+  function hasAssessmentInput(detail) {
+    return detail.project.hasInput || list(detail.scoreEntries).some(entry => entry?.lastUpdateScope || entryIsStarted(entry));
   }
 
   function scoreProgressState(detail, items) {
@@ -8032,23 +8077,18 @@
       const report = detail.report;
       const exportReady = reportExportReady(report) && !detail.reportNarrativeDirty;
       const updateMode = reportPreviouslyGenerated(detail);
-      const reportState = detail.reportNarrativeDirty ? "汇报内容待更新" : exportReady ? "结果与报告已同步" : updateMode ? "评估报告需要更新" : "尚未生成评估报告";
-      const generateLabel = model.reportGenerating ? updateMode ? "更新中..." : "生成中..." : updateMode ? "更新评估报告" : "生成评估报告";
-      const actionHint = updateMode ? "基于当前评估结果和汇报内容更新评估报告" : "首次生成评估报告";
-      slot.innerHTML = `<span class="maturity-v37-shell-report-state"><span class="maturity-v1-status ${detail.reportNarrativeDirty || (updateMode && !exportReady) ? "is-warn" : exportReady ? "is-good" : "is-active"}">${escapeHtml(reportState)}</span></span><button class="maturity-v1-button is-primary" type="button" data-maturity-action="generate-report" data-report-operation="${updateMode ? "update" : "create"}" aria-label="${escapeHtml(actionHint)}" title="${escapeHtml(actionHint)}" ${model.reportGenerating ? "disabled" : ""}>${escapeHtml(generateLabel)}</button><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="html" ${exportReady ? "" : "disabled"}>导出 HTML</button><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="markdown" ${exportReady ? "" : "disabled"}>导出 Markdown</button>`;
+      const readOnly = immutable(detail) || detail.project.temporaryTrial;
+      const reportState = readOnly && !exportReady ? "暂无可导出的正式报告" : detail.reportNarrativeDirty ? "汇报内容待更新"
+        : exportReady ? "结果与报告已同步" : updateMode ? "评估报告需要更新" : "尚未生成评估报告";
+      const generateLabel = isolated() ? (model.reportGenerating ? "处理中…" : publications.has(detail) ? "核对上次出具回执" : "预览并确认正式版")
+        : model.reportGenerating ? updateMode ? "更新中..." : "生成中..." : updateMode ? "更新评估报告" : "生成评估报告";
+      const actionHint = isolated() ? generateLabel : updateMode ? "基于当前评估结果和汇报内容更新评估报告" : "首次生成评估报告";
+      const drafts = isolated() && !readOnly ? '<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="html">导出草稿 HTML</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="markdown">草稿 MD</button>' : "";
+      const generate = readOnly ? "" : `<button class="maturity-v1-button is-primary" type="button" data-maturity-action="generate-report" data-report-operation="${updateMode ? "update" : "create"}" aria-label="${escapeHtml(actionHint)}" title="${escapeHtml(actionHint)}" ${model.reportGenerating ? "disabled" : ""}>${escapeHtml(generateLabel)}</button>`;
+      slot.innerHTML = `<span class="maturity-v37-shell-report-state"><span class="maturity-v1-status ${detail.reportNarrativeDirty || (updateMode && !exportReady) ? "is-warn" : exportReady ? "is-good" : "is-active"}">${escapeHtml(reportState)}</span></span>${drafts}${generate}<button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="html" ${exportReady ? "" : "disabled"}>导出 HTML</button><button class="maturity-v1-button is-secondary" type="button" data-maturity-action="download-report" data-format="markdown" ${exportReady ? "" : "disabled"}>导出 Markdown</button>`;
     } else {
       const [primaryLabel, primaryTab] = projectPrimaryAction(detail.project);
       slot.innerHTML = `<span class="maturity-v5-shell-project-state"><span class="maturity-v1-status ${statusTone(detail.project.status)}">${escapeHtml(PROJECT_STATUS_NAMES[detail.project.status] || detail.project.status)}</span>${detail.project.status === "scoring" && !readOnlyScoreLabel(detail) ? `<span class="maturity-v2-save-state" aria-live="polite">${isolatedSaveMessage(detail) || (model.calculating ? "正在保存并试算..." : detail.dirty ? "已保存草稿，等待试算" : "已自动保存")}</span>` : ""}</span><button class="maturity-v1-button is-primary" type="button" data-maturity-tab="${primaryTab}">${escapeHtml(primaryLabel)}</button>`;
-    }
-    if (isolated() && model.activeTab === "report") {
-      const generate = slot.querySelector('[data-maturity-action="generate-report"]');
-      if (generate) {
-        if (immutable(detail) || detail.project.temporaryTrial) generate.remove();
-        else {
-          generate.textContent = model.reportGenerating ? "处理中…" : "预览并确认正式版";
-          generate.insertAdjacentHTML("beforebegin", '<button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="html">导出草稿 HTML</button><button type="button" class="maturity-v1-button is-secondary" data-maturity-action="export-draft" data-format="markdown">草稿 MD</button>');
-        }
-      }
     }
     if (detail && !slot.querySelector(".r3-example")) {
       const identity = fixedOriginal(detail) ? "只读示例" : detail.project.temporaryTrial ? "临时试用"
@@ -8534,6 +8574,15 @@
           previousProjectId: project.previousProjectId, previousRevision: project.previousRevision,
         }
       : emptyCreateDraft();
+    if (isolated() && model.workspace.template?.id && project.status === "draft" && project.templateLibraryId) {
+      const current = sourceFor(project.templateLibraryId);
+      if (!current || ["id", "projectId", "versionId", "snapshotId", "contentHash"].some(key => current[key] !== project.selectedSource?.[key])) {
+        // A restored version or retained copy can still have the old visible name.
+        model.createStep = 2;
+        model.createErrors.templateType = "原模板来源已变化或不可用，请重新选择。";
+        Object.assign(model.createDraft, { templateLibraryId: "", source: undefined, templateType: "", intent: "" });
+      }
+    }
     if (!detail && libraryTemplate?.id) {
       model.createStep = 1;
       model.createDraft.templateType = libraryTemplate.type === "base" ? "base" : "custom";
@@ -9024,7 +9073,7 @@
 
   function cloneAsCustom(detail) {
     if (isolated()) return createStandaloneTemplateWorkspace(detail.template);
-    if (immutable(detail) || detail.project.readOnly || detail.project.hasInput || detail.report || detail.scoreEntries.some(entryIsStarted)) {
+    if (immutable(detail) || detail.project.readOnly || hasAssessmentInput(detail) || detail.report) {
       return showToast("已有输入或锁定结果，请从模板管理另建副本。", "info");
     }
     detail.template = refreshCustomTemplateRubrics({
@@ -10285,10 +10334,8 @@
   }
 
   async function importTemplate(detail, file) {
-    if (detail.project.status !== "template_configuring" || detail.project.binding || detail.project.hasInput
-        || detail.project.readOnly || immutable(detail) || detail.result || list(detail.scoreEntries).some((entry) =>
-          entry.isApplicable === false || entry.note || entry.naReason || entry.evidenceSummary || entry.targetLevel ||
-          [entry.elements, entry.targetElements, entry.dimensionNotes, entry.targetDimensionNotes].some((values) => Object.values(values || {}).some(Boolean)))) {
+    if (detail.project.status !== "template_configuring" || detail.project.binding || hasAssessmentInput(detail)
+        || detail.project.readOnly || immutable(detail) || detail.result) {
       showToast("已有评估依据或录入内容，请另建空白项目调整模板。", "error");
       return;
     }
@@ -10718,9 +10765,16 @@
   }
 
   async function downloadReport(detail, format) {
-    if (isolated()) return readReport(detail, format);
+    const example = fixedOriginal(detail);
+    if (isolated() && !example) return readReport(detail, format);
     if (detail?.reportNarrativeDirty) return showToast("报告待更新，请重新生成后再导出。", "info");
     const report = detail?.report;
+    // Packaged examples have their own original artifact, not a user history job.
+    if (example && (activeDetail() !== detail || !["html", "markdown"].includes(format)
+        || !report?.ok || !reportMatchesCurrentAssessment(detail, report) || !reportBelongsToProject(detail.project, report)
+        || report.reportModel?.project?.id !== detail.project.id || report.persistence?.projectId !== detail.project.id
+        || !report.id || report.persistence.reportId !== report.id || !report.persistence.artifactId
+        || !detail.result.calculationRun?.resultHash)) return showToast("无法核对示例报告，请检查原件和评估版本。", "error");
     if (!report) return;
     if (!reportExportReady(report)) {
       showToast("请先生成包含完整图表与统计的评估报告", "error");
@@ -10740,6 +10794,8 @@
       const exported = unwrap(response);
       if (exported?.ok === false) throw new Error(exported?.message || exported?.error || "评估报告导出失败");
       const outputPath = configuredExportPath(exported);
+      if (example && (!exported?.ok || (!outputPath && exported.destination !== "download")))
+        throw new Error("未收到示例报告保存位置，请核对导出目录。");
       if (outputPath) {
         showToast(`评估报告已保存到：${outputPath}`, "success");
         return;

@@ -32,7 +32,9 @@ function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
-function sha256Tree(rootPath, excludedSuffixes = new Set(), excludedPaths = new Set()) {
+const dashboardDemo = /^dashboard-home-demo\.(html|js|css)$/i;
+
+function sha256Tree(rootPath, excludedSuffixes = new Set(), excludedPaths = new Set(), excludeDemo = false) {
   const files = [];
   function visit(directory) {
     for (const entry of readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)) {
@@ -40,6 +42,7 @@ function sha256Tree(rootPath, excludedSuffixes = new Set(), excludedPaths = new 
       if (entry.isDirectory()) visit(absolutePath);
       else if (
         entry.isFile()
+        && !(excludeDemo && dashboardDemo.test(entry.name))
         && !excludedSuffixes.has(path.extname(entry.name).toLowerCase())
         && !excludedPaths.has(path.relative(rootPath, absolutePath).split(path.sep).join("/"))
       ) files.push(absolutePath);
@@ -70,6 +73,7 @@ function frontendParityDriftFor(sourceFrontendRoot, runtimeRoots) {
       "generated/branchOfficeBasemap.drawio",
       "generated/branchOfficeBasemap.svg",
     ]),
+    true, // Mirror the Mac source exclusions. Always hash every staged file.
   );
   const drift = [];
   for (const runtimeRoot of runtimeRoots) {
@@ -122,6 +126,7 @@ function verifyFrontendParityBehavior() {
     writeFileSync(path.join(staged, "index.html"), "packaged");
     writeFileSync(path.join(staged, "components/owner.js"), "owner-v1");
     const sourceDigest = sha256Tree(source, new Set([".drawio", ".pptx"]));
+    writeFileSync(path.join(source, "components/Dashboard-Home-Demo.JS"), "excluded");
     const runtimeDigest = sha256Tree(staged);
     writeFileSync(path.join(runtime, "data/base/base-manifest.json"), JSON.stringify({ frontend: {
       source_sha256: sourceDigest.sha256,
@@ -130,6 +135,10 @@ function verifyFrontendParityBehavior() {
       runtime_file_count: runtimeDigest.fileCount,
     } }));
     if (frontendParityDriftFor(source, [runtime]).length) return false;
+    const leakedDemo = path.join(staged, "dashboard-home-demo.html");
+    writeFileSync(leakedDemo, "should never ship");
+    if (frontendParityDriftFor(source, [runtime]).length !== 1) return false;
+    rmSync(leakedDemo);
     writeFileSync(path.join(source, "components/owner.js"), "owner-v2");
     return frontendParityDriftFor(source, [runtime]).length === 1;
   } finally {
@@ -350,7 +359,12 @@ if (!macWrapper.includes("toggleFullScreen") && !macWrapper.includes("enterFullS
   });
 }
 
-add(checks, "dmg_builds_license_and_no_license_by_default", packageDmg.includes('DMG_VARIANT="${SAPD_WIKI_DMG_VARIANT:-all}"') && packageDmg.includes('build_variant "license"') && packageDmg.includes('build_variant "no-license"'), {
+add(checks, "dmg_050_defaults_to_no_license_with_explicit_variant_support", [
+  'if [[ "$APP_VERSION" == "0.5.0" && -z "${SAPD_WIKI_DMG_VARIANT:-}" ]]',
+  "DMG_VARIANT=no-license",
+  'build_variant "license"',
+  'build_variant "no-license"',
+].every((item) => packageDmg.includes(item)), {
   file: files.packageDmg,
 });
 add(checks, "dmg_uses_build_and_run_build_per_variant", [
@@ -477,18 +491,24 @@ add(checks, "dmg_readme_documents_mcp_configuration", [
 ].every((item) => packageDmg.includes(item)), {
   file: files.packageDmg,
 });
+add(checks, "mac_050_prevents_user_report_seeding", [buildAndRun, packageDmg].every((source) =>
+  source.includes("macOS 0.5.0 rejects external maturity report seeds")
+  && !source.includes("$REPO_ROOT/data/user/maturity-reports")
+) && buildZipBundle.includes("confirmed_mac and (args.maturity_report_seed or args.maturity_report_seed_artifact)"), {
+  files: [files.buildAndRun, files.packageDmg, files.buildZipBundle],
+});
 add(checks, "bundle_includes_controlled_maturity_report_seed", [
-  "SAPD_WIKI_MATURITY_REPORT_SEED",
-  "SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT",
-  "demo-project-002=maturity-report-216c744b314ff70e8cfd-20260718-102008Z-9af11352",
-  "data/user/maturity-reports",
-].every((item) => buildAndRun.includes(item)) && [
-  "maturity_report_seed",
-  "maturity_report_seed_artifact",
-  "copy_maturity_report_seed",
-  'bundle_root / "data" / "user" / "maturity-reports"',
-].every((item) => buildZipBundle.includes(item)) && macWrapper.includes("seedMaturityReportsIfNeeded"), {
-  files: [files.buildAndRun, files.buildZipBundle, files.macWrapper],
+  "build_mac_demo_seed",
+  "verify_mac_demo_seed",
+  "create_maturity_report_snapshot",
+  'project_profile="delivery"',
+  '"app/maturity-reports"',
+].every((item) => buildZipBundle.includes(item))
+  && macWrapper.includes('appendingPathComponent("app/maturity-reports"')
+  && macWrapper.includes("seedMaturityReportsIfNeeded")
+  && bundleServer.includes("fixed_maturity_report")
+  && bundleServer.includes("app/maturity-reports/demo-project-002/artifacts"), {
+  files: [files.buildZipBundle, files.macWrapper, files.bundleServer],
 });
 add(checks, "maturity_test_package_declares_two_cases_and_one_matching_report", [
   "2 个受控测试案例",

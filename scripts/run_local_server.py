@@ -93,6 +93,9 @@ note_context = getattr(projection_api, "note_context", None)
 
 API_PREFIX = "/api/v1/"
 AUTH_HEADER = "X-SAPD-Session-Token"
+# Independent of the mutable installed Runtime and its manifest. Only this
+# reproducible 0.5.0 example may be exported without a user's report job.
+MAC_FIXED_REPORT_SHA256 = "ba34daa937d5422c40a0303595329cf77be37f34c96609899e338af2cad0714b"
 ELECTRON_BOOTSTRAP_CONTRACT = "sapd-electron-bootstrap-v1"
 ELECTRON_BOOTSTRAP_MAX_BYTES = 1024
 NATIVE_CONFIRMATION_CAPABILITY_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
@@ -452,6 +455,82 @@ class BundleRuntime:
         self.export_dir.mkdir(parents=True, exist_ok=True)
         for category in ("maturity-reports", "maturity-scores", "maturity-templates", "issues", "diagnostics"):
             (self.export_dir / category).mkdir(parents=True, exist_ok=True)
+
+    def fixed_maturity_report(self, *, detail: dict | None = None, input_hash: str = "",
+                              result_hash: str = "", report_id: str = "", artifact_id: str = "") -> dict | None:
+        """Read this version's program-owned example even after a legacy upgrade.
+
+        Never redirect selectors for a user's historical report to another version.
+        """
+        declared = self.manifest.get("package", {}).get("maturity_example")
+        if not declared or self.manifest.get("app_version") != "0.5.0" or not self.manifest.get("platform", "").startswith("mac-"):
+            return None
+        if detail is not None:
+            project = detail["project"]
+            if project["id"] != "demo-project-002" or not project.get("fixedExample") or not project.get("readOnly"):
+                return None
+            run = detail["result"]["calculationRun"]
+            input_hash, result_hash = run["inputHash"], run["resultHash"]
+        if not input_hash or not result_hash:
+            return None
+        artifact = declared["artifact"]
+        if not re.fullmatch(r"maturity-report-[0-9a-f]{20}-demo-050", artifact):
+            raise ValueError("固定示例报告标识无效。")
+        path = self.root / "app/maturity-reports/demo-project-002/artifacts" / artifact / "report.json"
+        if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("固定示例报告路径无效。")
+        body = path.read_bytes()
+        if declared["sha256"] != MAC_FIXED_REPORT_SHA256 or hashlib.sha256(body).hexdigest() != MAC_FIXED_REPORT_SHA256:
+            raise ValueError("固定示例报告内容已变化。")
+        report = json.loads(body)
+        model = report["reportModel"]
+        run = model["resultSnapshot"]["calculationRun"]
+        if (report.get("formal") is not True or model["project"]["id"] != "demo-project-002"
+                or report["persistence"]["artifactId"] != artifact or run["inputHash"] != input_hash
+                or run["resultHash"] != result_hash or model["resultVersion"]["resultHash"] != result_hash
+                or (detail and model["resultVersion"]["templateSnapshotId"] != detail["template"]["snapshotId"])
+                or (report_id and report["id"] != report_id) or (artifact_id and artifact != artifact_id)):
+            return None
+        return report
+
+    def attach_fixed_maturity_report(self, workspace: dict) -> None:
+        """A damaged optional example must never hide the user's own projects."""
+        if (self.manifest.get("app_version") != "0.5.0"
+                or not self.manifest.get("platform", "").startswith("mac-")
+                or workspace.get("persistence") != "local_sqlite"):
+            return
+        detail = workspace.get("projectDetails", {}).get("demo-project-002")
+        if not detail or not detail.get("project", {}).get("fixedExample"):
+            return
+        try:
+            report = self.fixed_maturity_report(detail=detail)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+            # Only the response for this sample degrades. Reading the original
+            # and exporting it still require the independent digest and selectors.
+            report = None
+        detail["report"] = report
+        if report is None:
+            detail["reportDiagnostic"] = "固定示例报告缺失或未通过核验。其他项目可正常使用，请用同版安装包恢复示例。"
+
+    def export_fixed_maturity_report(self, payload: dict) -> dict:
+        invalid = {"ok": False, "dataState": "invalid", "message": "固定示例报告与当前评分不符，请重新打开示例。"}
+        project = payload.get("project")
+        if (not isinstance(project, dict) or project.get("id") != "demo-project-002"
+                or not payload.get("artifactId") or not payload.get("reportId")
+                or payload.get("format") not in ("markdown", "html")):
+            return invalid
+        report = self.fixed_maturity_report(
+            artifact_id=payload["artifactId"], report_id=payload["reportId"],
+            input_hash=payload.get("inputHash", ""), result_hash=payload.get("resultHash", ""),
+        )
+        if report is None:
+            return invalid
+        # All output names and bytes come from the verified report. Ignore any
+        # requester-supplied project label, report text, file name or directory.
+        original = report["reportModel"]["project"]
+        return projection_api._save_maturity_report_file(
+            {"format": payload["format"]}, report, original, original["id"]
+        )
 
     def resolve_import_dir(self, configured_dir: Any) -> Path:
         raw_value = str(configured_dir or "").strip()
@@ -2285,21 +2364,21 @@ def build_handler(
                         return
                     if parsed.path in {"/api/v1/maturity/workspace", "/api/v1/maturity/summary"}:
                         data = projection_api.maturity_summary_response() if parsed.path.endswith("/summary") else projection_api.maturity_workspace_response()
+                        if parsed.path.endswith("/workspace"):
+                            runtime.attach_fixed_maturity_report(data)
                         self.send_json(200, projection_api.create_envelope(data))
                         return
                     if parsed.path == "/api/v1/maturity/reports/artifact":
-                        self.send_json(
-                            200,
-                            projection_api.create_envelope(
-                                projection_api.load_maturity_report_artifact(
-                                    project_id=(params.get("project_id") or params.get("projectId") or [""])[0],
-                                    artifact_id=(params.get("artifact_id") or params.get("artifactId") or [""])[0],
-                                    report_id=(params.get("report_id") or params.get("reportId") or [""])[0],
-                                    input_hash=(params.get("input_hash") or params.get("inputHash") or [""])[0],
-                                    result_hash=(params.get("result_hash") or params.get("resultHash") or [""])[0],
-                                )
-                            ),
-                        )
+                        selectors = {
+                            "artifact_id": (params.get("artifact_id") or params.get("artifactId") or [""])[0],
+                            "report_id": (params.get("report_id") or params.get("reportId") or [""])[0],
+                            "input_hash": (params.get("input_hash") or params.get("inputHash") or [""])[0],
+                            "result_hash": (params.get("result_hash") or params.get("resultHash") or [""])[0],
+                        }
+                        project = (params.get("project_id") or params.get("projectId") or [""])[0]
+                        example = runtime.fixed_maturity_report(**selectors) if project == "demo-project-002" else None
+                        report = example or projection_api.load_maturity_report_artifact(project_id=project, **selectors)
+                        self.send_json(200, projection_api.create_envelope(report))
                         return
                     if parsed.path == "/api/v1/data-packages":
                         self.send_json(200, projection_api.create_envelope({"packages": [{"name": name, "path": path} for name, path in projection_api.DATA_PACKAGES.items()]}))
@@ -2474,6 +2553,12 @@ def build_handler(
                 if is_maturity_write:
                     if projection_api is None:
                         self.send_json(503, {"ok": False, "error": "maturity api unavailable"})
+                    elif (parsed.path == "/api/v1/maturity/report/export"
+                          and runtime.manifest.get("platform", "").startswith("mac-")
+                          and runtime.manifest.get("app_version") == "0.5.0"
+                          and isinstance(payload.get("project"), dict)
+                          and payload["project"].get("id") == "demo-project-002"):
+                        self.send_json(200, projection_api.create_envelope(runtime.export_fixed_maturity_report(payload)))
                     elif (parsed.path == "/api/v1/maturity/project" or projection_api.maturity_workspace.enabled()
                           or "workspaceId" in payload):
                         self.send_json(200, projection_api.create_envelope(projection_api.maturity_command(parsed.path, payload)))

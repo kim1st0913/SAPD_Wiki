@@ -14,8 +14,10 @@ export SAPD_WIKI_DISPLAY_VERSION="${SAPD_WIKI_DISPLAY_VERSION:-$APP_VERSION}"
 BUILD_STAMP="${SAPD_WIKI_BUILD_STAMP:-$(date -u +%Y%m%d-%H%M%SZ)}"
 ARCH="$(uname -m)"
 DMG_VARIANT="${SAPD_WIKI_DMG_VARIANT:-all}"
-MATURITY_REPORT_SEED="${SAPD_WIKI_MATURITY_REPORT_SEED:-$REPO_ROOT/data/user/maturity-reports}"
-export SAPD_WIKI_MATURITY_REPORT_SEED="$MATURITY_REPORT_SEED"
+if [[ "$APP_VERSION" == "0.5.0" && -z "${SAPD_WIKI_DMG_VARIANT:-}" ]]; then
+  DMG_VARIANT=no-license
+fi
+MATURITY_REPORT_SEED="${SAPD_WIKI_MATURITY_REPORT_SEED:-}"
 BACKEND_BUILT_THIS_RUN=0
 PACKAGE_LOCK_FILE="${SAPD_WIKI_PACKAGE_LOCK_DIR:-$APP_ROOT/.build/package-dmg.lock}"
 PACKAGE_LOCK_STALE_SECONDS="${SAPD_WIKI_PACKAGE_LOCK_STALE_SECONDS:-21600}"
@@ -121,8 +123,20 @@ trap 'terminate_package 143' TERM
 trap cleanup_active_dmg_image_staging EXIT
 
 if [[ ! -d "$MATURITY_REPORT_SEED" ]]; then
-  echo "maturity report seed does not exist: $MATURITY_REPORT_SEED" >&2
-  exit 1
+  if [[ -n "$MATURITY_REPORT_SEED" ]]; then
+    echo "maturity report seed does not exist: $MATURITY_REPORT_SEED" >&2
+    exit 1
+  fi
+fi
+if [[ "$APP_VERSION" == "0.5.0" ]]; then
+  if [[ -n "$MATURITY_REPORT_SEED" || -n "${SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT:-}" ]]; then
+    echo "macOS 0.5.0 rejects external maturity report seeds" >&2
+    exit 1
+  fi
+  if [[ "$SAPD_WIKI_DISPLAY_VERSION" != "$APP_VERSION" ]]; then
+    echo "display and package version must match" >&2
+    exit 1
+  fi
 fi
 
 normalize_variant() {
@@ -151,9 +165,44 @@ license_mode_for_variant() {
   esac
 }
 
+write_050_readme() {
+  local destination="$1"
+  cat >"$destination" <<'README'
+# SAPD Wiki 0.5.0 macOS 无授权版
+
+本包供内部测试，使用本机临时签名，尚未通过 Apple 公证。无需输入授权码。应用不会自动更新。
+
+## 安装与升级
+
+1. 从 0.4.2 升级前先保存项目，退出旧应用，另行备份旧应用和所选位置下完整的 SAPDWiki 文件夹。自选的导入、导出文件夹也请单独保存。
+2. 打开镜像，把 SAPD Wiki.app 拖到 Applications。推出镜像，再从“应用程序”启动。首次运行如遇系统安全提示，请先核对来源和版本。
+3. 初次使用请选择父级保存位置。升级请沿用原位置。应用在其下使用 SAPDWiki/import、SAPDWiki/export 和 SAPDWiki/Runtime，已有用户库默认复用。导入和导出目录可在“系统设置”中调整。
+4. 启动时若提示工作区或数据库异常，请保留原目录并停止写入。程序更新中断后，重新打开会先核验上版程序副本，再尝试恢复。需要退回 0.4.2 时，请先另存新版期间的记录，退出应用，配套恢复升级前的应用和备份。直接覆盖文件夹可能丢失新记录。
+
+## 本版变化
+
+- 更新了知识数据、岗位、资产和页面，调整了工作台及成熟度评估流程。
+- 新版评估默认保存在本机工作区。旧项目不自动迁入。先保存并关闭项目，打开“系统设置”，勾选“使用兼容模式查看旧项目”，退出并重新打开应用。请沿用原应用和原访问地址。若提示入口被占用，先退出，释放原端口后重开。取消勾选并重启即可返回本机工作区。
+- 成熟度评估含 2 个受控测试案例，1 个已完成、1 个正在进行。已完成案例有 1 份与当前评分哈希一致的正式报告。示例仅供演示，原件只读。通过“创建临时试用副本”体验评分。实际评估请另建项目。
+- 原有个人报告不被覆盖。报告、评分表、模板、问题记录和诊断包按类别存入导出目录。
+
+## MCP 配置说明
+
+需要连接本机知识服务时，在“系统设置 > AI功能集成”查看服务状态和连接地址。默认地址为 http://127.0.0.1:28775/mcp ，采用 Streamable HTTP，不使用证书、OAuth、Token、客户端注册或额外认证。仅在可信本机环境中启用。客户端可使用 search_knowledge、get_knowledge_object、get_related_knowledge、get_source_evidence 和 get_knowledge_version 五项只读工具。控制状态保存在 Runtime/data/mcp。
+
+## 排查问题
+
+记录操作步骤和错误提示，在导出目录核对诊断包。发送前请检查内容，避免随附项目资料、用户库或个人报告。
+README
+}
+
 write_readme() {
   local staging_dir="$1"
   local variant="$2"
+  if [[ "$APP_VERSION" == "0.5.0" && "$variant" == "no-license" ]]; then
+    write_050_readme "$staging_dir/README-FIRST.md"
+    return
+  fi
   local title
   local mode_summary
   title="$(variant_title "$variant")"
@@ -337,6 +386,10 @@ write_runtime_readme() {
   local staging_dir="$1"
   local variant="$2"
   local runtime_readme="$staging_dir/$APP_NAME.app/Contents/Resources/Runtime/README-FIRST.md"
+  if [[ "$APP_VERSION" == "0.5.0" && "$variant" == "no-license" ]]; then
+    write_050_readme "$runtime_readme"
+    return
+  fi
   local title
   local mode_summary
   title="$(variant_title "$variant")"
@@ -533,6 +586,7 @@ build_variant() {
   write_readme "$ACTIVE_DMG_IMAGE_STAGING" "$variant"
   write_runtime_readme "$ACTIVE_DMG_IMAGE_STAGING" "$variant"
   resign_staged_app "$ACTIVE_DMG_IMAGE_STAGING/$APP_NAME.app"
+  codesign --verify --deep --strict "$ACTIVE_DMG_IMAGE_STAGING/$APP_NAME.app"
   ln -s /Applications "$ACTIVE_DMG_IMAGE_STAGING/Applications"
 
   if ! run_package_command hdiutil create \

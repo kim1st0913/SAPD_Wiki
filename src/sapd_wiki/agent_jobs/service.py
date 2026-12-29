@@ -8,7 +8,7 @@ import time
 
 from .evidence import check_result, manifest
 from .models import (
-    A2A, IN_FLIGHT, TERMINAL, JobError, ProtocolViolation, actions, digest, uid, validate_request,
+    A2A, ACP, IN_FLIGHT, TERMINAL, JobError, ProtocolViolation, actions, digest, uid, validate_request,
 )
 
 
@@ -261,6 +261,18 @@ class JobService:
         with self.store.transaction() as db:
             return self._active(db, attempt, allow_recovery=True)
 
+    def check_continuation(self, attempt, target, remote):
+        """Renew neither authorization nor identity across a delayed retry."""
+        with self.store.transaction() as db:
+            job = self._active(db, attempt, allow_recovery=True)
+            if (job["target_profile_id"] != target or not remote or remote != job["remote"]
+                    or not self._dispatch_matches(db, job)):
+                raise ProtocolViolation()
+            self._check(db, job)
+            if target == ACP and (job["cancelled_by_user"] or job["state"] != "running"):
+                raise JobError("STALE_PERMISSION", 409)
+            return job["answer"]
+
     def reconciliation_target(self, ticket):
         """Recheck queued read tickets before even contacting the original peer."""
         with self.store.transaction() as db:
@@ -332,7 +344,8 @@ class JobService:
             if job["cancelled_by_user"]:
                 return None
             self._check(db, job)
-            if (job.get("supplement_id") or not job["answer"] or job["target_profile_id"] != A2A
+            expected = {"choice": "provide", "input_id": job["manifest"]["preview"]["evidence"][0]["id"]}
+            if (job.get("supplement_id") or job["answer"] != expected or job["target_profile_id"] != A2A
                     or job["state"] != "running" or not job["remote"] or not self._dispatch_matches(db, job)):
                 raise ProtocolViolation()
             job.update(supplement_id=uid(), answer=None)

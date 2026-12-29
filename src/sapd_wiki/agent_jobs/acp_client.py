@@ -14,7 +14,7 @@ import time
 
 import rfc8785
 
-from .models import MAX_RESULT, ProtocolViolation, UnknownDelivery, decode
+from .models import ACP, MAX_RESULT, ProtocolViolation, UnknownDelivery, decode
 
 PIN = "ed459d8fa58171eda5e615c978733484c76dccd46808c43971ebf3fef7b2e48f"
 SCENARIOS = {"normal", "permission", "hold", "late", "drop", "bad_ref"}
@@ -127,24 +127,27 @@ class AcpClient:
         while True:
             snapshot = service.snapshot(job)
             now = time.monotonic()
-            waiting = snapshot["state"] == "waiting_input"
-            if not cancelled and (snapshot["cancelled_by_user"] or stopping.is_set()
-                                  or service.clock() >= job["expires_at"] or (not waiting and now >= deadline)):
+            # The journal switches back to running as soon as the user decides.
+            # Pause the idle timer until that decision has also reached the wire.
+            if cancelled is None and (snapshot["cancelled_by_user"] or stopping.is_set()
+                                      or service.clock() >= job["expires_at"]
+                                      or (not pending and now >= deadline)):
                 wire.send(method="session/cancel", params={"sessionId": sid})
                 self.cancellations += 1
                 cancelled = now
                 for rid in pending:
                     wire.send(id=rid, result={"outcome": {"outcome": "cancelled"}})
                 pending.clear()
-            if cancelled and now - cancelled > 5:
+            if cancelled is not None and now - cancelled > 5:
                 raise UnknownDelivery()
-            if pending and snapshot["answer"] and not cancelled:
+            if pending and snapshot["answer"] and cancelled is None:
                 rid, option = pending.popitem()
-                if snapshot["answer"] != {"choice": "reject_once", "option_id": option}:
+                answer = service.check_continuation(job, ACP, {"id": sid})
+                if answer != {"choice": "reject_once", "option_id": option}:
                     raise ProtocolViolation()
                 wire.send(id=rid, result={"outcome": {"outcome": "selected", "optionId": option}})
                 self.denials += 1
-                deadline = now + 60
+                deadline = time.monotonic() + 60
             frame = wire.read(0.04)
             if frame is None:
                 continue
@@ -158,7 +161,7 @@ class AcpClient:
                     return "cancelled", "ACP_CANCELLED", None
                 if stop != "end_turn":
                     return "failed", "ACP_INCOMPLETE", None
-                if cancelled:
+                if cancelled is not None:
                     return "quarantined", "LATE_AFTER_CANCEL", None
                 return "pending_review", "ACP_END_TURN", decode(chunks)
             params = frame.get("params", {})
@@ -181,7 +184,7 @@ class AcpClient:
                         or len(ids) != len(set(ids))):
                     raise ProtocolViolation()
                 choices = [o["optionId"] for o in params["options"] if o["kind"] == "reject_once"]
-                if cancelled:
+                if cancelled is not None:
                     wire.send(id=rid, result={"outcome": {"outcome": "cancelled"}})
                 elif len(choices) != 1 or pending:
                     wire.send(method="session/cancel", params={"sessionId": sid})

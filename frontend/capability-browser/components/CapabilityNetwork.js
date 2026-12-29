@@ -524,8 +524,8 @@
         .join("") +
       '</div><div class="net-commands"><button type="button" data-do="restore" hidden>重置布局</button>' +
       command("out", svgIcon("M5 12h14"), "缩小") +
-      command("reset", svgIcon("M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5M9 12h6M12 9v6"), "适配全图") +
-      command("home", svgIcon("M4 12h3m10 0h3M12 4v3m0 10v3M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0"), "回到中心") +
+      command("reset", svgIcon("M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5M9 12h6M12 9v6") + "全图", "适配全图") +
+      command("home", svgIcon("M4 12h3m10 0h3M12 4v3m0 10v3M18 12a6 6 0 1 1-12 0 6 6 0 0 1 12 0") + "1:1", "按原比例回到中心") +
       command("in", svgIcon("M5 12h14M12 5v14"), "放大") +
       command("full", svgIcon("M4 10V4h6M14 4h6v6M4 14v6h6M20 14v6h-6"), "切换全屏") +
       '</div></header><div class="net-surface" tabindex="-1"><svg class="net-drawing" xmlns="http://www.w3.org/2000/svg" aria-label="' +
@@ -609,7 +609,7 @@
       } else if (!keepZoom) {
         // The packing rectangle includes spare routing space. Standard branches
         // keep their 1:1 labels even when that margin extends outside the pane.
-        centre(plane.branch?.owner.count > 60 && box.classList.contains("net-full"));
+        centre(plane.branch ? plane.branch.owner.count > 60 && fullscreen : local ? false : "auto");
       }
       keepZoom = false;
       world.innerHTML = '<g class="net-lines"></g>' + visible.map(glyph).join("");
@@ -660,7 +660,7 @@
       return { zoom, tx, ty, fitting, w: plane.w, h: plane.h, width: size[0], height: size[1] };
     }
     function restoreView(view) {
-      if (view.fitting) return centre(true);
+      if (view.fitting) return centre(view.fitting);
       if (!view.w || !view.h) return centre();
       fitting = false;
       zoom = view.zoom;
@@ -672,8 +672,12 @@
       fitting = fit;
       const w = area.clientWidth,
         h = area.clientHeight;
-      const b = plane.branch || { x: plane.w / 2, y: plane.h / 2, ww: plane.w, hh: plane.h };
+      const b = plane.branch || (fit && !local
+        ? components.CapabilityNetworkPlacement.framing(visible, links, plane, w, h)
+        : { x: plane.w / 2, y: plane.h / 2, ww: plane.w, hh: plane.h });
       zoom = fit ? Math.min(w / b.ww, h / b.hh, 1) : 1;
+      // Keep labels readable on first open. Explicit "全图" may go smaller.
+      if (fit === "auto") zoom = Math.max(0.72, zoom);
       tx = w / 2 - b.x * zoom;
       ty = h / 2 - b.y * zoom;
     }
@@ -952,13 +956,19 @@
       if (!n) return;
       // A pointer may inherit :focus-visible from the previous keyboard focus.
       // Do not pan before select() captures the original viewport on pointerup.
-      if (!gesture && !fitting && n.el.matches(":focus-visible")) {
+      if (!gesture && fitting !== true && n.el.matches(":focus-visible")) {
         const a = n.el.getBoundingClientRect(),
           b = area.getBoundingClientRect();
         if (!b.width || !b.height) return;
-        tx += ((Math.max(0, b.left + 8 - a.left) - Math.max(0, a.right + 8 - b.right)) * area.clientWidth) / b.width;
-        ty += ((Math.max(0, b.top + 8 - a.top) - Math.max(0, a.bottom + 8 - b.bottom)) * area.clientHeight) / b.height;
-        transform();
+        const dx = ((Math.max(0, b.left + 8 - a.left) - Math.max(0, a.right + 8 - b.right)) * area.clientWidth) / b.width;
+        const dy = ((Math.max(0, b.top + 8 - a.top) - Math.max(0, a.bottom + 8 - b.bottom)) * area.clientHeight) / b.height;
+        if (dx || dy) {
+          // Keep the keyboard-revealed position on return from a local graph or service.
+          fitting = false;
+          tx += dx;
+          ty += dy;
+          transform();
+        }
       }
       highlight(active || n, peerOf(n));
     }

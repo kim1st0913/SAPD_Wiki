@@ -1,4 +1,4 @@
-"""Observe the installed list-only CLI through both full request deadlines. No client edits."""
+"""Observe the installed list-only CLI to completion or a bounded diagnostic deadline. No client edits."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clients_050 import NAMES, endpoint, isolated_env, serve, stock_result, stop, version
 
 
-async def probe(python, profile, package):
+async def probe(python, profile, package, deadline):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("Node is required")
@@ -32,18 +32,19 @@ async def probe(python, profile, package):
             marks = ("Connected successfully!", "Requesting tools list...", "Received message:",
                      "Tools:", "Error requesting tools list:", "Requesting resource list...",
                      "Error requesting resources list:", "Request timed out", "Resources:", "Exiting OK...")
-            log, milestones = [], []
+            log, timed_out = [], False
             try:
-                async with asyncio.timeout(140):
+                async with asyncio.timeout(deadline):
                     async for data in client.stdout:
                         line = data.decode()
                         log.append(line)
                         events = [m for m in marks if m in line]
                         if events:
                             entry = [round(monotonic() - started, 3), events]
-                            milestones.append(entry)
                             print(json.dumps({"profile": profile, "event": entry}), flush=True)
                     await client.wait()
+            except TimeoutError:
+                timed_out = True
             finally:
                 await stop(client)
             raw = "".join(log)
@@ -52,8 +53,9 @@ async def probe(python, profile, package):
                 msg, _ = json.JSONDecoder().raw_decode(section.lstrip())
                 frames.append({"id": msg.get("id"), "error": msg.get("error", {}).get("code"),
                                "tools": [t["name"] for t in msg.get("result", {}).get("tools", [])]})
-            passed = stock_result(raw, client.returncode)
+            passed = stock_result(raw, client.returncode, timed_out)
             print(json.dumps({"profile": profile, "exit": client.returncode,
+                              "deadline_seconds": deadline, "diagnostic_timeout": timed_out,
                               "response_contains_five": any(f["tools"] == NAMES for f in frames),
                               "frames": frames, "list_cli_completed": passed,
                               "duration_seconds": round(monotonic() - started, 3)}), flush=True)
@@ -64,13 +66,16 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--bridge", type=Path, required=True)
+    parser.add_argument("--deadline", type=float, default=140, help="Per-client diagnostic deadline, in seconds")
     opts = parser.parse_args()
+    if not 0 < opts.deadline <= 140:
+        parser.error("Expected 0 < deadline <= 140")
     package = opts.bridge.absolute()
     meta = json.loads((package / "package.json").read_text())
     if (meta["name"], meta["version"]) != ("mcp-remote", "0.1.38") or version("mcp") != "1.28.1":
         parser.error("Expected the installed mcp-remote 0.1.38 and MCP 1.28.1")
-    passed = await asyncio.gather(probe(opts.candidate.absolute(), "candidate", package),
-                                  probe(Path(sys.executable), "legacy", package))
+    passed = await asyncio.gather(probe(opts.candidate.absolute(), "candidate", package, opts.deadline),
+                                  probe(Path(sys.executable), "legacy", package, opts.deadline))
     if not all(passed):
         raise SystemExit("CLI tools/list did not complete on both profiles. Inspect the timeline above.")
 

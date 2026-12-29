@@ -93,7 +93,9 @@ def current_architecture() -> str:
 
 
 def artifact_path(version: str, build_stamp: str, architecture: str, variant: str) -> Path:
-    return MAC_ROOT / "dist" / variant / f"SAPD-Wiki-{version}-{variant}-{build_stamp}-mac-{architecture}.dmg"
+    dist = Path(os.environ.get("SAPD_WIKI_DIST_DIR") or MAC_ROOT / "dist")
+    releases = Path(os.environ.get("SAPD_WIKI_RELEASES_DIR") or dist / "releases")
+    return releases / version / variant / f"SAPD-Wiki-{version}-{variant}-{build_stamp}-mac-{architecture}.dmg"
 
 
 def sha256_file(path: Path) -> str:
@@ -417,6 +419,11 @@ def _probe_runtime_api(base_url: str) -> dict[str, Any]:
     return evidence
 
 
+def _smoke_environment() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items()
+            if k not in {"SAPD_MATURITY_WORKSPACE_DIR", "SAPD_MATURITY_CANDIDATE_DIR"}}
+
+
 def _smoke_runtime_api(
     runtime: Path,
     backend: Path,
@@ -433,12 +440,15 @@ def _smoke_runtime_api(
             "fallback_ports": [],
             "open_browser_on_start": False,
             "mcp_platform_integration": False,
+            "download_dir": str(runtime.parent / "export"),
+            "import_dir": str(runtime.parent / "import"),
         }
     )
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     process = subprocess.Popen(  # noqa: S603 - verified packaged backend from mounted Runtime.
         [str(backend), "--bundle-root", str(runtime), "--no-browser"],
         cwd=runtime,
+        env=_smoke_environment(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -464,6 +474,46 @@ def _smoke_runtime_api(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+
+
+def _verify_mac_release_contents(runtime: Path, manifest: dict[str, Any]) -> None:
+    """Check a pristine 0.5.0 image, never an installed Runtime with user data."""
+    try:
+        from build_zip_bundle import verify_mac_demo_seed
+    except ModuleNotFoundError:
+        from scripts.build_zip_bundle import verify_mac_demo_seed
+
+    expected = {
+        "app": {"frontend-dist", "maturity-reports"},
+        "config": {"app-config.json"},
+        "logs": {".gitkeep"},
+        "diagnostics": {".gitkeep", "export-user-notes.command", "export-diagnostics.command"},
+        "data": {"base", "user"},
+        "data/base": {"base-manifest.json", "sapd_wiki_base.sqlite3", "sapd_content_assets.sqlite3",
+                      "oi038-reviewed-roles.json"},
+        "data/user": {"sapd_wiki_user.sqlite3"},
+    }
+    for relative, names in expected.items():
+        folder = runtime / relative
+        if folder.is_symlink() or not folder.is_dir() or {p.name for p in folder.iterdir()} != names:
+            raise RuntimeError(f"unexpected release contents in {relative}")
+    config = json.loads((runtime / "config/app-config.json").read_bytes())
+    if (set(config) != {"host", "preferred_port", "fallback_ports", "open_browser_on_start",
+                        "log_file", "runtime_state_file", "startup_check_file", "mcp_platform_integration",
+                        "mcp_port", "frontend_dist", "base_database", "content_asset_database", "user_database",
+                        "diagnostics_dir", "backend_binary", "platform", "default_port"}
+            or config.get("host") != "127.0.0.1" or config.get("user_database") != "data/user/sapd_wiki_user.sqlite3"
+            or config.get("frontend_dist") != "app/frontend-dist"):
+        raise RuntimeError("unexpected machine-specific macOS Runtime settings")
+    if (manifest["base_database"].get("schema_version") != "content-query-schema-v1"
+            or manifest["base_database"].get("data_version") != manifest["knowledge_version"]
+            or manifest["user_database"].get("schema_version") != USER_SCHEMA_VERSION
+            or manifest.get("package", {}).get("placeholder_backend") is not False):
+        raise RuntimeError("invalid macOS release manifest")
+    verify_mac_demo_seed(runtime)
+    report = next((runtime / "app/maturity-reports").rglob("report.json"))
+    if manifest["package"].get("maturity_example") != {"artifact": report.parent.name, "sha256": sha256_file(report)}:
+        raise RuntimeError("invalid macOS maturity example receipt")
 
 
 def _verify_mounted_app(
@@ -535,6 +585,7 @@ def _verify_mounted_app(
             structure_only=False, frontend=frontend, packaged=True,
         )
         verify_mac_projection(review, frontend)
+        _verify_mac_release_contents(runtime, manifest)
     source_frontend = ROOT / "frontend" / "capability-browser"
     source_sha256, source_file_count = tree_sha256(
         source_frontend,
@@ -556,12 +607,13 @@ def _verify_mounted_app(
     _verify_user_database(runtime / "data" / "user" / "sapd_wiki_user.sqlite3")
 
     with tempfile.TemporaryDirectory(prefix=f"sapd-dmg-runtime-{variant}-") as temporary:
-        runtime_copy = Path(temporary) / "Runtime"
+        runtime_copy = Path(temporary).resolve() / "Runtime"
         shutil.copytree(runtime, runtime_copy, symlinks=True)
         copied_backend = runtime_copy / "SAPD-Wiki-Backend"
         subprocess.run(
             [str(copied_backend), "--bundle-root", str(runtime_copy), "--check-only"],
             cwd=runtime_copy,
+            env=_smoke_environment(),
             check=True,
         )
         _smoke_runtime_api(runtime_copy, copied_backend)
@@ -584,7 +636,7 @@ def _verify_mounted_app(
 
 def verify_variant(version: str, build_stamp: str, architecture: str, variant: str) -> dict[str, Any]:
     dmg_path = artifact_path(version, build_stamp, architecture, variant)
-    if not dmg_path.is_file() or dmg_path.stat().st_size <= 0:
+    if dmg_path.is_symlink() or not dmg_path.is_file() or dmg_path.stat().st_size <= 0:
         raise RuntimeError(f"missing current-build {variant} DMG: {dmg_path}")
     subprocess.run(["hdiutil", "verify", str(dmg_path)], check=True)
 
@@ -592,7 +644,7 @@ def verify_variant(version: str, build_stamp: str, architecture: str, variant: s
     current_backend = MAC_ROOT / ".build" / "backend-work" / "backend" / platform_name / "SAPD-Wiki-Backend"
     _verify_current_backend_source_stamp(current_backend)
     with tempfile.TemporaryDirectory(prefix=f"sapd-dmg-mount-{variant}-") as temporary:
-        mount_point = Path(temporary) / "volume"
+        mount_point = Path(temporary).resolve() / "volume"
         mount_point.mkdir()
         subprocess.run(
             ["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount_point), str(dmg_path)],
@@ -634,7 +686,7 @@ def main(variant: str | None = None) -> None:
             f"variant={item['variant']} sha256={item['dmg_sha256']} "
             f"app_binary_sha256={item['app_binary_sha256']} "
             f"app_stable_code_sha256={item['app_stable_code_sha256']} "
-            f"path={item['path'].relative_to(ROOT)}"
+            f"path={os.path.relpath(item['path'], ROOT)}"
         )
 
 

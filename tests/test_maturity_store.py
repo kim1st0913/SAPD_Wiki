@@ -229,6 +229,191 @@ class LocalStore(unittest.TestCase):
             self.assertIsNone(unavailable["difference"])
         self.assertEqual(self.mount(directory)[current["project"]["id"]]["comparison"], comparison)
 
+    def formal_ready(self):
+        store.init(self.live)
+        self.mount(self.live)
+        d = self.req("create", id="one", project=self.project, source=self.source)
+        rows = deepcopy(d["scoreEntries"])
+        for row in rows:
+            row.update(elements=dict.fromkeys(m.ELEMENT_KEYS, "L3"),
+                       targetElements=dict.fromkeys(m.ELEMENT_KEYS, "L4"), status="scored")
+        d = self.req("complete", self.req("save", d, scoreEntries=rows))
+        d = self.req("save", d, reportNarrative={key: "合成正文 " + key for key in m.REPORT_SECTIONS})
+        return d, dict(operation="formal", requestId="confirmed", preview=self.req("report", d, operation="preview")["preview"])
+
+    def test_history_exact_bytes_and_permission_recovery(self):
+        original, formal = self.formal_ready()
+        d = self.req("report", original, **formal)
+        artifact = d["currentReport"]["artifactId"]
+        path = self.live / "live" / artifact / "report.md"
+        data = path.read_bytes()
+        self.assertIn(b"\n", data)
+        with self.subTest("line endings"):
+            path.write_bytes(data.replace(b"\n", b"\r\n"))
+            try:
+                self.req("history", d, artifactId=artifact, ok=False)
+                self.req("archive", d, confirmed=True, ok=False)
+            finally:
+                path.write_bytes(data)
+        with self.subTest("permission"), patch.object(w, "_report_read", side_effect=PermissionError(13, "denied", "/private/secret")):
+            detail = api.maturity_workspace_response()["projectDetails"]["one"]
+            self.assertIsNone(detail["report"])
+            self.assertNotIn("secret", detail["reportDiagnostic"])
+            self.assertIn("权限", detail["reportDiagnostic"])
+        restored = self.mount(self.live)["one"]
+        self.assertNotIn("reportDiagnostic", restored)
+        self.assertEqual(self.req("history", restored, artifactId=artifact)["markdown"].encode(), data)
+        self.assertEqual(self.req("report", original, **formal)["project"]["revision"], restored["project"]["revision"])
+
+    def test_publication_interrupted_before_and_after_file_commit(self):
+        d, formal = self.formal_ready()
+        error = PermissionError(13, "denied", "/private/secret")
+        with patch.object(upgrade, "_publish", side_effect=error):
+            rejected = self.req("report", d, **formal, ok=False)
+            self.assertIn("权限", rejected["message"])
+        self.assertEqual(len(self.mount(self.live)["one"]["reportPending"]), 1)
+        publish = w._publish_job
+
+        def fail_ready(db, job):
+            if job["state"] == "ready":
+                raise error
+            return publish(db, job)
+
+        with patch.object(w, "_publish_job", side_effect=fail_ready):
+            self.req("report", d, **formal, ok=False)
+        self.req("save", d, requestId=formal["requestId"], reportNarrative={"nextSteps": "不应生效"}, ok=False)
+        recovered = self.mount(self.live)["one"]
+        self.assertEqual(recovered["currentReport"]["edition"], 1)
+        self.assertEqual(recovered["reportPending"], [])
+        repeated = self.req("report", d, **formal)
+        self.assertEqual(repeated["project"]["revision"], recovered["project"]["revision"])
+        self.assertEqual(len(self.mount(self.live)["one"]["reportHistory"]), 1)
+
+    def test_unlock_reimport_retry_and_reexport_preserve_report(self):
+        original, formal = self.formal_ready()
+        reported = self.req("report", original, **formal)
+        artifact = reported["currentReport"]["artifactId"]
+        files = self.live / "live" / artifact
+        before = snapshot(files)
+        d = self.req("unlock", reported, confirmed=True)
+
+        def download(detail):
+            data = self.req("score_export", detail)["package"]["workbookBase64"]
+            return load_workbook(BytesIO(base64.b64decode(data)))
+
+        book = download(d)
+        for columns, value in (("IJKL", "L2"), ("QRST", "L3")):
+            for col in columns:
+                book["评估模板"][col + "3"] = value
+        output = BytesIO()
+        book.save(output)
+        args = {"exchange": {"workbookBase64": base64.b64encode(output.getvalue()).decode("ascii")}}
+        preview = self.req("score_import", d, **args)
+        self.assertEqual(preview["batch"]["changedCount"], 1)
+        args.update(confirm=True, confirmSource=True, preview=preview["preview"], requestId="upload-one")
+        first = self.req("score_import", d, **args)
+        self.assertEqual(self.req("score_import", d, **args)["project"]["revision"], first["project"]["revision"])
+        reopened = self.mount(self.live)["one"]
+        self.assertEqual(len(reopened["exchangeBatches"]), 1)
+        self.assertEqual(reopened["project"]["revision"], d["project"]["revision"] + 1)
+        self.assertEqual(reopened["scoreEntries"][1:], d["scoreEntries"][1:])
+        sheet = download(reopened)["评估模板"]
+        self.assertEqual([sheet[col + "3"].value for col in "IJKLQRST"], ["L2"] * 4 + ["L3"] * 4)
+        self.assertEqual(self.req("history", reopened, artifactId=artifact)["html"], reported["report"]["html"])
+        self.assertEqual(snapshot(files), before)
+
+    def test_existing_inputs_and_stale_same_name_source(self):
+        store.init(self.live)
+        self.mount(self.live)
+        asset = self.req("workspace", id="asset", project={"name": "行业模板"}, source=self.source)
+        asset = self.req("activate", asset, template=asset["template"])
+        source = asset["source"]
+        draft = self.req("draft", project=self.project, source=source)
+        candidate = self.req("create", project=self.project, source=source, intent="adjust")
+        bound = self.req("create", project=self.project, source=source)
+        retired = self.req("retire", asset, reason="停用旧版")
+        restored = self.req("restore", retired, reason="已核对")
+        self.assertEqual(asset["template"]["name"], restored["template"]["name"])
+        self.assertNotEqual(source["versionId"], restored["source"]["versionId"])
+        self.req("create", draft, project=self.project, source=source, ok=False)
+        self.req("activate", candidate, template=candidate["template"], ok=False)
+        renewed = self.req("create", draft, project=self.project, source=restored["source"])
+        for detail, key, value in ((bound, "evidenceReference", "仅证据"),
+                                   (renewed, "targetElements", {"organization": "L3"})):
+            rows = deepcopy(detail["scoreEntries"])
+            for edit in (value, {} if isinstance(value, dict) else ""):
+                rows[0][key] = edit
+                detail = self.req("save", detail, scoreEntries=rows)
+                self.req("replace", detail, confirmed=True, source=self.source, ok=False)
+                if edit:
+                    # Older restored rows need not carry the later sticky input flag.
+                    historical = deepcopy(detail)
+                    historical["project"].pop("hasInput")
+                    with w.transaction(w.workspace_root()) as db, self.assertRaisesRegex(ValueError, "从未录入"):
+                        w._change(db, w.workspace_root(), historical,
+                                  {"action": "replace", "confirmed": True, "source": self.source}, self.model["template"])
+                self.req("candidate", detail, template=asset["template"], ok=False)
+                reread = self.mount(self.live)[detail["project"]["id"]]
+                self.assertEqual(reread["scoreEntries"][0][key], edit)
+                self.assertEqual(reread["project"]["binding"], detail["project"]["binding"])
+
+    def test_forced_exit_before_and_after_report_publication(self):
+        original, formal = self.formal_ready()
+        args = {**formal, "action": "report", "workspaceId": self.wid,
+                **{field: original["project"][field] for field in ("id", "revision", "binding")}}
+        child = """import json, os, sys
+sys.path.insert(0, "src")
+from sapd_wiki import maturity_upgrade as upgrade, maturity_workspace as w
+w.configure_store(sys.argv[1])
+publish = upgrade._publish
+def stop(stage, dest):
+    if sys.argv[2] == "after":
+        publish(stage, dest)
+    os._exit(97)
+upgrade._publish = stop
+print(w.command(json.load(sys.stdin), None))
+"""
+        for phase in ("before", "after"):
+            process = subprocess.run([sys.executable, "-c", child, str(self.live), phase], cwd=ROOT,
+                                     env={**os.environ, "HOME": str(self.root), "TMPDIR": str(self.root)},
+                                     input=json.dumps(args), capture_output=True, text=True, timeout=30)
+            self.assertEqual(process.returncode, 97, process.stderr + process.stdout[:200])
+            restored = self.mount(self.live)["one"]
+            if phase == "before":
+                self.assertEqual(len(restored["reportPending"]), 1)
+                self.assertFalse(restored["reportHistory"])
+                self.assertEqual(restored["project"]["revision"], original["project"]["revision"])
+        self.assertEqual(restored["reportPending"], [])
+        self.assertEqual(restored["currentReport"]["edition"], 1)
+        self.assertEqual(restored["project"]["revision"], original["project"]["revision"] + 1)
+        self.assertEqual(self.req("report", original, **formal)["project"]["revision"], restored["project"]["revision"])
+        self.assertEqual(store.verify(self.live)["reports"], 1)
+
+    def test_late_publication_is_history_only_after_new_edits(self):
+        d, formal = self.formal_ready()
+        publish = w._publish_job
+
+        def fail_ready(db, job):
+            if job["state"] == "ready":
+                raise OSError(28, "disk full")
+            return publish(db, job)
+
+        with patch.object(w, "_publish_job", side_effect=fail_ready):
+            failed = self.req("report", d, **formal, ok=False)
+            self.assertIn("空间", failed["message"])
+        newer = self.req("save", d, reportNarrative={**d["reportNarrative"], "nextSteps": "新计划"})
+        self.assertEqual(self.req("report", d, **formal, ok=False)["code"], "revision_conflict")
+        preview = self.req("report", newer, operation="preview")
+        current = self.req("report", newer, operation="formal", preview=preview["preview"])
+        self.assertEqual([j["edition"] for j in current["reportHistory"]], [2, 1])
+        self.assertFalse(current["reportPending"])
+        archived = self.req("archive", current, confirmed=True)
+        restored = self.mount(self.live)["one"]
+        self.assertEqual(restored["currentReport"]["edition"], 2)
+        self.assertEqual(restored["reportNarrative"]["nextSteps"], "新计划")
+        self.assertEqual(restored["project"]["revision"], archived["project"]["revision"])
+        self.assertNotIn("新计划", self.req("history", restored, artifactId=restored["reportHistory"][1]["artifactId"])["markdown"])
+
     def test_local_project_reopen_report_restore(self):
         first = self.script("init", "--target", self.live)
         details = self.mount(self.live)

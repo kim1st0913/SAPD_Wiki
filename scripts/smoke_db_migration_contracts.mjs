@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -17,17 +18,19 @@ const DEFAULT_BASE_COPY = "sapd_wiki_base_stable_key_smoke.sqlite3";
 function usage() {
   return `
 Usage:
-  node scripts/smoke_db_migration_contracts.mjs [--user-db <path>] [--base-db <path>] [--work-dir <path>] [--json]
+  node scripts/smoke_db_migration_contracts.mjs [--synthetic-user | --user-db <path>] [--base-db <path>] [--work-dir <path>] [--json]
 
 Copies the current base/user SQLite DBs to /private/tmp by default, applies the
 user_schema_0.3 and base stable_key smoke migrations to the copies only, then
-prints a compact summary. It never writes the project DB files.
+prints a compact summary. With --synthetic-user the suite initializes a new
+temporary user DB, runs both migrations in a private directory and removes it. It never writes the project DB files.
 `.trim();
 }
 
 function parseArgs(argv) {
   const args = {
-    userDb: DEFAULT_USER_DB,
+    userDb: null,
+    synthetic: false,
     baseDb: "",
     workDir: DEFAULT_WORK_DIR,
     json: false,
@@ -39,6 +42,8 @@ function parseArgs(argv) {
       args.help = true;
     } else if (arg === "--json") {
       args.json = true;
+    } else if (arg === "--synthetic-user") {
+      args.synthetic = true;
     } else if (arg === "--user-db") {
       args.userDb = argv[++index] || "";
       if (!args.userDb) throw new Error("--user-db requires a path");
@@ -51,6 +56,9 @@ function parseArgs(argv) {
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+  if (args.synthetic && (args.userDb || argv.includes("--work-dir"))) {
+    throw new Error("--synthetic-user cannot be combined with --user-db or --work-dir");
   }
   return args;
 }
@@ -72,21 +80,23 @@ function firstExisting(candidates) {
   return resolveProjectPath(candidates[0]);
 }
 
-function runPythonMigration(userCopy, baseCopy) {
+function runPythonMigration(userCopy, baseCopy, synthetic) {
   const python = String.raw`
-import datetime
 import hashlib
 import json
 import re
 import sqlite3
 import sys
-import uuid
+from pathlib import Path
+from contextlib import closing
+sys.path.insert(0, str(Path("src").resolve()))
+from scripts.create_user_db import SCHEMA_SQL, initialize_user_db
+from sapd_wiki.user_schema import CURRENT, PREVIOUS, inspect_connection
 
 user_db = sys.argv[1]
 base_db = sys.argv[2]
 
-def now():
-    return datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+synthetic = sys.argv[3] == "synthetic"
 
 def columns(connection, table):
     return [row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()]
@@ -125,211 +135,38 @@ def public_id(prefix, stable_ref):
     return f"{prefix}_{digest}"
 
 def migrate_user_db(path):
-    connection = sqlite3.connect(path)
-    connection.execute("PRAGMA foreign_keys = ON")
-    created = []
-    ddl = {
-        "user_workspaces": """
-            CREATE TABLE IF NOT EXISTS user_workspaces (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_workspace_items": """
-            CREATE TABLE IF NOT EXISTS user_workspace_items (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                target_ref TEXT NOT NULL,
-                item_type TEXT,
-                title TEXT,
-                note TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY(workspace_id) REFERENCES user_workspaces(id) ON DELETE CASCADE
-            )
-        """,
-        "user_data_baskets": """
-            CREATE TABLE IF NOT EXISTS user_data_baskets (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_data_basket_items": """
-            CREATE TABLE IF NOT EXISTS user_data_basket_items (
-                id TEXT PRIMARY KEY,
-                basket_id TEXT NOT NULL,
-                target_ref TEXT NOT NULL,
-                item_type TEXT,
-                title TEXT,
-                payload_json TEXT,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY(basket_id) REFERENCES user_data_baskets(id) ON DELETE CASCADE
-            )
-        """,
-        "user_export_profiles": """
-            CREATE TABLE IF NOT EXISTS user_export_profiles (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                format TEXT NOT NULL,
-                config_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_export_jobs": """
-            CREATE TABLE IF NOT EXISTS user_export_jobs (
-                id TEXT PRIMARY KEY,
-                profile_id TEXT,
-                status TEXT NOT NULL,
-                output_path TEXT,
-                summary_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_capability_models": """
-            CREATE TABLE IF NOT EXISTS user_capability_models (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT,
-                status TEXT NOT NULL DEFAULT 'draft',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_capability_model_nodes": """
-            CREATE TABLE IF NOT EXISTS user_capability_model_nodes (
-                id TEXT PRIMARY KEY,
-                model_id TEXT NOT NULL,
-                node_ref TEXT NOT NULL,
-                parent_ref TEXT,
-                node_type TEXT,
-                title TEXT,
-                payload_json TEXT,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY(model_id) REFERENCES user_capability_models(id) ON DELETE CASCADE
-            )
-        """,
-        "user_capability_model_relations": """
-            CREATE TABLE IF NOT EXISTS user_capability_model_relations (
-                id TEXT PRIMARY KEY,
-                model_id TEXT NOT NULL,
-                source_ref TEXT NOT NULL,
-                target_ref TEXT NOT NULL,
-                relation_type TEXT NOT NULL,
-                payload_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY(model_id) REFERENCES user_capability_models(id) ON DELETE CASCADE
-            )
-        """,
-        "user_import_staging_items": """
-            CREATE TABLE IF NOT EXISTS user_import_staging_items (
-                id TEXT PRIMARY KEY,
-                import_job_id TEXT,
-                target_ref TEXT,
-                item_type TEXT,
-                title TEXT,
-                payload_json TEXT,
-                review_status TEXT NOT NULL DEFAULT 'waiting_confirm',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_import_staging_relations": """
-            CREATE TABLE IF NOT EXISTS user_import_staging_relations (
-                id TEXT PRIMARY KEY,
-                import_job_id TEXT,
-                source_ref TEXT,
-                target_ref TEXT,
-                relation_type TEXT,
-                payload_json TEXT,
-                review_status TEXT NOT NULL DEFAULT 'waiting_confirm',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_review_decisions": """
-            CREATE TABLE IF NOT EXISTS user_review_decisions (
-                id TEXT PRIMARY KEY,
-                subject_ref TEXT NOT NULL,
-                decision TEXT NOT NULL,
-                reviewer TEXT,
-                note TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-        "user_target_ref_migrations": """
-            CREATE TABLE IF NOT EXISTS user_target_ref_migrations (
-                id TEXT PRIMARY KEY,
-                old_ref TEXT NOT NULL,
-                new_ref TEXT,
-                migration_type TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'planned',
-                evidence_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-        """,
-    }
-    existing = set(row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'"))
-    for table, statement in ddl.items():
-        connection.execute(statement)
-        if table not in existing:
-            created.append(table)
-    if table_exists(connection, "user_meta"):
-        connection.execute(
-            "INSERT INTO user_meta(key, value, updated_at) VALUES('schema_version', 'user_schema_0.3', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (now(),),
-        )
-    if table_exists(connection, "user_schema_migrations"):
-        migration_columns = columns(connection, "user_schema_migrations")
-        if "version" in migration_columns:
-            connection.execute(
-                "INSERT OR IGNORE INTO user_schema_migrations(version, applied_at) VALUES('user_schema_0.3', ?)",
-                (now(),),
-            )
-    if table_exists(connection, "user_change_logs"):
-        change_columns = columns(connection, "user_change_logs")
-        values = {
-            "id": str(uuid.uuid4()),
-            "target_ref": "user:schema:user_schema_0.3",
-            "action": "user_schema_0_3_migration_smoke",
-            "payload_json": json.dumps({"createdTables": created}, ensure_ascii=False),
-            "created_at": now(),
-        }
-        insert_columns = [column for column in values if column in change_columns]
-        if insert_columns:
-            placeholders = ",".join("?" for _ in insert_columns)
-            connection.execute(
-                f"INSERT INTO user_change_logs({','.join(insert_columns)}) VALUES({placeholders})",
-                [values[column] for column in insert_columns],
-            )
-    connection.commit()
-    table_count = connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
-    schema_version = None
-    if table_exists(connection, "user_meta"):
-        row = connection.execute("SELECT value FROM user_meta WHERE key='schema_version'").fetchone()
-        schema_version = row[0] if row else None
-    connection.close()
-    return {"createdTables": created, "tableCount": table_count, "schemaVersion": schema_version}
+    # Use the production schema instead of maintaining another copy of the DDL.
+    with closing(sqlite3.connect(path)) as db, db:
+        if synthetic:
+            db.executescript(SCHEMA_SQL)
+            db.executescript("""
+                DROP TABLE user_notes;
+                CREATE TABLE user_notes(id TEXT PRIMARY KEY, target_ref TEXT NOT NULL, body TEXT NOT NULL,
+                                        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                INSERT INTO user_notes VALUES ('note1','test:one','saved','t0','t1');
+                INSERT INTO user_favorites(id,target_ref,note) VALUES ('fav1','test:one','kept');
+            """)
+            db.execute("INSERT INTO user_meta(key,value) VALUES('schema_version',?)", (PREVIOUS,))
+            db.execute("INSERT INTO user_schema_migrations(version) VALUES (?)", (PREVIOUS,))
+        previous = inspect_connection(db)
+        before = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    for attempt in range(2 if synthetic else 1):
+        initialize_user_db(Path(path), CURRENT, record_change_log=False)
+        with closing(sqlite3.connect(path)) as db:
+            version = inspect_connection(db)
+            if version != CURRENT or not {"item_status","payload_json"} <= set(columns(db, "user_workspace_items")):
+                raise ValueError("user database did not migrate to the current runtime schema")
+            after = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if synthetic:
+                notes = db.execute("SELECT id,target_ref,body,created_at,updated_at,status,anchor_type FROM user_notes").fetchall()
+                favorites = db.execute("SELECT id,target_ref,note FROM user_favorites").fetchall()
+                if (previous != PREVIOUS or "user_workspace_items" in before
+                        or notes != [("note1","test:one","saved","t0","t1","todo","object")]
+                        or favorites != [("fav1","test:one","kept")]
+                        or db.execute("SELECT COUNT(*) FROM user_change_logs WHERE action='migrate_user_schema'").fetchone()[0] != 1):
+                    raise ValueError("synthetic upgrade failed to preserve records on reopen")
+    return {"createdTables": sorted(after - before), "tableCount": len(after),
+            "previousVersion": previous, "schemaVersion": version, "reopenedTwice": synthetic}
 
 def migrate_base_db(path):
     connection = sqlite3.connect(path)
@@ -406,7 +243,7 @@ summary = {
 print(json.dumps(summary, ensure_ascii=False, indent=2))
 `;
 
-  const completed = spawnSync("python3", ["-c", python, userCopy, baseCopy], {
+  const completed = spawnSync("python3", ["-c", python, userCopy, baseCopy, synthetic ? "synthetic" : "copy"], {
     cwd: projectRoot,
     encoding: "utf8",
     maxBuffer: 1024 * 1024 * 30,
@@ -432,24 +269,35 @@ function main() {
     return;
   }
 
-  const userDb = resolveProjectPath(args.userDb);
+  if (!args.synthetic) return checkMigration(args, args.userDb || DEFAULT_USER_DB);
+  const workDir = mkdtempSync(path.join(tmpdir(), "sapd-migration-"));
+  try {
+    checkMigration({ ...args, workDir }, null);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function checkMigration(args, inputUserDb) {
+  const userDb = inputUserDb && resolveProjectPath(inputUserDb);
   const baseDb = args.baseDb ? resolveProjectPath(args.baseDb) : firstExisting(DEFAULT_BASE_DB_CANDIDATES);
-  if (!existsSync(userDb)) throw new Error(`user db not found: ${displayPath(userDb)}`);
+  if (userDb && !existsSync(userDb)) throw new Error(`user db not found: ${displayPath(userDb)}`);
   if (!existsSync(baseDb)) throw new Error(`base db not found: ${displayPath(baseDb)}`);
 
   const workDir = path.isAbsolute(args.workDir) ? args.workDir : path.join(projectRoot, args.workDir);
   mkdirSync(workDir, { recursive: true });
   const userCopy = path.join(workDir, DEFAULT_USER_COPY);
   const baseCopy = path.join(workDir, DEFAULT_BASE_COPY);
-  copyFileSync(userDb, userCopy);
+  if (userDb) copyFileSync(userDb, userCopy);
   copyFileSync(baseDb, baseCopy);
 
-  const migration = runPythonMigration(userCopy, baseCopy);
+  const migration = runPythonMigration(userCopy, baseCopy, args.synthetic);
   const output = {
     result: "pass",
     writesPerformedOnProjectDatabases: false,
+    syntheticUser: args.synthetic,
     inputs: {
-      userDb: displayPath(userDb),
+      userDb: userDb ? displayPath(userDb) : "synthetic-0.2",
       baseDb: displayPath(baseDb),
     },
     copies: {

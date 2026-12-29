@@ -441,18 +441,20 @@
   }
   // Route through actual free space. Every other node is a closed obstacle, including
   // its label and the count badge. A crossing can be penalized, a collision cannot.
-  function solve(e, placed, segments, W, H, strict = false, large = false) {
+  function solve(e, placed, segments, W, H, strict = false, large = false, avoid = []) {
     const a = e.a,
       b = e.b,
-      obs = placed.filter((n) => n !== a && n !== b).map((n) => n.box);
+      obs = placed.filter((n) => n !== a && n !== b).map((n) => n.box).concat(avoid);
     const clear = (p, q) => {
       const x = p.x, y = p.y, u = q.x, v = q.y;
       for (const o of obs) if (segmentHitsBox(x, y, u, v, o, 1.8)) return false;
       return true;
     };
+    const lines = segments.map(({ a, b }) => ({ x: a.x, y: a.y, dx: b.x - a.x, dy: b.y - a.y }));
     const charge = (p, q, budget = Infinity) => {
+      const x = p.x, y = p.y, dx = q.x - x, dy = q.y - y;
       let c = 0;
-      for (const s of segments) if (intersects(p, q, s.a, s.b) && ++c >= budget) break;
+      for (const s of lines) if (crossing(dx, dy, s.dx, s.dy, s.x - x, s.y - y) && ++c >= budget) break;
       return c;
     };
     const direct = clear(a, b),
@@ -742,12 +744,14 @@
   function layout(nodes, edges, root, width, height, held = new Map()) {
     const area = nodes.reduce((s, n) => s + (n.tw + 18) * (n.th + 2 * n.r + 24), 0);
 
-    const scale = Math.max(1, Math.sqrt((area * 1.72) / (width * height)), 520 / width);
-    let w = Math.round(width * scale),
-      h = Math.round(height * scale);
     let g = family(nodes, edges, root);
     const density = edges.length - nodes.length + 1;
     const feasible = !components.CapabilityNetworkPlacement.dense(g, root, density);
+    // In crowded panes reserve less blank routing space before reducing the displayed type.
+    const allowance = density >= 14 && area > width * height ? 1.55 : 1.72;
+    const scale = Math.max(1, Math.sqrt((area * allowance) / (width * height)), 520 / width);
+    let w = Math.round(width * scale),
+      h = Math.round(height * scale);
     if (!feasible) {
       // Sort copies only. Input order can vary across identical projections.
       const compare = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
@@ -767,6 +771,7 @@
       }
       if (win) {
         load(nodes, edges, win);
+        if (withinBudget(nodes, edges)) components.CapabilityNetworkPlacement.tidy(nodes, edges, w, h, api);
         return { w, h, scale: 1 };
       }
     }

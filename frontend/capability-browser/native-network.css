@@ -104,6 +104,7 @@
 }
 .net51 .net-commands button {
   padding: 6px;
+  line-height: 16px;
 }
 .net51 .net-surface {
   position: relative;

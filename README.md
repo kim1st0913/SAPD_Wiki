@@ -35,7 +35,7 @@ MCP 接口提供统一查询。
 
 第五批 [e280fa8](https://github.com/kim1st0913/SAPD_Wiki/commit/e280fa8be2dc04e6cec18ff26d297d9c1423f2b9) 包含 R5.2 共享界面、成熟度本地工作区和第四批桌面、协议及数据演练工具。[数据发布预检](docs/06-implementation/data-publication-rehearsal-0.5.0.md)在副本中核对业务变化及恢复范围。后续经确认更新了本机知识库，原有用户项目和已安装应用保持不变。
 
-第六批 [78f914f](https://github.com/kim1st0913/SAPD_Wiki/commit/78f914ffa797e7cfb1e319ffc8b673f70e704009) 已推送第五批开发和配套检查。0.5.0 后续改动仍在本地验证，见[当前计划](task_plan.md)和[使用指南](docs/04-user-guide/user-guide.md)。
+第六批 [78f914f](https://github.com/kim1st0913/SAPD_Wiki/commit/78f914ffa797e7cfb1e319ffc8b673f70e704009) 已推送第五批开发和配套检查。第七批 [e1681e1](https://github.com/kim1st0913/SAPD_Wiki/commit/e1681e1b0dfcc77591e22826dfe24898b549056b) 已推送第六批成果。第七批开发保留在本机，见[当前计划](task_plan.md)和[使用指南](docs/04-user-guide/user-guide.md)。
 
 详细状态见 [CURRENT_STATE.md](CURRENT_STATE.md) 和 [task_plan.md](task_plan.md)。
 

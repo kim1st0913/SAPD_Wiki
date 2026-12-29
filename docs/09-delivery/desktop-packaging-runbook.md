@@ -2,13 +2,19 @@
 
 > 状态：`active / current source of truth`
 >
-> 更新日期：2026-12-27
+> 更新日期：2026-12-29
 >
 > 适用产物：macOS ARM64 DMG、Windows x64 no-license ZIP
 
 ## 当前版本与冻结记录
 
-0.5.0 第六批的 Mac 候选用于本机隔离验收。每次装配都要核对后端、前端、查询库和内容资产的实际版本。备份旧运行目录并核实可恢复后再切换，升级中断须先恢复。不得带入个人工作区、用户报告或独立演示页面。程序目录的更新不能覆盖用户记录。
+2026-12-29 以 `e1681e1` 加本机第七批改动重建 ARM64 后端，只构建 no-license 版。候选位于 `apps/macos/SAPDWiki/dist/releases/0.5.0/no-license/SAPD-Wiki-0.5.0-no-license-20261229-023326Z-mac-arm64.dmg`，SHA-256 为 `15ab98c45fb4dc9bc572992f1023a693d83b02914e0dea8ca47f0e69af7081b5`。本机临时签名，未公证或对外发布。
+
+两版 DMG 分别只读挂载，复制到独立目录并核对签名和逐文件摘要。0.5.0 按打包规则处理资料归档和路径后，636 个前端文件全部一致。查询库版本为 `base-805df1d3765c540d`，内容资产和岗位确认文件与本机一致。用户目录仅含空库模板，固定示例放在程序目录。
+
+隔离验收采用独立应用标识、临时用户目录和本机随机端口。Swift 宿主调用对应版本的安装逻辑和包内后端、前端。新装时生成独立工作区，固定示例损坏或缺失只影响该报告。升级后保留旧库、批注、收藏、旧报告和自定义路径。新版项目的 185 个评分条目在重启后逐项一致，切到兼容模式可读回同一旧项目，返回本机模式能继续原项目。安装中断后可恢复原目录。回退先另存新版目录，再恢复 0.4.2 应用数据和对应 WebKit 备份。恢复时 1,257 个文件与原目录一致，旧版启动后补算 185 项未评分结果并更新时间，项目编号、模板、评分输入及报告保持不变。未用正式应用标识从 Finder 启动，未覆盖已安装版本或迁入真实用户数据。
+
+0.5.0 第七批的 Mac 候选用于本机隔离验收。每次装配都要核对后端、前端、查询库和内容资产的实际版本。备份旧运行目录并核实可恢复后再切换，升级中断须先恢复。不得带入个人工作区、用户报告或独立演示页面。程序目录的更新不能覆盖用户记录。
 
 新建用户库和已有库分开检查。匹配的 0.3 库直接打开，重启须保持原文件和版本记录。0.2 库须按[用户库升级流程](../06-implementation/user-database-governance-and-stable-key-design.md)先预检、备份并确认。遇未知版本、损坏或事务副文件残留且主文件缺失时保留现场。旧项目在原应用、原浏览器和原地址查看。临时应用通过后仍要另验安装、覆盖升级、卸载重装及恢复。
 
@@ -216,6 +222,8 @@ data/database/sapd_wiki.sqlite3
 data/database/sapd_content_assets.sqlite3
 ```
 
+0.5.0 的 macOS 构建从当前交付示例的快照和评分生成一份示例报告，校验评分输入、结果和模板。程序所带文件在 `Runtime/app/maturity-reports`。不要设置 `SAPD_WIKI_MATURITY_REPORT_SEED` 或 `SAPD_WIKI_MATURITY_REPORT_SEED_ARTIFACT`。旧版用户报告随原数据保留，不参加打包。镜像内的 `data/user` 只含初始化模板库。
+
 ### 5.2 打包前门禁
 
 稳定 5173 已启动时运行：
@@ -239,9 +247,10 @@ SAPD_WIKI_REBUILD_BACKEND=1 \
 apps/macos/SAPDWiki/script/package_dmg.sh
 ```
 
-生成全部变体：
+0.5.0 直接调用打包脚本时默认生成 no-license。本轮仅验证该变体。如另行需要双版本，显式选择全部变体。
 
 ```bash
+SAPD_WIKI_DMG_VARIANT=all \
 SAPD_WIKI_APP_VERSION=<version> \
 SAPD_WIKI_REBUILD_BACKEND=1 \
 apps/macos/SAPDWiki/script/package_dmg.sh

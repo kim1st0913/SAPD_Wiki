@@ -2,13 +2,22 @@
 
 > 状态：`active` · 0.5.0 开发中。正式发布另验。
 >
-> 更新日期：2026-12-27
+> 更新日期：2026-12-29
 
 ## 当前任务与顺序
 
+**0.5.0 第七批**　第七批已推送 GitHub main [e1681e1](https://github.com/kim1st0913/SAPD_Wiki/commit/e1681e1b0dfcc77591e22826dfe24898b549056b)，收录第六批开发和图谱节点简化等 81 个文件。提交前 66 条检查和 [GitHub Data Boundary](https://github.com/kim1st0913/SAPD_Wiki/actions/runs/52133801473) 通过。四组从该提交并行开发，已合入本机。Mac 单版候选在独立目录通过新装、从 0.4.2 升级、重启、中断恢复和备份回退。保留原装客户端超时、真实模型首答、图谱可读性和目标安装环境验收。分项结果见[测试矩阵](docs/07-governance/project-test-workflow-and-case-matrix.md)。
+
+| 组别 | 本轮重点 | 验收边界 |
+|---|---|---|
+| A 成熟度 | 已有输入保护、来源修订、重导、报告断点恢复与历史原件 | 分开记录 Web、本机双服务与应用安装验证。保留 V2.1 工作流、V1.6 判据及浏览器旧项目 |
+| B 图谱和回访 | 保留轻量节点，核对实际字号、完整入框、重复连线和返回位置 | 同一组 17 个密集图在四档窗口复测，测量与人工阅读分列 |
+| C 客户端和协作 | [五工具调用、SDK 切换回退、授权与恢复](docs/06-implementation/protocol-acp-b7-0.5.0.md) | 正式 SDK 不切换。真实模型回答和本机工具耗时单独记录 |
+| D Mac | 本机临时签名构建 0.5.0 no-license 单版，用 0.4.2 实物验证升级与回退 | 隔离新装与合成记录，保留安装版和真实用户库。暂缓 Windows，不对外分发 |
+
 **0.5.0 第六批**　第六批已推送 GitHub main [78f914f](https://github.com/kim1st0913/SAPD_Wiki/commit/78f914ffa797e7cfb1e319ffc8b673f70e704009)，收录第五批开发、数据核查工具和文档共 58 个文件。提交前 66 条检查与 [GitHub 数据边界检查](https://github.com/kim1st0913/SAPD_Wiki/actions/runs/52108872765)通过。正式数据、用户库及安装包留在本机。
 
-四组从同一提交分出。当前改动保留在本地，工程回归与[独立验收](docs/07-governance/project-test-workflow-and-case-matrix.md)分开记录。
+四组从同一提交分出，已纳入第七批提交。工程回归与[独立验收](docs/07-governance/project-test-workflow-and-case-matrix.md)分开记录。
 
 | 组别 | 本批工作 | 验收边界 |
 |---|---|---|

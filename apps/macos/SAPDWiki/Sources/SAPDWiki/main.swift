@@ -683,7 +683,7 @@ final class RuntimeInstaller {
     }
 
     private func seedMaturityReportsIfNeeded(from sourceRoot: URL, to targetRoot: URL) throws {
-        let sourceReports = sourceRoot.appendingPathComponent("data/user/maturity-reports", isDirectory: true)
+        let sourceReports = sourceRoot.appendingPathComponent("app/maturity-reports", isDirectory: true)
         guard fileManager.fileExists(atPath: sourceReports.path) else {
             AppWrapperLogger.write("prepare-runtime maturity-report-seed-skipped missing-source=\(sourceReports.path)")
             return

@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -21,6 +23,13 @@ GUARD = ROOT / "tests" / "protocol_043" / "loopback_only.cjs"
 NAMES = ["search_knowledge", "get_knowledge_object", "get_related_knowledge",
          "get_source_evidence", "get_knowledge_version"]
 LEGACY = "2025-11-25"
+VERSION_FIELDS = ("knowledge_version", "policy_version", "identity_version", "grant_version")
+OUTPUT_FIELDS = {"contract_version", "source_channel", "content_trust", "data", "page",
+                 "warnings", "correlation_id", *VERSION_FIELDS}
+# Fixed synthetic base and local-loopback grant. A simultaneous drift in the
+# service and audit writer must also fail this compatibility check.
+FIXTURE_POLICY = {"policy_version": "base-all-business-content-v1",
+                  "identity_version": "base-stable-ref-v1", "grant_version": "local-loopback-v1"}
 
 
 def endpoint(receipt):
@@ -53,11 +62,11 @@ async def stop(process, signum=signal.SIGINT):
 
 
 @asynccontextmanager
-async def serve(interpreter, profile, signum=signal.SIGINT, *, with_previews=True, observation=None):
+async def serve(interpreter, profile, signum=signal.SIGINT, *, with_previews=True, observation=None, verify_five=False):
     with tempfile.TemporaryDirectory(prefix="sapd-server-") as home:
         options = ["--with-previews"] if with_previews else []
         if observation is not None:
-            options.append("--observe-first")
+            options.append("--observe-five" if verify_five else "--observe-first")
         proc = await asyncio.create_subprocess_exec(
             interpreter, "-IB", LAUNCH, "--profile", profile, *options, cwd=home,
             env=isolated_env(home), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
@@ -208,10 +217,75 @@ def verify_observation(first, observation, *, mode="bridge"):
         raise ValueError("Connection or audit did not match the first query")
 
 
-async def run(args):
+def checked_five(results, observation):
+    """Tie every fixture result to its own successful, anonymous audit record."""
+    if list(results) != NAMES:
+        raise ValueError("Incomplete call sequence")
+    for name, result in results.items():
+        content = result.get("structuredContent")
+        if not isinstance(content, dict) or set(content) != OUTPUT_FIELDS:
+            raise ValueError(f"Unexpected structured output fields for {name}")
+    first = checked_first_query(results[NAMES[0]])
+    versions = {"knowledge_version": first["knowledge_version"], **FIXTURE_POLICY}
+    ref = first["canonical_ref"]
+    calls = observation["calls"]
+    if not isinstance(calls, list) or len(calls) != 5:
+        raise ValueError("Expected five audited calls")
+    connections = {k: v for k, v in observation.items() if k != "calls"}
+    if (type(connections.get("initializations")) is not int or type(connections.get("bridge_probes")) is not int
+            or connections != {"initializations": 2, "bridge_probes": 1, "protocols": [LEGACY, LEGACY]}):
+        raise ValueError("Unexpected bridge connection records")
+    identities, data = set(), []
+    for name, count, event in zip(NAMES, (1, 1, 2, 1, 1), calls):
+        reply = results[name]
+        content = reply["structuredContent"]
+        token = content["correlation_id"]
+        duration = event["duration_ms"]
+        page = content["page"]
+        cursor = page["next_cursor"]
+        first_page = name == NAMES[0]
+        if (reply.get("isError", False) is not False or "error" in reply
+                or reply.get("resultType", "complete") != "complete"
+                or content["contract_version"] != "sapd-mcp-tools-v1"
+                or content["content_trust"] != "untrusted_reference" or content["source_channel"] != "sapd_wiki"
+                or page["has_more"] is not first_page
+                or (first_page and (not isinstance(cursor, str) or not cursor))
+                or (not first_page and cursor is not None) or content["warnings"] != []
+                or any(content[key] != versions[key] for key in VERSION_FIELDS)
+                or not isinstance(token, str) or not token.strip() or token in identities
+                or type(duration) is not int or duration < 0 or type(event["returned_count"]) is not int
+                or event != {"tool_name": name, "returned_count": count, "correlation_id": token,
+                             "duration_ms": duration, **versions}):
+            raise ValueError(f"Response and audit do not agree for {name}")
+        identities.add(token)
+        data.append(content["data"])
+    search, detail, related, sources, version = data
+    evidence, = sources["items"]
+    if (search["total_count"] != 3 or detail["canonical_ref"] != ref
+            or detail["code"] != first["code"] or detail["display_name"] != first["display_name"]
+            or detail["definition"] != "Synthetic complete standard content Alpha."
+            or related["anchor"]["canonical_ref"] != ref or related["total_count"] != 2
+            or related["returned_count"] != 2 or related["coverage"] != "full_match_set"
+            or [(row["relation_ref"], row["related_object"]["canonical_ref"]) for row in related["items"]]
+            != [("fixture://relations/a-to-b", "fixture://objects/public-b"),
+                ("fixture://relations/a-to-c", "fixture://objects/public-c")]
+            or evidence["canonical_ref"] != ref or evidence["source_sheet"] != "Controls"
+            or evidence["source_cell"] != "C2" or evidence["evidence_ref"] != "base:evidence:evidence-a"
+            or evidence["source_hash"] != "sha256:" + "e" * 64 or evidence["excerpt_included"] is not False
+            or any(version.get(key) != versions[key]
+                   for key in ("knowledge_version", "policy_version", "identity_version"))
+            or not re.fullmatch("sha256:[0-9a-f]{64}", version["manifest_digest"])
+            or version["manifest_digest"] != version["base_manifest_digest"]
+            or "base-" + version["manifest_digest"].removeprefix("sha256:")[:16] != first["knowledge_version"]):
+        raise ValueError("Fixture detail, relations, source or version did not match")
+    return sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+async def run(args, interpreter=None):
     start = perf_counter()
     observation = {} if args.first_query else None
-    async with serve(sys.executable, args.profile, with_previews=False, observation=observation) as ready:
+    async with serve(interpreter or sys.executable, args.profile, with_previews=False,
+                     observation=observation, verify_five=args.verify_five) as ready:
         started = perf_counter()
         async with bridge_session(ready, args.bridge.absolute(), args.timeout) as proxy:
             result, handshake, listed = await proxy.list_tools()
@@ -220,37 +294,86 @@ async def run(args):
                 received = perf_counter()
                 first = checked_first_query(reply)
                 verified = perf_counter()
+                if args.verify_five:
+                    replies = {NAMES[0]: reply}
+                    for name in NAMES[1:]:
+                        params = {} if name == NAMES[-1] else {"canonical_ref": first["canonical_ref"]}
+                        replies[name] = await proxy.rpc("tools/call", name=name, arguments=params)
+                    received_all = perf_counter()
     receipt = {"profile": args.profile, "sdk": ready["sdk"], "client": "mcp-remote 0.1.38 stdio",
                "negotiated": LEGACY, "tools": [t["name"] for t in result["tools"]],
                "server_ready_ms": round((started - start) * 1000, 3),
                "client_to_handshake_ms": round((handshake - started) * 1000, 3),
                "list_ms": round((listed - handshake) * 1000, 3)}
     if args.first_query:
-        verify_observation(first, observation)
+        if args.verify_five:
+            receipt.update(data_sha256=checked_five(replies, observation),
+                           versions={key: reply["structuredContent"][key] for key in VERSION_FIELDS},
+                           client_to_five_ms=round((received_all - started) * 1000, 3))
+            if args.full:
+                receipt["tool_results"] = replies
+        else:
+            verify_observation(first, observation)
         receipt.update(first_query=first, observation=observation,
                        query_roundtrip_ms=round((received - listed) * 1000, 3),
                        validate_ms=round((verified - received) * 1000, 3),
                        client_to_verified_ms=round((verified - started) * 1000, 3),
                        startup_to_verified_ms=round((verified - start) * 1000, 3))
-        if args.full:
+        if args.full and not args.verify_five:
             receipt["query_result"] = reply
     if args.full:
         receipt["result"] = result
     return receipt
 
 
+async def rehearse(args):
+    """Always re-open the original runtime after the candidate, even when it fails."""
+    async def check(profile, python):
+        selected = argparse.Namespace(**{**vars(args), "profile": profile, "full": True})
+        return await run(selected, python)
+
+    before = await check("legacy", sys.executable)
+    try:
+        candidate = await check("candidate", args.candidate.absolute())
+    finally:
+        after = await check("legacy", sys.executable)
+        if (after["result"] != before["result"] or after["data_sha256"] != before["data_sha256"]
+                or after["versions"] != before["versions"]
+                or len({row["correlation_id"] for r in (before, after)
+                        for row in r["observation"]["calls"]}) != 10):
+            raise RuntimeError("Legacy rollback mismatch")
+        print("Legacy rollback verified on a fresh fixture", file=sys.stderr)
+    receipts = [before, candidate, after]
+    if (candidate["result"] != before["result"] or candidate["data_sha256"] != before["data_sha256"]
+            or candidate["versions"] != before["versions"]):
+        raise RuntimeError("Candidate directory, business data or versions mismatch")
+    if len({row["correlation_id"] for r in receipts for row in r["observation"]["calls"]}) != 15:
+        raise RuntimeError("Audit correlation reused across runtimes")
+    if not args.full:
+        for r in receipts:
+            del r["tool_results"], r["result"]
+    return {"profile": "rehearsal", "runs": receipts, "default_changed": False}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--profile", choices=["candidate", "legacy"], required=True)
+    parser.add_argument("--profile", choices=["candidate", "legacy", "rehearsal"], required=True)
     parser.add_argument("--bridge", type=Path, required=True, help="Local mcp-remote 0.1.38 package directory")
     parser.add_argument("--timeout", type=float, default=12, help="Per-request deadline in seconds (0 to 30)")
+    parser.add_argument("--candidate", type=Path, help="SDK 2 interpreter for an isolated legacy/candidate/legacy rehearsal")
+    parser.add_argument("--verify-five", action="store_true", help="Check all five synthetic results and audit rows")
     parser.add_argument("--first-query", action="store_true", help="Verify one synthetic search and its local audit")
     parser.add_argument("--full", action="store_true", help="Include the unmodified tools/list result")
     args = parser.parse_args()
+    if args.profile == "rehearsal" and not (args.candidate and args.verify_five):
+        parser.error("Rehearsal requires --candidate and --verify-five")
+    if args.candidate and args.profile != "rehearsal":
+        parser.error("--candidate is for --profile rehearsal only")
+    args.first_query |= args.verify_five
     if not 0 < args.timeout <= 30:
         parser.error("Expected 0 < timeout <= 30")
     try:
-        receipt = asyncio.run(run(args))
+        receipt = asyncio.run(rehearse(args) if args.profile == "rehearsal" else run(args))
     except TimeoutError:
         sys.exit("Isolated MCP request or cleanup timed out")
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError) as exc:

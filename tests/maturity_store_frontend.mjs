@@ -9,7 +9,7 @@ const componentPath = "frontend/capability-browser/components/MaturityAssessment
 const component = readFileSync(componentPath, "utf8");
 const source = readFileSync("scripts/audit_maturity_p2_regressions.mjs", "utf8");
 const harness = source.slice(source.indexOf("function maturityHarness("), source.indexOf("function deferred("))
-  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, storageNotice, renderLifecycle, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
+  .replace("window.__maturityTest = { model,", "window.__maturityTest = { model, command, publishReport, importTemplate, entryIsStarted, storageNotice, renderLifecycle, showToast, saveIsolatedBatch, setCapabilityL2BatchDraft, capabilityL2BatchDraft, capabilityL2BatchDirtyState, removeIsolated, reloadConflict, isolatedSaveMessage, protectServerDrafts, renderReviewQueueRows, activeControlLocator, exportScoreExchange, rememberPosition, lifecycleAction, createIsolated, closeCreateWizard,");
 const setup = new Function("assert", "component", "componentPath", "vm", harness + "\nreturn maturityHarness();");
 const h = setup(assert, component, componentPath, vm);
 const workspaceId = "b".repeat(32);
@@ -175,6 +175,106 @@ console.log("local_sqlite UI identity, position, Dashboard, report and score exp
   assert.equal(locked.report.html, report.html);
   assert.equal(ui.storageWriteCount(), 0);
 }
+
+// A packaged example has a read-only formal artifact but no workspace history
+// job. Use the configured export adapter or an explicit browser download.
+for (const persistence of ["local_sqlite", "browser_local_only"]) {
+  const fixtures = source.slice(source.indexOf("function assessmentDetail("), source.indexOf("function editableAssessment("));
+  const { assessmentDetail, fullReport } = new Function(fixtures + "return { assessmentDetail, fullReport };")();
+  const ui = setup(assert, component, componentPath, vm);
+  const id = "demo-project-002";
+  const d = assessmentDetail(id);
+  d.project.fixedExample = true;
+  d.project.templateSnapshotId = d.template.snapshotId;
+  d.report = fullReport("formal", d);
+  d.report.persistence.mode = "local_user_artifact";
+  d.report.fileNames = { html: "example.html", markdown: "example.md" };
+  const original = structuredClone(d);
+  Object.assign(ui.model, { route: "/workbench/maturity/" + id, details: { [id]: d }, activeTab: "report",
+    workspace: { workspaceId, storageVersion: 2, persistence } });
+  const requests = [], downloads = [];
+  let receipt = { ok: true, outputPath: "maturity-reports/example/report.html" };
+  ui.window.sapdDataClient = { exportMaturityReport: payload => { requests.push(payload); return { data: receipt }; },
+    maturityProject: args => { requests.push(args); throw new Error("unexpected workspace mutation"); } };
+  ui.document.createElement = () => ({ click() { downloads.push({ href: this.href, name: this.download }); }, remove() {} });
+  ui.document.body = { appendChild() {} };
+  await ui.downloadReport(d, "html");
+  assert.equal(requests.length, 1, persistence);
+  assert.deepEqual(structuredClone(requests[0]), { project: { id, name: id }, artifactId: "formal-artifact",
+    reportId: "formal", inputHash: "input-hash", resultHash: "result-hash", format: "html" });
+  assert.match(ui.model.toast, /maturity-reports/);
+  assert.equal(downloads.length, 0);
+  receipt = { ok: true, destination: "download" };
+  for (const format of ["html", "markdown"]) {
+    await ui.downloadReport(d, format);
+    assert.equal(downloads.at(-1).name, d.report.fileNames[format]);
+    assert.equal(await (await fetch(downloads.at(-1).href)).text(), d.report[format]);
+  }
+  await ui.generateReport(d);
+  await ui.publishReport(d, "formal");
+  assert.deepEqual(d, original);
+  assert.equal(requests.length, 3);
+  const invalid = [
+    row => { row.report.formal = false; }, row => { row.report.markdown = ""; },
+    row => { row.report.persistence.reportId = "other"; }, row => { row.report.persistence.projectId = "other"; },
+    row => { row.report.reportModel.project.id = "other"; }, row => { row.report.persistence.artifactId = ""; },
+    row => { row.report.reportModel.resultVersion.templateSnapshotId = "other"; },
+    row => { row.result.calculationRun.inputHash = "other"; }, row => { row.result.calculationRun.resultHash = "other"; },
+    row => { row.reportNarrativeDirty = true; }, row => { row.resultStale = true; },
+  ];
+  for (const change of invalid) {
+    const edited = structuredClone(original);
+    change(edited);
+    ui.model.details[id] = edited;
+    await ui.downloadReport(edited, "html");
+  }
+  ui.model.details[id] = d;
+  await ui.downloadReport(d, "json");
+  assert.equal(requests.length, 3);
+  receipt = { ok: false, message: "原件版本不符" };
+  await ui.downloadReport(d, "html");
+  assert.match(ui.model.toast, /原件版本不符/);
+  receipt = { ok: true };
+  await ui.downloadReport(d, "html");
+  assert.equal(downloads.length, 2);
+  assert.equal(ui.storageWriteCount(), 0);
+  ui.runTimers();
+}
+console.log("fixed formal example identity, configured export, explicit HTML/Markdown downloads and read-only failures passed");
+
+// A locked result can still belong to an editable project. Only fixed,
+// archived and trial records omit authoring controls in the report header.
+{
+  const fixtures = source.slice(source.indexOf("function assessmentDetail("), source.indexOf("function editableAssessment("));
+  const { assessmentDetail, fullReport } = new Function(fixtures + "return { assessmentDetail, fullReport };")();
+  const ui = setup(assert, component, componentPath, vm);
+  const slot = { dataset: {}, innerHTML: "", replaceChildren() { this.innerHTML = ""; },
+    querySelector() { return null; }, addEventListener() {}, insertAdjacentHTML(_, html) { this.innerHTML += html; } };
+  ui.document.getElementById = id => id === "maturityShellHeaderActions" ? slot : null;
+  ui.model.root = { querySelector() { return null; } };
+  for (const persistence of ["browser_local_only", "local_sqlite"]) {
+    ui.model.workspace = { persistence, storageVersion: 2, workspaceId };
+    ui.model.activeTab = "report";
+    for (const kind of ["fixed", "archived", "trial", "editable"]) {
+      const d = assessmentDetail(kind === "fixed" ? "demo-project-002" : kind);
+      if (kind === "archived") d.project.status = "archived";
+      if (kind === "trial") d.project.temporaryTrial = true;
+      for (const available of [true, false]) {
+        d.report = available ? fullReport("formal", d) : null;
+        ui.syncMaturityShellHeader(d);
+        if (kind === "editable") {
+          assert.match(slot.innerHTML, /data-maturity-action="generate-report"/);
+          assert.equal(slot.innerHTML.includes("export-draft"), persistence === "local_sqlite");
+        } else {
+          assert.doesNotMatch(slot.innerHTML, /generate-report|export-draft|更新评估报告|生成评估报告/, persistence + " " + kind);
+        }
+        assert.equal((slot.innerHTML.match(/data-maturity-action="download-report"/g) || []).length, 2);
+        assert.equal((slot.innerHTML.match(/data-format="(?:html|markdown)" disabled/g) || []).length, available ? 0 : 2);
+      }
+    }
+  }
+}
+console.log("read-only report header preserves downloads and normal authoring in both storage modes");
 
 // Equal applicable counts do not imply equal original assessment scopes.
 {
@@ -666,6 +766,146 @@ console.log("wizard step validation, assigned ID reuse, dismissal and independen
   assert.equal(focused, 1);
   console.log("185 review rows, duplicate groups, target level + direction and subsequent scroll passed");
 }
+
+// A second keystroke enters the debounce timer while the first auto-save is
+// still in flight. It must reach the server before the confirmation is built.
+for (const mode of ["accepted", "rejected", "stale-preview"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const d = { project: { ...project, status: "completed" }, scoreEntries: [], reportNarrative: { nextSteps: "先前文字" } };
+  Object.assign(ui.model, { route: "/workbench/maturity/p", details: { p: d }, activeTab: "report",
+    workspace: { workspaceId, storageVersion: 2, persistence: "local_sqlite" } });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let revision = project.revision, stored, confirmation;
+  const sent = [];
+  ui.window.crypto.randomUUID = randomUUID;
+  ui.window.confirm = prompt => { confirmation = prompt; return true; };
+  ui.window.sapdDataClient = { async maturityProject(payload) {
+    sent.push(payload);
+    if (payload.action === "save") {
+      if (sent.length === 1) await pending;
+      else if (mode === "rejected") return { data: { ok: false, dataState: "rejected", message: "权限不足" } };
+      stored = structuredClone(payload.reportNarrative);
+      return { data: { ok: true, detail: { project: { ...d.project, revision: ++revision } } } };
+    }
+    if (payload.operation === "preview") return { data: { ok: true, edition: 1, preview: "proof",
+      narrative: mode === "stale-preview" ? { nextSteps: "先前文字" } : stored } };
+    return { data: { ok: true, detail: { project: { ...project, revision: ++revision }, currentReport: { edition: 1 },
+      scoreEntries: [], reportNarrative: stored } } };
+  } };
+  ui.persistDetail(d);
+  const running = ui.publishReport(d, "formal");
+  await Promise.resolve();
+  assert.equal(sent.length, 1);
+  ui.handleInput({ target: { matches: rule => rule === "[data-maturity-report-field]",
+    dataset: { maturityReportField: "nextSteps" }, value: "第二次输入" } });
+  assert.equal(ui.model.pendingPersistenceDetail, d);
+  release();
+  await running;
+  ui.runTimers();
+  if (mode === "rejected") await assert.rejects(ui.flushWrites(d), /权限不足/);
+  else await ui.flushWrites(d);
+  assert.equal(d.reportNarrative.nextSteps, "第二次输入");
+  assert.equal(stored.nextSteps, mode === "rejected" ? "先前文字" : "第二次输入");
+  const actions = sent.map(row => row.operation || row.action);
+  if (mode === "accepted") {
+    assert.deepEqual(actions, ["save", "save", "preview", "formal"]);
+    assert.deepEqual(sent.map(row => row.revision), [3, 4, 5, 5]);
+    assert.match(confirmation, /第二次输入/);
+    assert.doesNotMatch(confirmation, /先前文字/);
+    assert.equal(d.project.revision, 6);
+  } else {
+    assert.equal(confirmation, undefined);
+    assert.deepEqual(actions, mode === "rejected" ? ["save", "save"] : ["save", "save", "preview"]);
+  }
+}
+console.log("pre-publication auto-save drains delayed keystrokes, rejects stale previews and blocks failed saves");
+
+// The first publication completed on the server but its HTTP response was lost.
+// A second preview at the obsolete revision would fail before recovering it.
+for (const mode of ["lost", "slow", "preview-edit", "rejected"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const d = { project: { ...project, status: "completed" }, scoreEntries: [], reportNarrative: { nextSteps: "已预览" } };
+  Object.assign(ui.model, { route: "/workbench/maturity/p", details: { p: d }, activeTab: "report",
+    workspace: { workspaceId, storageVersion: 2, persistence: "local_sqlite" } });
+  ui.window.crypto.randomUUID = randomUUID;
+  let confirmations = 0;
+  const requests = [];
+  ui.window.confirm = () => { confirmations++; return true; };
+  ui.window.sapdDataClient = { async maturityProject(payload) {
+    requests.push(payload);
+    if (payload.operation === "preview") {
+      if (mode === "preview-edit") d.reportNarrative.nextSteps = "新计划";
+      return { data: { ok: true, edition: 1, preview: "proof", narrative: { nextSteps: "已预览" } } };
+    }
+    if (payload.action === "save") return { data: { ok: true, detail: { project: { ...project, revision: 5 } } } };
+    if (mode === "lost" && requests.length === 2) throw new Error("连接超时");
+    if (mode === "rejected" && requests.length === 2) return { data: { ok: false, dataState: "rejected", message: "权限不足" } };
+    if (mode === "slow") {
+      d.reportNarrative.nextSteps = "新计划";
+      ui.persistDetail(d);
+      await Promise.resolve();
+    }
+    return { data: { ok: true, detail: { project: { ...project, revision: 4 }, currentReport: { edition: 1 },
+      scoreEntries: [], reportNarrative: { nextSteps: "已预览" } } } };
+  } };
+  await ui.publishReport(d, "formal");
+  if (mode === "lost" || mode === "rejected") await ui.publishReport(d, "formal");
+  if (mode === "lost") {
+    assert.deepEqual(requests.map(row => row.operation), ["preview", "formal", "formal"]);
+    assert.deepEqual(requests[1], requests[2]);
+    assert.equal(confirmations, 1);
+  } else if (mode === "rejected") {
+    assert.equal(confirmations, 2);
+    assert.notEqual(requests[1].requestId, requests[3].requestId);
+  } else if (mode === "slow") {
+    await ui.flushWrites(d);
+    assert.equal(d.reportNarrative.nextSteps, "新计划");
+    assert.equal(d.reportNarrativeDirty, true);
+    assert.equal(requests.at(-1).revision, 4);
+    assert.equal(d.project.revision, 5);
+  } else {
+    assert.equal(confirmations, 0);
+    assert.equal(requests.length, 1);
+    assert.equal(d.reportNarrative.nextSteps, "新计划");
+  }
+}
+console.log("formal report retry, definitive rejection and late preview/publication replies passed");
+
+for (const field of ["evidenceReference", "evidenceRef", "evidenceNotes", "targetReason", "naReason", "lastUpdateScope", "evidenceLevel"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const entry = { [field]: field === "evidenceLevel" ? "E2" : field === "lastUpdateScope" ? "ITEM" : "保留", targetDimensionNotes: {} };
+  const d = { project: { id: "p", status: "template_configuring" }, scoreEntries: [entry] };
+  ui.model.details = { p: d };
+  await ui.importTemplate(d, {});
+  assert.match(ui.model.toast, /已有评估依据/, field);
+  if (field !== "lastUpdateScope") assert.ok(ui.entryIsStarted(entry), field);
+}
+
+// Restoring a template creates a new version even if its visible name and ID
+// remain unchanged. An old draft must require an explicit new selection.
+for (const replacement of ["same", "retired", "deleted", "restored", "changed", "retained"]) {
+  const ui = setup(assert, component, componentPath, vm);
+  const source = { id: "policy", versionId: "old", projectId: "source", snapshotId: "snapshot", contentHash: "v1" };
+  const current = { ...source };
+  if (replacement === "restored") current.versionId = "new";
+  if (replacement === "retained") current.projectId = "copy";
+  if (replacement === "changed") current.contentHash = "v2";
+  ui.model.workspace = { persistence: "local_sqlite", storageVersion: 2, workspaceId, template: { id: "standard" } };
+  ui.model.details = replacement === "deleted" ? {} : { source: {
+    project: { id: "source", templateWorkspace: true }, available: replacement !== "retired", source: current,
+    template: { id: source.id, type: "custom", status: "validated", name: "行业模板" } } };
+  ui.openCreateWizard({ project: { id: "draft", name: "保留名称", status: "draft", templateType: "custom",
+    templateLibraryId: source.id, selectedSource: source, draftStep: 3, intent: "direct" } });
+  assert.equal(ui.model.createDraft.name, "保留名称");
+  assert.equal(ui.model.createStep, replacement === "same" ? 3 : 2, replacement);
+  if (replacement !== "same") {
+    assert.match(ui.model.createErrors.templateType, /重新选择/);
+    assert.equal(ui.model.createDraft.templateLibraryId, "");
+    assert.equal(ui.model.createDraft.source, undefined);
+  }
+}
+console.log("resumed drafts require explicit reselection after retirement, deletion or source version change");
 
 // Python owns the disposable directory. Each real command reopens SQLite in
 // a separate process. Drop replies only *after* that process has committed.

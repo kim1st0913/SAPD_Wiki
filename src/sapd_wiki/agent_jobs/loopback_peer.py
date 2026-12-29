@@ -14,7 +14,7 @@ from .models import MAX_RESULT, decode, digest, uid
 
 class LoopbackPeer:
     def __init__(self, scenario="normal"):
-        if scenario not in {"normal", "direct", "hold", "drop", "read_drop", "late", "bad_ref", "input", "auth",
+        if scenario not in {"normal", "direct", "hold", "drop", "read_drop", "read_drop_input", "late", "bad_ref", "input", "auth",
                             "bad_context", "bad_card", "bad_state", "attachment", "failed", "rejected"}:
             raise ValueError("Unknown A2A fixture")
         self.scenario = scenario
@@ -137,8 +137,10 @@ class LoopbackPeer:
                 t["state"] = "COMPLETED" if self.scenario == "late" else "CANCELED"
         elif match[2] == "?historyLength=0" and data is None:
             self.counts["get"] += 1
-            if self.scenario == "read_drop" and t.get("dropped_reads", 0) < 3:
+            if self.scenario in ("read_drop", "read_drop_input") and t.get("dropped_reads", 0) < 3:
                 t["dropped_reads"] = t.get("dropped_reads", 0) + 1
+                if self.scenario == "read_drop_input":
+                    t["state"] = "INPUT_REQUIRED"
                 return None
         else:
             raise ValueError()
